@@ -66,6 +66,7 @@ export interface Car {
   pos: Vec3;
   vel: Vec3;
   angle: number;       // курс в радианах (в мировой плоскости XY)
+  pitch: number;       // угол наклона по тангажу в радианах (>0 нос вверх на трамплине/взлёте)
   groundZ: number;     // высота полотна под машиной
   isAirborne: boolean;
 

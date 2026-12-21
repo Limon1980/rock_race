@@ -206,6 +206,7 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
     pos: { x: spawn.pos.x, y: spawn.pos.y, z: 0 },
     vel: { x: 0, y: 0, z: 0 },
     angle: spawn.angle,
+    pitch: 0,
     groundZ: 0,
     isAirborne: false,
 

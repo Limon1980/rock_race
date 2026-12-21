@@ -27,6 +27,9 @@ const WALL_TANGENT_RETENTION = 0.68;
 const DRIFT_MIN_LATERAL_SPEED = 55;
 const DRIFT_MAX_LATERAL_SPEED = 200;
 const MIN_FORWARD_FOR_DRIFT = 90;
+const PITCH_SMOOTHING_RATE = 12;
+const PITCH_MIN_AIR = -0.34;
+const PITCH_MAX_AIR = 0.42;
 
 /**
  * Нормализует угол в диапазон [-PI, PI].
@@ -281,6 +284,20 @@ export function stepCarPhysics(
     car.isAirborne = car.pos.z - surfaceZ > GROUND_EPSILON;
   }
 
+  // 9. Расчёт наклона корпуса по тангажу (pitch): полёт -> трамплин -> ровное полотно
+  const planarSpeed = Math.hypot(car.vel.x, car.vel.y);
+  let targetPitch = 0;
+  if (car.isAirborne) {
+    const rawAirPitch = Math.atan2(car.vel.z, Math.max(140, planarSpeed)) * 0.85;
+    targetPitch = Math.max(PITCH_MIN_AIR, Math.min(PITCH_MAX_AIR, rawAirPitch));
+  } else if (rampSample !== null && rampSample.aligned) {
+    targetPitch = Math.atan(rampSample.slope);
+  }
+
+  const currentPitch = Number.isFinite(car.pitch) ? car.pitch : 0;
+  const pitchAlpha = 1 - Math.exp(-PITCH_SMOOTHING_RATE * dt);
+  car.pitch = currentPitch + (targetPitch - currentPitch) * pitchAlpha;
+
   // Защита от NaN по всем осям
   if (
     !Number.isFinite(car.pos.x) ||
@@ -288,7 +305,8 @@ export function stepCarPhysics(
     !Number.isFinite(car.pos.z) ||
     !Number.isFinite(car.vel.x) ||
     !Number.isFinite(car.vel.y) ||
-    !Number.isFinite(car.vel.z)
+    !Number.isFinite(car.vel.z) ||
+    !Number.isFinite(car.pitch)
   ) {
     const fallback = track.startGrid[0];
     car.pos.x = fallback.pos.x;
@@ -297,6 +315,7 @@ export function stepCarPhysics(
     car.vel.x = 0;
     car.vel.y = 0;
     car.vel.z = 0;
+    car.pitch = 0;
     car.groundZ = 0;
     car.isAirborne = false;
   }

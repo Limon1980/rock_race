@@ -577,7 +577,7 @@ export class GarageScreen {
     ctx.save();
     ctx.translate(podiumX, podiumY);
     ctx.scale(1.65, 1.65);
-    renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 });
+    renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime);
     ctx.restore();
 
     // Стрелки переключения машин < и >
@@ -1022,6 +1022,7 @@ export class GarageScreen {
       pos: { x: 0, y: 0, z: 0 },
       vel: { x: 0, y: 0, z: 0 },
       angle: this.elapsedTime * 0.75 + 0.55,
+      pitch: 0,
       groundZ: 0,
       isAirborne: false,
       stats: entry.baseStats,

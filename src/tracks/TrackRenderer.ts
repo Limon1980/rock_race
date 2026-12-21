@@ -144,7 +144,13 @@ export class TrackRenderer {
     viewportCenter: Vec2,
     timeSec: number,
     cars: readonly Car[],
-    renderCarFn: (ctx: CanvasRenderingContext2D, car: Car, camera: Vec2, viewportCenter: Vec2) => void,
+    renderCarFn: (
+      ctx: CanvasRenderingContext2D,
+      car: Car,
+      camera: Vec2,
+      viewportCenter: Vec2,
+      timeSec?: number,
+    ) => void,
     extras?: TrackRenderExtras,
   ): void {
     const width = ctx.canvas.width;
@@ -177,7 +183,7 @@ export class TrackRenderer {
         const altitudeBias = Math.max(0, car.pos.z - car.groundZ) * 0.15;
         queue.push({
           depth: isoDepth(car.pos) + altitudeBias,
-          draw: () => renderCarFn(ctx, car, camera, viewportCenter),
+          draw: () => renderCarFn(ctx, car, camera, viewportCenter, timeSec),
         });
       }
     }

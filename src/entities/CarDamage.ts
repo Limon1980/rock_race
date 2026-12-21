@@ -40,6 +40,7 @@ export function applyDamage(
     car.vel.x = 0;
     car.vel.y = 0;
     car.vel.z = 0;
+    car.pitch = 0;
     car.nitroTimer = 0;
     car.isAirborne = false;
 
@@ -132,6 +133,7 @@ export function updateCarTimersAndRespawn(
   car.vel.y = 0;
   car.vel.z = 0;
   car.angle = spawnAngle;
+  car.pitch = 0;
   car.isAirborne = false;
 
   car.hp = car.maxHp;

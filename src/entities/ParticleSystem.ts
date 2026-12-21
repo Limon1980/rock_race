@@ -1,5 +1,6 @@
 import type { Car, Particle, PickupKind, Projectile, Vec2, Vec3 } from '../types/index.ts';
 import { worldToIso } from '../tracks/isoProjection.ts';
+import { getCarExhaustLocalPorts } from './CarRenderer.ts';
 
 const MAX_PARTICLES = 360;
 const SPARK_GRAVITY = 420;
@@ -72,7 +73,28 @@ export function spawnDriftParticles(
 }
 
 /**
- * Генерирует форсажное пламя из выхлопа при активном нитро.
+ * Переводит локальную точку на машине в мировые 3D-координаты с учётом тангажа (pitch) и курса (angle).
+ */
+function carLocalToWorld(car: Car, lx: number, ly: number, lz: number): Vec3 {
+  const pitch = Number.isFinite(car.pitch) ? car.pitch : 0;
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+  const cosA = Math.cos(car.angle);
+  const sinA = Math.sin(car.angle);
+
+  const px = lx * cosP - lz * sinP;
+  const pz = lx * sinP + lz * cosP;
+
+  return {
+    x: car.pos.x + px * cosA - ly * sinA,
+    y: car.pos.y + px * sinA + ly * cosA,
+    z: car.pos.z + pz,
+  };
+}
+
+/**
+ * Генерирует форсажное пламя точно из координат выхлопных сопел/турбин класса при активном нитро.
+ * Для Air Blade используется голубое/бирюзовое пламя, для остальных — оранжево-жёлтое.
  */
 export function spawnNitroFlame(particles: Particle[], car: Car): void {
   if (car.nitroTimer <= 0 || car.isDestroyed) {
@@ -81,27 +103,115 @@ export function spawnNitroFlame(particles: Particle[], car: Car): void {
 
   const cosA = Math.cos(car.angle);
   const sinA = Math.sin(car.angle);
+  const ports = getCarExhaustLocalPorts(car.classId);
+  const isHover = car.classId === 'air_blade';
 
-  for (const side of [-1, 1] as const) {
-    const lx = -24;
-    const ly = side * 7;
-    const wx = car.pos.x + lx * cosA - ly * sinA;
-    const wy = car.pos.y + lx * sinA + ly * cosA;
+  for (const port of ports) {
+    const worldPort = carLocalToWorld(car, port.x, port.y, port.z);
     const isHotCore = Math.random() < 0.45;
+    const color = isHover
+      ? isHotCore
+        ? '#e0fbff'
+        : '#00d4ff'
+      : isHotCore
+        ? '#fff08a'
+        : '#ff6a00';
 
     pushParticle(particles, {
       kind: 'flame',
-      pos: { x: wx, y: wy, z: car.pos.z + 9 },
+      pos: worldPort,
       vel: {
-        x: -cosA * (160 + Math.random() * 90) + (Math.random() - 0.5) * 30,
-        y: -sinA * (160 + Math.random() * 90) + (Math.random() - 0.5) * 30,
-        z: 10 + Math.random() * 16,
+        x: -cosA * (165 + Math.random() * 95) + (Math.random() - 0.5) * 28,
+        y: -sinA * (165 + Math.random() * 95) + (Math.random() - 0.5) * 28,
+        z: 8 + Math.random() * 14,
       },
-      size: isHotCore ? 5.5 : 8.5,
-      color: isHotCore ? '#fff08a' : '#ff6a00',
+      size: isHotCore ? 5.2 : 8.2,
+      color,
       alpha: 0.92,
       life: 0.16 + Math.random() * 0.1,
       maxLife: 0.26,
+    });
+  }
+}
+
+/**
+ * Генерирует дым повреждений (и редкие искры/угольки при критическом уроне < 25% HP)
+ * из выхлопа / моторного отсека при падении здоровья машины ниже 50%.
+ */
+export function spawnDamageSmoke(particles: Particle[], car: Car, dt: number): void {
+  if (car.isDestroyed || !Number.isFinite(dt) || dt <= 0 || car.maxHp <= 0) {
+    return;
+  }
+
+  const hpRatio = car.hp / car.maxHp;
+  if (hpRatio >= 0.5) {
+    return;
+  }
+
+  const isCritical = hpRatio < 0.25;
+  const smokeChance = Math.min(1, (isCritical ? 24 : 11) * dt);
+
+  if (Math.random() < smokeChance) {
+    const ports = getCarExhaustLocalPorts(car.classId);
+    const useEngineBay = Math.random() < 0.55;
+    const origin = useEngineBay
+      ? carLocalToWorld(car, car.classId === 'marauder' ? -15 : 10, (Math.random() - 0.5) * 6, 15)
+      : (() => {
+          const port = ports[Math.floor(Math.random() * ports.length)] ?? { x: -24, y: 0, z: 10 };
+          return carLocalToWorld(car, port.x, port.y, port.z);
+        })();
+
+    const cosA = Math.cos(car.angle);
+    const sinA = Math.sin(car.angle);
+    const maxLife = (isCritical ? 0.55 : 0.44) + Math.random() * 0.25;
+
+    pushParticle(particles, {
+      kind: 'smoke',
+      pos: {
+        x: origin.x + (Math.random() - 0.5) * 4,
+        y: origin.y + (Math.random() - 0.5) * 4,
+        z: origin.z + 2,
+      },
+      vel: {
+        x: -cosA * 22 + (Math.random() - 0.5) * 26,
+        y: -sinA * 22 + (Math.random() - 0.5) * 26,
+        z: (isCritical ? 32 : 24) + Math.random() * 20,
+      },
+      size: (isCritical ? 6.8 : 5.2) + Math.random() * 3.5,
+      color: isCritical
+        ? Math.random() < 0.55
+          ? '#2c2d36'
+          : '#434552'
+        : '#7f8494',
+      alpha: isCritical ? 0.68 : 0.5,
+      life: maxLife,
+      maxLife,
+    });
+  }
+
+  // При критическом уроне (< 25% HP) периодически вылетают редкие искры/угольки
+  if (isCritical && Math.random() < Math.min(1, 7.5 * dt)) {
+    const engineOrigin = carLocalToWorld(
+      car,
+      car.classId === 'marauder' ? -14 : 11,
+      (Math.random() - 0.5) * 8,
+      15,
+    );
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 45 + Math.random() * 75;
+    pushParticle(particles, {
+      kind: 'spark',
+      pos: engineOrigin,
+      vel: {
+        x: Math.cos(angle) * speed,
+        y: Math.sin(angle) * speed,
+        z: 65 + Math.random() * 70,
+      },
+      size: 2.3 + Math.random() * 1.3,
+      color: Math.random() < 0.5 ? '#ffbe0b' : '#ff6b1a',
+      alpha: 1,
+      life: 0.24 + Math.random() * 0.16,
+      maxLife: 0.4,
     });
   }
 }

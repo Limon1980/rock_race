@@ -54,6 +54,7 @@ import {
 import {
   renderGroundSkids,
   renderParticle,
+  spawnDamageSmoke,
   spawnDriftParticles,
   spawnNitroFlame,
   spawnSparks,
@@ -601,9 +602,10 @@ function bootstrap(): void {
           }
         }
 
-        // Эффекты дрифта и нитро
+        // Эффекты дрифта, нитро и дыма повреждений
         spawnDriftParticles(race.particles, car, physicsEvents.driftIntensity);
         spawnNitroFlame(race.particles, car);
+        spawnDamageSmoke(race.particles, car, simDt);
 
         // Искры, тряска камеры и микро-урон при сильном ударе о шипастый отбойник
         if (physicsEvents.wallHit) {
