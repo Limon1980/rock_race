@@ -1,64 +1,77 @@
-import type { Car, CarClassId, Vec2 } from '../types/index.ts';
-import { isoDepth, worldToIso } from '../tracks/isoProjection.ts';
+import type { Car, CarClassId, CarColorId, Vec2 } from '../types/index.ts';
 import { CAR_COLOR_PALETTES, type CarColorPalette } from './CarFactory.ts';
+import {
+  BODY_OUTLINE,
+  type CarTransform,
+  type LocalPoint3,
+  type PrismColors,
+  type WheelDef,
+  depth3D,
+  draw3DWheel,
+  drawLocalBox,
+  drawLocalDisc,
+  drawLocalPrism,
+  drawLocalQuad,
+  drawLocalTube,
+  facingCamera,
+  fillPoly,
+  isWheelBehindBody,
+  localNormalToWorld,
+  localToWorld,
+  projectGround,
+  projectLocal,
+} from './carMeshPrimitives.ts';
 
-export interface LocalPoint3 {
-  x: number;
-  y: number;
-  z: number;
-}
+export type { LocalPoint3 };
 
-interface WheelDef {
-  lx: number;
-  ly: number;
-  radius: number;
-  width: number;
-}
-
-interface CarTransform {
-  car: Car;
-  cosA: number;
-  sinA: number;
-  cosP: number;
-  sinP: number;
-  zBase: number;
-  camera: Vec2;
-  viewportCenter: Vec2;
-  timeSec: number;
-}
-
-interface PrismColors {
-  top: string;
-  sideLight: string;
-  sideDark: string;
-  outline?: string;
-}
-
-const BODY_OUTLINE = '#0a0a10';
 const VISUAL_PITCH_BOOST = 1.15;
 const VISUAL_PITCH_MIN = -0.46;
 const VISUAL_PITCH_MAX = 0.54;
+const MUZZLE_FLASH_THRESHOLD = 0.24;
+const MUZZLE_FLASH_WINDOW = 0.11;
 
 /**
  * Координаты выхлопных сопел/труб в локальной системе каждого класса машин.
- * Используются как в CarRenderer (визуальное пламя нитро), так и в ParticleSystem (частицы нитро и дым урона).
+ * Используются в CarRenderer (визуальное пламя нитро) и ParticleSystem (частицы нитро и дым урона).
  */
 const CAR_EXHAUST_PORTS: Record<CarClassId, readonly LocalPoint3[]> = {
   dirt_devil: [
-    { x: -25.5, y: -7.8, z: 9.5 },
-    { x: -25.5, y: 7.8, z: 9.5 },
+    { x: -25.8, y: -7.8, z: 9.2 },
+    { x: -25.8, y: 7.8, z: 9.2 },
   ],
   marauder: [
-    { x: -23.5, y: -5.4, z: 11.2 },
-    { x: -23.5, y: 5.4, z: 11.2 },
+    { x: -24.2, y: -5.4, z: 11.2 },
+    { x: -24.2, y: 5.4, z: 11.2 },
   ],
   battle_trak: [
     { x: -26.5, y: -9.5, z: 13.5 },
     { x: -26.5, y: 9.5, z: 13.5 },
   ],
   air_blade: [
-    { x: -25.5, y: -13.5, z: 10.5 },
-    { x: -25.5, y: 13.5, z: 10.5 },
+    { x: -25.8, y: -13.6, z: 10.8 },
+    { x: -25.8, y: 13.6, z: 10.8 },
+  ],
+};
+
+/**
+ * Локальные координаты дульных срезов вооружения для дульных вспышек при выстреле ракетой.
+ */
+const CAR_MUZZLE_PORTS: Record<CarClassId, readonly LocalPoint3[]> = {
+  dirt_devil: [
+    { x: 13.8, y: -2.4, z: 28.4 },
+    { x: 13.8, y: 2.4, z: 28.4 },
+  ],
+  marauder: [
+    { x: 12.8, y: -10.5, z: 12.5 },
+    { x: 12.8, y: 10.5, z: 12.5 },
+  ],
+  battle_trak: [
+    { x: 14.4, y: -3.0, z: 27.6 },
+    { x: 14.4, y: 3.0, z: 27.6 },
+  ],
+  air_blade: [
+    { x: 18.8, y: -10.2, z: 8.6 },
+    { x: 18.8, y: 10.2, z: 8.6 },
   ],
 };
 
@@ -69,351 +82,187 @@ export function getCarExhaustLocalPorts(classId: CarClassId): ReadonlyArray<Loca
   return CAR_EXHAUST_PORTS[classId];
 }
 
-// Колёса Dirt Devil: 4 массивных внедорожных колеса
+// 4-ступенчатые палитры кузова (верх / освещённый борт / средний борт / глубокая тень)
+const BODY_PRISM_COLORS: Record<CarColorId, PrismColors> = {
+  red: {
+    top: '#eb3d4b',
+    sideLight: '#cf2a37',
+    sideMid: '#a61c27',
+    sideDark: '#6b1017',
+  },
+  blue: {
+    top: '#3085ff',
+    sideLight: '#2168db',
+    sideMid: '#184ca3',
+    sideDark: '#0e2d66',
+  },
+  yellow: {
+    top: '#f5c733',
+    sideLight: '#dda71b',
+    sideMid: '#b5840d',
+    sideDark: '#755305',
+  },
+  green: {
+    top: '#3eb800',
+    sideLight: '#2f9400',
+    sideMid: '#216c00',
+    sideDark: '#134200',
+  },
+  dark: {
+    top: '#7868f2',
+    sideLight: '#5c4dca',
+    sideMid: '#43369b',
+    sideDark: '#281f61',
+  },
+};
+
+const CHROME_PRISM: PrismColors = {
+  top: '#e2e8f2',
+  sideLight: '#b9c3d4',
+  sideMid: '#8691a6',
+  sideDark: '#4d5566',
+};
+
+const STEEL_PRISM: PrismColors = {
+  top: '#9aa4b8',
+  sideLight: '#768094',
+  sideMid: '#555d6e',
+  sideDark: '#303642',
+};
+
+const DARK_METAL_PRISM: PrismColors = {
+  top: '#5d6678',
+  sideLight: '#464d5c',
+  sideMid: '#313744',
+  sideDark: '#1b1f29',
+};
+
+const TREAD_PRISM: PrismColors = {
+  top: '#2e3340',
+  sideLight: '#252935',
+  sideMid: '#1c202a',
+  sideDark: '#11141b',
+};
+
+// Пропорциональная колея Dirt Devil (монстр-пикап без эффекта разъезда колёс)
 const DIRT_DEVIL_WHEELS: readonly WheelDef[] = [
-  { lx: 15.5, ly: -15.5, radius: 9.0, width: 6.4 },
-  { lx: 15.5, ly: 15.5, radius: 9.0, width: 6.4 },
-  { lx: -14.5, ly: -16.2, radius: 10.2, width: 7.2 },
-  { lx: -14.5, ly: 16.2, radius: 10.2, width: 7.2 },
+  { lx: 15.0, ly: -14.4, radius: 8.2, width: 6.8, spokes: 5 },
+  { lx: 15.0, ly: 14.4, radius: 8.2, width: 6.8, spokes: 5 },
+  { lx: -14.0, ly: -14.8, radius: 9.2, width: 7.6, spokes: 5 },
+  { lx: -14.0, ly: 14.8, radius: 9.2, width: 7.6, spokes: 5 },
 ];
 
-// Колёса Marauder: широкая колея, задние ощутимо крупнее передних
+// Сбалансированная ширококолейная база Marauder (багги-баха)
 const MARAUDER_WHEELS: readonly WheelDef[] = [
-  { lx: 16.5, ly: -18.0, radius: 7.0, width: 5.2 },
-  { lx: 16.5, ly: 18.0, radius: 7.0, width: 5.2 },
-  { lx: -14.5, ly: -19.2, radius: 10.4, width: 7.4 },
-  { lx: -14.5, ly: 19.2, radius: 10.4, width: 7.4 },
+  { lx: 15.8, ly: -14.8, radius: 6.8, width: 5.4, spokes: 5 },
+  { lx: 15.8, ly: 14.8, radius: 6.8, width: 5.4, spokes: 5 },
+  { lx: -13.8, ly: -15.8, radius: 9.0, width: 7.4, spokes: 5 },
+  { lx: -13.8, ly: 15.8, radius: 9.0, width: 7.4, spokes: 5 },
 ];
+
+const NORM_FRONT: Readonly<LocalPoint3> = { x: 1, y: 0, z: 0 };
+const NORM_REAR: Readonly<LocalPoint3> = { x: -1, y: 0, z: 0 };
+const NORM_UP: Readonly<LocalPoint3> = { x: 0, y: 0, z: 1 };
+const AXIS_X: Readonly<LocalPoint3> = { x: 1, y: 0, z: 0 };
+const AXIS_Y: Readonly<LocalPoint3> = { x: 0, y: 1, z: 0 };
+const AXIS_Z: Readonly<LocalPoint3> = { x: 0, y: 0, z: 1 };
 
 /**
- * Переводит локальную точку кузова в мировые 3D-координаты с учётом тангажа (pitch) и курса (angle).
- * Положительный pitch задирает нос (+x) вверх по оси +z.
+ * Возвращает флаги ориентации: farSide/nearSide (поперёк) и noseInFront (вдоль продольной оси X).
  */
-function localToWorld(t: CarTransform, local: LocalPoint3): LocalPoint3 {
-  const px = local.x * t.cosP - local.z * t.sinP;
-  const py = local.y;
-  const pz = local.x * t.sinP + local.z * t.cosP;
+function getCarOrientationOrder(t: CarTransform): {
+  farSide: -1 | 1;
+  nearSide: -1 | 1;
+  noseInFront: boolean;
+} {
+  const rightFacing = t.cosA - t.sinA;
+  const farSide: -1 | 1 = rightFacing >= 0 ? -1 : 1;
+  const noseInFront = t.cosA + t.sinA >= 0;
+  return { farSide, nearSide: farSide === -1 ? 1 : -1, noseInFront };
+}
+
+/**
+ * Разделяет колёса на дальний и ближний слои и сортирует каждую группу по 3D-глубине.
+ */
+function partitionWheels(
+  t: CarTransform,
+  wheels: readonly WheelDef[],
+): { farWheels: WheelDef[]; nearWheels: WheelDef[] } {
+  const far: Array<{ wheel: WheelDef; depth: number }> = [];
+  const near: Array<{ wheel: WheelDef; depth: number }> = [];
+
+  for (let i = 0; i < wheels.length; i += 1) {
+    const wheel = wheels[i];
+    const wCenter = localToWorld(t, { x: wheel.lx, y: wheel.ly, z: wheel.radius });
+    const entry = { wheel, depth: depth3D(wCenter) };
+    if (isWheelBehindBody(t, wheel)) {
+      far.push(entry);
+    } else {
+      near.push(entry);
+    }
+  }
+
+  far.sort((a, b) => a.depth - b.depth);
+  near.sort((a, b) => a.depth - b.depth);
 
   return {
-    x: t.car.pos.x + px * t.cosA - py * t.sinA,
-    y: t.car.pos.y + px * t.sinA + py * t.cosA,
-    z: t.zBase + pz,
+    farWheels: far.map((item) => item.wheel),
+    nearWheels: near.map((item) => item.wheel),
   };
 }
 
 /**
- * Проецирует локальную точку кузова в экранную изометрию.
+ * Рисует тонкую линию расшивки / ребро в 3D, с опциональным backface culling.
  */
-function projectLocal(t: CarTransform, local: LocalPoint3): Vec2 {
-  const w = localToWorld(t, local);
-  return worldToIso(w, t.camera, t.viewportCenter);
-}
-
-/**
- * Проецирует локальную точку строго на уровень полотна (groundZ) без наклона по тангажу.
- */
-function projectGround(t: CarTransform, lx: number, ly: number, zOffset = 0): Vec2 {
-  const wx = t.car.pos.x + lx * t.cosA - ly * t.sinA;
-  const wy = t.car.pos.y + lx * t.sinA + ly * t.cosA;
-  return worldToIso({ x: wx, y: wy, z: t.car.groundZ + zOffset }, t.camera, t.viewportCenter);
-}
-
-/**
- * Рисует заполненный многоугольник по массиву экранных точек.
- */
-function fillPoly(
-  ctx: CanvasRenderingContext2D,
-  points: readonly Vec2[],
-  fillStyle: string,
-  strokeStyle?: string,
-  lineWidth = 1.2,
-): void {
-  if (points.length < 3) {
-    return;
-  }
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length; i += 1) {
-    ctx.lineTo(points[i].x, points[i].y);
-  }
-  ctx.closePath();
-  ctx.fillStyle = fillStyle;
-  ctx.fill();
-  if (strokeStyle) {
-    ctx.strokeStyle = strokeStyle;
-    ctx.lineWidth = lineWidth;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
-  }
-}
-
-/**
- * Рисует плоский четырёхугольник в локальных координатах машины (полосы, блики, визоры).
- */
-function drawLocalQuad(
-  ctx: CanvasRenderingContext2D,
-  t: CarTransform,
-  pts: readonly [LocalPoint3, LocalPoint3, LocalPoint3, LocalPoint3],
-  fillStyle: string,
-  strokeStyle?: string,
-  lineWidth = 1,
-): void {
-  const screenPts = [
-    projectLocal(t, pts[0]),
-    projectLocal(t, pts[1]),
-    projectLocal(t, pts[2]),
-    projectLocal(t, pts[3]),
-  ];
-  fillPoly(ctx, screenPts, fillStyle, strokeStyle, lineWidth);
-}
-
-/**
- * Рисует произвольную 4-угольную призму / клин / трапецию по 4 нижним и 4 верхним локальным вершинам.
- * Порядок вершин против часовой стрелки при взгляде сверху (+z):
- * 0: (-x,-y), 1: (+x,-y), 2: (+x,+y), 3: (-x,+y).
- * Использует отсечение невидимых боковых граней по мировой нормали и сортировку по изометрической глубине.
- */
-function drawLocalPrism(
-  ctx: CanvasRenderingContext2D,
-  t: CarTransform,
-  bottom: readonly [LocalPoint3, LocalPoint3, LocalPoint3, LocalPoint3],
-  top: readonly [LocalPoint3, LocalPoint3, LocalPoint3, LocalPoint3],
-  colors: PrismColors,
-  outlineWidth = 1.5,
-): void {
-  const wb = [
-    localToWorld(t, bottom[0]),
-    localToWorld(t, bottom[1]),
-    localToWorld(t, bottom[2]),
-    localToWorld(t, bottom[3]),
-  ];
-  const wt = [
-    localToWorld(t, top[0]),
-    localToWorld(t, top[1]),
-    localToWorld(t, top[2]),
-    localToWorld(t, top[3]),
-  ];
-
-  const sb = wb.map((p) => worldToIso(p, t.camera, t.viewportCenter));
-  const st = wt.map((p) => worldToIso(p, t.camera, t.viewportCenter));
-
-  const outline = colors.outline ?? BODY_OUTLINE;
-
-  // В изометрии камера смотрит со стороны (+x, +y, +z)
-  const visibleSides: Array<{ depth: number; pts: Vec2[]; color: string }> = [];
-
-  for (let i = 0; i < 4; i += 1) {
-    const next = (i + 1) % 4;
-    const p0 = wb[i];
-    const p1 = wb[next];
-    const p2 = wt[next];
-    const p3 = wt[i];
-
-    // Два ребра грани для расчёта внешней 3D-нормали (e1 x e2)
-    const e1x = p1.x - p0.x;
-    const e1y = p1.y - p0.y;
-    const e1z = p1.z - p0.z;
-
-    const e2x = p3.x - p0.x;
-    const e2y = p3.y - p0.y;
-    const e2z = p3.z - p0.z;
-
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-
-    // Грань видима, если её внешняя нормаль направлена к изометрической камере (+1, +1, +0.85)
-    const facing = nx + ny + nz * 0.85;
-    if (facing <= 0.001) {
-      continue;
-    }
-
-    const cx = (p0.x + p1.x + p2.x + p3.x) * 0.25;
-    const cy = (p0.y + p1.y + p2.y + p3.y) * 0.25;
-    // Освещение: грани, повёрнутые к правому-верхнему источнику (nx > ny), светлее
-    const isLitSide = nx >= ny;
-
-    visibleSides.push({
-      depth: cx + cy,
-      pts: [sb[i], sb[next], st[next], st[i]],
-      color: isLitSide ? colors.sideLight : colors.sideDark,
-    });
-  }
-
-  visibleSides.sort((a, b) => a.depth - b.depth);
-  for (const side of visibleSides) {
-    fillPoly(ctx, side.pts, side.color, outline, outlineWidth);
-  }
-
-  fillPoly(ctx, [st[0], st[1], st[2], st[3]], colors.top, outline, outlineWidth);
-}
-
-/**
- * Рисует прямоугольный 3D-блок через универсальную призму.
- */
-function drawLocalBox(
-  ctx: CanvasRenderingContext2D,
-  t: CarTransform,
-  x0: number,
-  x1: number,
-  y0: number,
-  y1: number,
-  z0: number,
-  z1: number,
-  colors: PrismColors,
-  outlineWidth = 1.5,
-): void {
-  drawLocalPrism(
-    ctx,
-    t,
-    [
-      { x: x0, y: y0, z: z0 },
-      { x: x1, y: y0, z: z0 },
-      { x: x1, y: y1, z: z0 },
-      { x: x0, y: y1, z: z0 },
-    ],
-    [
-      { x: x0, y: y0, z: z1 },
-      { x: x1, y: y0, z: z1 },
-      { x: x1, y: y1, z: z1 },
-      { x: x0, y: y1, z: z1 },
-    ],
-    colors,
-    outlineWidth,
-  );
-}
-
-/**
- * Рисует объёмную трубу / дугу безопасности / рычаг подвески между двумя локальными точками.
- */
-function drawLocalTube(
+function drawLocalLine(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
   a: LocalPoint3,
   b: LocalPoint3,
-  thickness: number,
   color: string,
-  highlightColor?: string,
+  lineWidth = 1.0,
+  cullNormal?: LocalPoint3,
 ): void {
+  if (cullNormal) {
+    const wNorm = localNormalToWorld(t, cullNormal);
+    if (facingCamera(wNorm) <= 0.02) {
+      return;
+    }
+  }
   const pa = projectLocal(t, a);
   const pb = projectLocal(t, b);
-
-  ctx.save();
-  ctx.lineCap = 'round';
-
-  // Тёмная внешняя обводка
-  ctx.strokeStyle = BODY_OUTLINE;
-  ctx.lineWidth = thickness + 2.4;
-  ctx.beginPath();
-  ctx.moveTo(pa.x, pa.y);
-  ctx.lineTo(pb.x, pb.y);
-  ctx.stroke();
-
-  // Основное тело трубы
   ctx.strokeStyle = color;
-  ctx.lineWidth = thickness;
+  ctx.lineWidth = lineWidth;
   ctx.beginPath();
   ctx.moveTo(pa.x, pa.y);
   ctx.lineTo(pb.x, pb.y);
   ctx.stroke();
-
-  // Тонкий металлический блик
-  if (highlightColor) {
-    ctx.strokeStyle = highlightColor;
-    ctx.lineWidth = Math.max(1, thickness * 0.34);
-    ctx.beginPath();
-    ctx.moveTo(pa.x, pa.y - 0.8);
-    ctx.lineTo(pb.x, pb.y - 0.8);
-    ctx.stroke();
-  }
-
-  ctx.restore();
 }
 
 /**
- * Рисует объёмное колесо с толщиной протектора, контрастной обводкой, диском и ступицей.
+ * Рисует металлические заклёпки в локальных точках с проверкой видимости стороны.
  */
-function drawDetailedWheel(
+function drawRivets(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
-  wheel: WheelDef,
-  rimColor: string,
-  hubColor: string,
+  points: readonly LocalPoint3[],
+  normal: LocalPoint3,
+  radius = 1.05,
 ): void {
-  const halfW = wheel.width * 0.5;
-  const sideSign = wheel.ly >= 0 ? 1 : -1;
-
-  // Внутренняя и внешняя точки оси колеса для передачи толщины шины
-  const innerCenter = projectLocal(t, {
-    x: wheel.lx,
-    y: wheel.ly - sideSign * halfW * 0.65,
-    z: wheel.radius * 0.78,
-  });
-  const outerCenter = projectLocal(t, {
-    x: wheel.lx,
-    y: wheel.ly + sideSign * halfW * 0.65,
-    z: wheel.radius * 0.78,
-  });
-
-  const rx = wheel.radius * 1.06;
-  const ry = wheel.radius * 0.84;
-
-  // Задняя часть шины (передаёт ширину протектора)
-  ctx.beginPath();
-  ctx.ellipse(innerCenter.x, innerCenter.y, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#0e0f14';
-  ctx.fill();
-  ctx.strokeStyle = BODY_OUTLINE;
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-
-  // Основной корпус протектора
-  ctx.beginPath();
-  ctx.ellipse(outerCenter.x, outerCenter.y, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#1b1d24';
-  ctx.fill();
-  ctx.strokeStyle = '#383b47';
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-
-  // Рифление протектора (короткие засечки по краю шины)
-  ctx.strokeStyle = '#0c0d11';
-  ctx.lineWidth = 1.3;
-  for (let i = 0; i < 6; i += 1) {
-    const a = (i / 6) * Math.PI * 2 + t.car.angle * 0.5;
-    const x1 = outerCenter.x + Math.cos(a) * rx * 0.68;
-    const y1 = outerCenter.y + Math.sin(a) * ry * 0.68;
-    const x2 = outerCenter.x + Math.cos(a) * rx * 0.96;
-    const y2 = outerCenter.y + Math.sin(a) * ry * 0.96;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
+  if (facingCamera(localNormalToWorld(t, normal)) <= 0.05) {
+    return;
   }
-
-  // Металлический диск
-  ctx.beginPath();
-  ctx.ellipse(outerCenter.x, outerCenter.y, rx * 0.54, ry * 0.54, 0, 0, Math.PI * 2);
-  ctx.fillStyle = rimColor;
-  ctx.fill();
-  ctx.strokeStyle = '#181a22';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-
-  // Ступица с бликом
-  ctx.beginPath();
-  ctx.ellipse(outerCenter.x, outerCenter.y, rx * 0.24, ry * 0.24, 0, 0, Math.PI * 2);
-  ctx.fillStyle = hubColor;
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(outerCenter.x - rx * 0.16, outerCenter.y - ry * 0.18, Math.max(1.2, wheel.radius * 0.13), 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
-  ctx.fill();
+  ctx.fillStyle = '#cfd6e6';
+  for (let i = 0; i < points.length; i += 1) {
+    const p = projectLocal(t, points[i]);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 /**
- * Рисует фары, мягкий пучок света впереди по курсу и красные задние габариты.
+ * Рисует полупрозрачные пучки света фар впереди по полотну.
  */
 function drawHeadlightBeamsOnGround(
   ctx: CanvasRenderingContext2D,
@@ -436,59 +285,127 @@ function drawHeadlightBeamsOnGround(
 }
 
 /**
- * Рисует линзы передних фар и красные задние габаритные огни.
+ * Рисует прямоугольные ориентированные фары и задние стоп-сигналы с честным backface culling.
  */
-function drawLights(
+function drawOrientedRectLights(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
-  frontX: number,
-  frontYOffset: number,
-  frontZ: number,
-  rearX: number,
-  rearYOffset: number,
-  rearZ: number,
-  headlightColor = '#fff7c2',
+  front?: { x: number; yOffset: number; z: number; halfW: number; halfH: number; color: string },
+  rear?: { x: number; yOffset: number; z: number; halfW: number; halfH: number },
 ): void {
-  // Передние фары
-  for (const side of [-1, 1] as const) {
-    const pt = projectLocal(t, { x: frontX, y: side * frontYOffset, z: frontZ });
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 3.1, 0, Math.PI * 2);
-    ctx.fillStyle = '#181820';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
-    ctx.fillStyle = headlightColor;
-    ctx.fill();
+  // Передние фары — видны только со стороны носа
+  if (front && facingCamera(localNormalToWorld(t, NORM_FRONT)) > 0.04) {
+    for (const side of [-1, 1] as const) {
+      const cy = side * front.yOffset;
+      // Тёмный корпус фары
+      drawLocalQuad(
+        ctx,
+        t,
+        [
+          { x: front.x, y: cy - front.halfW - 0.5, z: front.z - front.halfH - 0.4 },
+          { x: front.x, y: cy + front.halfW + 0.5, z: front.z - front.halfH - 0.4 },
+          { x: front.x, y: cy + front.halfW + 0.5, z: front.z + front.halfH + 0.4 },
+          { x: front.x, y: cy - front.halfW - 0.5, z: front.z + front.halfH + 0.4 },
+        ],
+        '#141720',
+        BODY_OUTLINE,
+        0.9,
+      );
+      // Яркая линза
+      drawLocalQuad(
+        ctx,
+        t,
+        [
+          { x: front.x + 0.15, y: cy - front.halfW, z: front.z - front.halfH },
+          { x: front.x + 0.15, y: cy + front.halfW, z: front.z - front.halfH },
+          { x: front.x + 0.15, y: cy + front.halfW, z: front.z + front.halfH },
+          { x: front.x + 0.15, y: cy - front.halfW, z: front.z + front.halfH },
+        ],
+        front.color,
+      );
+    }
   }
 
-  // Задние красные габариты
-  for (const side of [-1, 1] as const) {
-    const pt = projectLocal(t, { x: rearX, y: side * rearYOffset, z: rearZ });
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 2.4, 0, Math.PI * 2);
-    ctx.fillStyle = '#1b0a0e';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 1.7, 0, Math.PI * 2);
-    ctx.fillStyle = '#ff2a3c';
-    ctx.fill();
+  // Задние габаритные огни — видны только со стороны кормы
+  if (rear && facingCamera(localNormalToWorld(t, NORM_REAR)) > 0.04) {
+    for (const side of [-1, 1] as const) {
+      const cy = side * rear.yOffset;
+      drawLocalQuad(
+        ctx,
+        t,
+        [
+          { x: rear.x, y: cy - rear.halfW - 0.4, z: rear.z - rear.halfH - 0.35 },
+          { x: rear.x, y: cy + rear.halfW + 0.4, z: rear.z - rear.halfH - 0.35 },
+          { x: rear.x, y: cy + rear.halfW + 0.4, z: rear.z + rear.halfH + 0.35 },
+          { x: rear.x, y: cy - rear.halfW - 0.4, z: rear.z + rear.halfH + 0.35 },
+        ],
+        '#1d0a0f',
+        BODY_OUTLINE,
+        0.85,
+      );
+      drawLocalQuad(
+        ctx,
+        t,
+        [
+          { x: rear.x - 0.15, y: cy - rear.halfW, z: rear.z - rear.halfH },
+          { x: rear.x - 0.15, y: cy + rear.halfW, z: rear.z - rear.halfH },
+          { x: rear.x - 0.15, y: cy + rear.halfW, z: rear.z + rear.halfH },
+          { x: rear.x - 0.15, y: cy - rear.halfW, z: rear.z + rear.halfH },
+        ],
+        '#ff2a3c',
+      );
+    }
   }
 }
 
 /**
- * Рисует общую тень машины и компактные контактные тени колёс / гусениц на уровне groundZ.
+ * Рисует круглый раллийный прожектор: 3D-корпус + ориентированная линза через drawLocalDisc.
+ */
+function drawRallyLamp(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  center: LocalPoint3,
+  radius: number,
+  lensColor = '#fff7b2',
+): void {
+  const half = radius * 0.88;
+  drawLocalBox(
+    ctx,
+    t,
+    center.x - radius * 0.9,
+    center.x + radius * 0.35,
+    center.y - half,
+    center.y + half,
+    center.z - half,
+    center.z + half,
+    DARK_METAL_PRISM,
+    0.9,
+  );
+  drawLocalDisc(ctx, t, {
+    center: { x: center.x + radius * 0.45, y: center.y, z: center.z },
+    radius: radius * 0.82,
+    normal: { x: 0.96, y: 0, z: 0.25 },
+    uAxis: AXIS_Y,
+    vAxis: AXIS_Z,
+    fillStyle: lensColor,
+    strokeStyle: '#171922',
+    lineWidth: 0.85,
+    segments: 10,
+    cullThreshold: 0.04,
+  });
+}
+
+/**
+ * Рисует общую тень машины и точные контактные тени колёс / гусениц на уровне groundZ.
  */
 function renderGroundShadows(ctx: CanvasRenderingContext2D, t: CarTransform): void {
   const altitude = Math.max(0, t.car.pos.z - t.car.groundZ);
   const shadowScale = Math.max(0.45, 1 - altitude * 0.0075);
-  const shadowAlpha = Math.max(0.15, 0.46 - altitude * 0.0042);
+  const shadowAlpha = Math.max(0.15, 0.44 - altitude * 0.004);
 
   // 1. Общая мягкая тень корпуса
-  const halfLen = t.car.classId === 'air_blade' ? 28 : 26;
-  const halfWid = t.car.classId === 'marauder' ? 19 : t.car.classId === 'battle_trak' ? 18 : 17;
+  const halfLen = t.car.classId === 'air_blade' ? 27 : 25;
+  const halfWid = t.car.classId === 'battle_trak' ? 17.5 : 15.5;
   const shadowPts = [
     projectGround(t, halfLen * shadowScale, -halfWid * shadowScale),
     projectGround(t, halfLen * shadowScale, halfWid * shadowScale),
@@ -497,14 +414,13 @@ function renderGroundShadows(ctx: CanvasRenderingContext2D, t: CarTransform): vo
   ];
   fillPoly(ctx, shadowPts, `rgba(0, 0, 0, ${shadowAlpha.toFixed(2)})`);
 
-  // 2. Контактные тени под колёсами / гусеницами или антиграв-свечение Air Blade
+  // 2. Антиграв-свечение для Air Blade (1 radialGradient + 2 пульсирующих кольца)
   if (t.car.classId === 'air_blade') {
     const pulse = 0.72 + Math.sin(t.timeSec * 8.5) * 0.28;
     const hoverCenter = projectGround(t, -2, 0, 1.2);
-    const glowRx = 26 * shadowScale;
-    const glowRy = 13.5 * shadowScale;
+    const glowRx = 25 * shadowScale;
+    const glowRy = 13 * shadowScale;
 
-    // Один экономный radialGradient на весь ховер
     const grad = ctx.createRadialGradient(
       hoverCenter.x,
       hoverCenter.y,
@@ -513,7 +429,7 @@ function renderGroundShadows(ctx: CanvasRenderingContext2D, t: CarTransform): vo
       hoverCenter.y,
       glowRx * 1.15,
     );
-    grad.addColorStop(0, `rgba(0, 245, 212, ${(0.42 * pulse * shadowScale).toFixed(2)})`);
+    grad.addColorStop(0, `rgba(0, 245, 212, ${(0.44 * pulse * shadowScale).toFixed(2)})`);
     grad.addColorStop(0.55, `rgba(0, 195, 255, ${(0.22 * pulse * shadowScale).toFixed(2)})`);
     grad.addColorStop(1, 'rgba(0, 180, 255, 0)');
 
@@ -523,14 +439,13 @@ function renderGroundShadows(ctx: CanvasRenderingContext2D, t: CarTransform): vo
     ctx.ellipse(hoverCenter.x, hoverCenter.y, glowRx * 1.15, glowRy * 1.15, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Два неоновых антиграв-кольца под днищем
-    ctx.strokeStyle = `rgba(114, 239, 221, ${(0.65 * pulse * shadowScale).toFixed(2)})`;
+    ctx.strokeStyle = `rgba(114, 239, 221, ${(0.68 * pulse * shadowScale).toFixed(2)})`;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.ellipse(hoverCenter.x, hoverCenter.y, glowRx * 0.78, glowRy * 0.78, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = `rgba(210, 255, 250, ${(0.55 * pulse * shadowScale).toFixed(2)})`;
+    ctx.strokeStyle = `rgba(215, 255, 252, ${(0.58 * pulse * shadowScale).toFixed(2)})`;
     ctx.lineWidth = 1.1;
     ctx.beginPath();
     ctx.ellipse(hoverCenter.x, hoverCenter.y, glowRx * 0.42, glowRy * 0.42, 0, 0, Math.PI * 2);
@@ -539,39 +454,43 @@ function renderGroundShadows(ctx: CanvasRenderingContext2D, t: CarTransform): vo
     return;
   }
 
-  const contactAlpha = Math.max(0.12, 0.56 - altitude * 0.006);
-  ctx.save();
-  ctx.fillStyle = `rgba(0, 0, 0, ${contactAlpha.toFixed(2)})`;
+  // 3. Контактные тени под гусеницами или под каждым 3D-колесом в точной колее
+  const contactAlpha = Math.max(0.14, 0.56 - altitude * 0.006);
+  const contactColor = `rgba(0, 0, 0, ${contactAlpha.toFixed(2)})`;
 
   if (t.car.classId === 'battle_trak') {
     for (const side of [-1, 1] as const) {
-      const ty = side * 16 * shadowScale;
+      const ty = side * 15.2 * shadowScale;
       const trackShadow = [
-        projectGround(t, 22 * shadowScale, ty - 4.5 * shadowScale, 0.4),
-        projectGround(t, 22 * shadowScale, ty + 4.5 * shadowScale, 0.4),
-        projectGround(t, -22 * shadowScale, ty + 4.5 * shadowScale, 0.4),
-        projectGround(t, -22 * shadowScale, ty - 4.5 * shadowScale, 0.4),
+        projectGround(t, 21.5 * shadowScale, ty - 3.8 * shadowScale, 0.4),
+        projectGround(t, 21.5 * shadowScale, ty + 3.8 * shadowScale, 0.4),
+        projectGround(t, -21.5 * shadowScale, ty + 3.8 * shadowScale, 0.4),
+        projectGround(t, -21.5 * shadowScale, ty - 3.8 * shadowScale, 0.4),
       ];
-      fillPoly(ctx, trackShadow, `rgba(0, 0, 0, ${contactAlpha.toFixed(2)})`);
+      fillPoly(ctx, trackShadow, contactColor);
     }
-  } else {
-    const wheels = t.car.classId === 'marauder' ? MARAUDER_WHEELS : DIRT_DEVIL_WHEELS;
-    for (const w of wheels) {
-      const center = projectGround(t, w.lx * shadowScale, w.ly * shadowScale, 0.4);
-      ctx.beginPath();
-      ctx.ellipse(
-        center.x,
-        center.y,
-        w.radius * 0.92 * shadowScale,
-        w.radius * 0.52 * shadowScale,
-        0,
-        0,
-        Math.PI * 2,
-      );
-      ctx.fill();
-    }
+    return;
   }
-  ctx.restore();
+
+  const wheels = t.car.classId === 'marauder' ? MARAUDER_WHEELS : DIRT_DEVIL_WHEELS;
+  for (let i = 0; i < wheels.length; i += 1) {
+    const w = wheels[i];
+    const rx = w.radius * 0.88 * shadowScale;
+    const ry = w.width * 0.62 * shadowScale;
+    const lx = w.lx * shadowScale;
+    const ly = w.ly * shadowScale;
+    const wheelShadow = [
+      projectGround(t, lx + rx, ly - ry * 0.7, 0.4),
+      projectGround(t, lx + rx, ly + ry * 0.7, 0.4),
+      projectGround(t, lx + rx * 0.55, ly + ry, 0.4),
+      projectGround(t, lx - rx * 0.55, ly + ry, 0.4),
+      projectGround(t, lx - rx, ly + ry * 0.7, 0.4),
+      projectGround(t, lx - rx, ly - ry * 0.7, 0.4),
+      projectGround(t, lx - rx * 0.55, ly - ry, 0.4),
+      projectGround(t, lx + rx * 0.55, ly - ry, 0.4),
+    ];
+    fillPoly(ctx, wheelShadow, contactColor);
+  }
 }
 
 /**
@@ -593,16 +512,17 @@ function renderNitroFlames(ctx: CanvasRenderingContext2D, t: CarTransform): void
   const midColor = isHover ? '#5cecff' : '#ffaa00';
   const coreColor = isHover ? '#ecfeff' : '#fff8c9';
 
-  for (const port of ports) {
-    const halfSpread = isHover ? 3.4 : 2.7;
+  for (let i = 0; i < ports.length; i += 1) {
+    const port = ports[i];
+    const halfSpread = isHover ? 3.3 : 2.5;
     const baseL = projectLocal(t, { x: port.x, y: port.y - halfSpread, z: port.z });
     const baseR = projectLocal(t, { x: port.x, y: port.y + halfSpread, z: port.z });
-    const baseUp = projectLocal(t, { x: port.x, y: port.y, z: port.z + halfSpread * 0.8 });
-    const baseDn = projectLocal(t, { x: port.x, y: port.y, z: port.z - halfSpread * 0.8 });
+    const baseUp = projectLocal(t, { x: port.x, y: port.y, z: port.z + halfSpread * 0.85 });
+    const baseDn = projectLocal(t, { x: port.x, y: port.y, z: port.z - halfSpread * 0.85 });
 
-    const tipOuter = projectLocal(t, { x: port.x - outerLen, y: port.y, z: port.z - 0.5 });
+    const tipOuter = projectLocal(t, { x: port.x - outerLen, y: port.y, z: port.z - 0.4 });
     const tipMid = projectLocal(t, { x: port.x - midLen, y: port.y, z: port.z });
-    const tipCore = projectLocal(t, { x: port.x - coreLen, y: port.y, z: port.z + 0.3 });
+    const tipCore = projectLocal(t, { x: port.x - coreLen, y: port.y, z: port.z + 0.25 });
 
     fillPoly(ctx, [baseL, tipOuter, baseR], outerColor);
     fillPoly(ctx, [baseUp, tipOuter, baseDn], outerColor);
@@ -611,117 +531,331 @@ function renderNitroFlames(ctx: CanvasRenderingContext2D, t: CarTransform): void
   }
 }
 
-// ============================================================================
-// СИЛУЭТ 1: DIRT DEVIL — высокий монстр-трак / пикап
-// ============================================================================
-function renderDirtDevil(
+/**
+ * Рисует короткую многослойную 3D-дульную вспышку при выстреле ракетой (fireCooldown > 0.24).
+ */
+function renderMuzzleFlashes(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
-  palette: CarColorPalette,
+  behindBodyOnly: boolean,
+  centerDepth: number,
 ): void {
-  const carCenterDepth = isoDepth(t.car.pos);
-  const sortedWheels = DIRT_DEVIL_WHEELS.map((wheel) => {
-    const wPos = localToWorld(t, { x: wheel.lx, y: wheel.ly, z: wheel.radius * 0.78 });
-    return { wheel, depth: isoDepth(wPos) };
-  }).sort((a, b) => a.depth - b.depth);
+  if (t.car.fireCooldown <= MUZZLE_FLASH_THRESHOLD) {
+    return;
+  }
 
-  // Дальние колёса
-  for (const item of sortedWheels) {
-    if (item.depth <= carCenterDepth) {
-      drawDetailedWheel(ctx, t, item.wheel, '#b8beca', '#525866');
+  const intensity = Math.max(
+    0.2,
+    Math.min(1, (t.car.fireCooldown - MUZZLE_FLASH_THRESHOLD) / MUZZLE_FLASH_WINDOW),
+  );
+  const ports = CAR_MUZZLE_PORTS[t.car.classId];
+  const isHover = t.car.classId === 'air_blade';
+
+  const outerColor = isHover ? '#00d8ff' : '#ff5e00';
+  const midColor = isHover ? '#80f5ff' : '#ffd000';
+  const coreColor = '#ffffff';
+
+  const outerLen = (15.5 + intensity * 6.5) * (0.85 + Math.sin(t.timeSec * 90) * 0.15);
+  const midLen = outerLen * 0.66;
+  const coreLen = outerLen * 0.36;
+  const spread = 3.2 + intensity * 2.2;
+
+  for (let i = 0; i < ports.length; i += 1) {
+    const port = ports[i];
+    const wPort = localToWorld(t, port);
+    const isBehind = depth3D(wPort) < centerDepth;
+    if (isBehind !== behindBodyOnly) {
+      continue;
     }
+
+    const baseL = projectLocal(t, { x: port.x - 0.5, y: port.y - spread, z: port.z });
+    const baseR = projectLocal(t, { x: port.x - 0.5, y: port.y + spread, z: port.z });
+    const baseUp = projectLocal(t, { x: port.x - 0.5, y: port.y, z: port.z + spread * 0.9 });
+    const baseDn = projectLocal(t, { x: port.x - 0.5, y: port.y, z: port.z - spread * 0.9 });
+
+    const tipOuter = projectLocal(t, { x: port.x + outerLen, y: port.y, z: port.z });
+    const tipMid = projectLocal(t, { x: port.x + midLen, y: port.y, z: port.z });
+    const tipCore = projectLocal(t, { x: port.x + coreLen, y: port.y, z: port.z });
+
+    const flareL = projectLocal(t, { x: port.x + 2.5, y: port.y - spread * 1.35, z: port.z });
+    const flareR = projectLocal(t, { x: port.x + 2.5, y: port.y + spread * 1.35, z: port.z });
+
+    // Звезда + направленный огненный клин
+    fillPoly(ctx, [baseL, flareL, tipOuter, flareR, baseR], outerColor);
+    fillPoly(ctx, [baseUp, tipOuter, baseDn], outerColor);
+    fillPoly(ctx, [baseL, tipMid, baseR], midColor);
+    fillPoly(ctx, [baseUp, tipMid, baseDn], midColor);
+    fillPoly(ctx, [baseL, tipCore, baseR], coreColor);
   }
+}
 
-  // Поперечные оси и рама подвески под высоким днищем
-  drawLocalTube(ctx, t, { x: 15.5, y: -14.5, z: 7.2 }, { x: 15.5, y: 14.5, z: 7.2 }, 2.6, '#4c5261', '#8a92a6');
-  drawLocalTube(ctx, t, { x: -14.5, y: -15.2, z: 7.6 }, { x: -14.5, y: 15.2, z: 7.6 }, 2.8, '#4c5261', '#8a92a6');
-  drawLocalTube(ctx, t, { x: -16, y: -6, z: 8.2 }, { x: 17, y: -6, z: 8.2 }, 2.2, '#2d313b');
-  drawLocalTube(ctx, t, { x: -16, y: 6, z: 8.2 }, { x: 17, y: 6, z: 8.2 }, 2.2, '#2d313b');
+// ============================================================================
+// СИЛУЭТ 1: DIRT DEVIL — тяжёлый боевой монстр-пикап
+// ============================================================================
 
-  // Хромированные выхлопные трубы сзади
-  for (const port of getCarExhaustLocalPorts('dirt_devil')) {
-    drawLocalTube(
-      ctx,
-      t,
-      { x: port.x + 6, y: port.y, z: port.z - 0.5 },
-      { x: port.x, y: port.y, z: port.z },
-      3.0,
-      '#9da5b4',
-      '#eef2ff',
-    );
-  }
+function drawDirtDevilWheelSuspension(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  wheel: WheelDef,
+  accentColor: string,
+): void {
+  const sideSign = wheel.ly >= 0 ? 1 : -1;
+  const hubZ = wheel.radius;
+  const innerY = sideSign * 7.2;
+  const outerY = wheel.ly - sideSign * (wheel.width * 0.25);
 
-  // Высокий массивный корпус пикапа (нижняя часть + капот)
+  // Полуось и рычаг моста
+  drawLocalTube(
+    ctx,
+    t,
+    { x: wheel.lx, y: innerY, z: hubZ + 0.5 },
+    { x: wheel.lx, y: outerY, z: hubZ },
+    2.5,
+    '#525969',
+    '#9aa4b8',
+  );
+  // Наклонный амортизатор к раме
+  drawLocalTube(
+    ctx,
+    t,
+    { x: wheel.lx - 1.5, y: sideSign * 8.6, z: 12.6 },
+    { x: wheel.lx, y: outerY - sideSign * 1.0, z: hubZ + 0.6 },
+    2.0,
+    accentColor,
+    '#fff8d6',
+  );
+}
+
+function drawDirtDevilFenders(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  side: -1 | 1,
+  bodyColors: PrismColors,
+): void {
+  const y0 = side < 0 ? -14.6 : 11.8;
+  const y1 = side < 0 ? -11.8 : 14.6;
+
+  // Передняя расширенная колёсная арка (фендер)
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -24, y: -13.2, z: 9.2 },
-      { x: 24.5, y: -12.6, z: 9.2 },
-      { x: 24.5, y: 12.6, z: 9.2 },
-      { x: -24, y: 13.2, z: 9.2 },
+      { x: 8.6, y: y0, z: 14.8 },
+      { x: 21.4, y: y0, z: 14.8 },
+      { x: 21.4, y: y1, z: 14.8 },
+      { x: 8.6, y: y1, z: 14.8 },
     ],
     [
-      { x: -24, y: -12.6, z: 16.5 },
-      { x: 23.2, y: -11.6, z: 16.2 },
-      { x: 23.2, y: 11.6, z: 16.2 },
-      { x: -24, y: 12.6, z: 16.5 },
+      { x: 10.4, y: y0, z: 18.0 },
+      { x: 19.6, y: y0, z: 18.0 },
+      { x: 19.6, y: y1, z: 18.0 },
+      { x: 10.4, y: y1, z: 18.0 },
     ],
-    { top: palette.bodyTop, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.6,
+    bodyColors,
+    1.2,
   );
+
+  // Задняя расширенная колёсная арка (фендер)
+  drawLocalPrism(
+    ctx,
+    t,
+    [
+      { x: -20.8, y: y0, z: 15.8 },
+      { x: -7.2, y: y0, z: 15.8 },
+      { x: -7.2, y: y1, z: 15.8 },
+      { x: -20.8, y: y1, z: 15.8 },
+    ],
+    [
+      { x: -18.8, y: y0, z: 19.3 },
+      { x: -9.2, y: y0, z: 19.3 },
+      { x: -9.2, y: y1, z: 19.3 },
+      { x: -18.8, y: y1, z: 19.3 },
+    ],
+    bodyColors,
+    1.2,
+  );
+}
+
+function drawDirtDevilBullbar(ctx: CanvasRenderingContext2D, t: CarTransform): void {
+  drawLocalBox(ctx, t, 24.0, 26.2, -11.6, 11.6, 10.2, 12.6, STEEL_PRISM, 1.2);
+  drawLocalTube(ctx, t, { x: 26.5, y: -10.8, z: 11.6 }, { x: 26.5, y: 10.8, z: 11.6 }, 2.3, '#c8d0df', '#ffffff');
+  drawLocalTube(ctx, t, { x: 26.2, y: -9.8, z: 16.6 }, { x: 26.2, y: 9.8, z: 16.6 }, 2.1, '#c8d0df', '#ffffff');
+  drawLocalTube(ctx, t, { x: 26.5, y: -10.8, z: 11.6 }, { x: 26.2, y: -9.8, z: 16.6 }, 2.0, '#aeb7c7', '#f1f5f9');
+  drawLocalTube(ctx, t, { x: 26.5, y: 10.8, z: 11.6 }, { x: 26.2, y: 9.8, z: 16.6 }, 2.0, '#aeb7c7', '#f1f5f9');
+  drawLocalTube(ctx, t, { x: 26.6, y: -4.2, z: 11.6 }, { x: 26.3, y: -4.2, z: 16.8 }, 1.8, '#aeb7c7', '#f1f5f9');
+  drawLocalTube(ctx, t, { x: 26.6, y: 4.2, z: 11.6 }, { x: 26.3, y: 4.2, z: 16.8 }, 1.8, '#aeb7c7', '#f1f5f9');
+}
+
+function drawDirtDevilRearHardware(ctx: CanvasRenderingContext2D, t: CarTransform): void {
+  for (const port of getCarExhaustLocalPorts('dirt_devil')) {
+    drawLocalTube(
+      ctx,
+      t,
+      { x: port.x + 6.5, y: port.y, z: port.z - 0.5 },
+      { x: port.x, y: port.y, z: port.z },
+      3.0,
+      '#a4adbd',
+      '#f1f5f9',
+    );
+  }
+  drawLocalBox(ctx, t, -25.6, -23.6, -12.0, 12.0, 10.2, 13.0, STEEL_PRISM, 1.2);
+}
+
+function drawDirtDevilRollBar(ctx: CanvasRenderingContext2D, t: CarTransform): void {
+  drawLocalTube(ctx, t, { x: -8.2, y: -10.2, z: 19.6 }, { x: -8.2, y: -9.0, z: 27.8 }, 2.5, '#c2cad9', '#ffffff');
+  drawLocalTube(ctx, t, { x: -8.2, y: 10.2, z: 19.6 }, { x: -8.2, y: 9.0, z: 27.8 }, 2.5, '#c2cad9', '#ffffff');
+  drawLocalTube(ctx, t, { x: -8.2, y: -9.0, z: 27.8 }, { x: -8.2, y: 9.0, z: 27.8 }, 2.5, '#c2cad9', '#ffffff');
+  drawLocalTube(ctx, t, { x: -8.2, y: -9.0, z: 26.4 }, { x: -17.5, y: -9.8, z: 19.6 }, 2.0, '#96a0b2', '#e2e8f0');
+  drawLocalTube(ctx, t, { x: -8.2, y: 9.0, z: 26.4 }, { x: -17.5, y: 9.8, z: 19.6 }, 2.0, '#96a0b2', '#e2e8f0');
+
+  for (const ly of [-5.8, -2.0, 2.0, 5.8]) {
+    drawRallyLamp(ctx, t, { x: -7.8, y: ly, z: 29.3 }, 1.85, '#fff5a8');
+  }
+}
+
+function renderDirtDevil(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  palette: CarColorPalette,
+  bodyColors: PrismColors,
+): void {
+  const { farWheels, nearWheels } = partitionWheels(t, DIRT_DEVIL_WHEELS);
+  const { farSide, nearSide, noseInFront } = getCarOrientationOrder(t);
+
+  // 1. Дальние 3D-колёса
+  for (let i = 0; i < farWheels.length; i += 1) {
+    draw3DWheel(ctx, t, farWheels[i], '#c4cbd8', '#525866');
+  }
+
+  // 2. Рычаги подвески и полуоси дальних колёс
+  for (let i = 0; i < farWheels.length; i += 1) {
+    drawDirtDevilWheelSuspension(ctx, t, farWheels[i], palette.accent);
+  }
+
+  // 3. Центральная продольная рама днища
+  drawLocalTube(ctx, t, { x: -18, y: -6.2, z: 8.6 }, { x: 18, y: -6.2, z: 8.6 }, 2.2, '#2d323e');
+  drawLocalTube(ctx, t, { x: -18, y: 6.2, z: 8.6 }, { x: 18, y: 6.2, z: 8.6 }, 2.2, '#2d323e');
+
+  // Дальний бампер/навес (в зависимости от направления носа к камере)
+  if (noseInFront) {
+    drawDirtDevilRearHardware(ctx, t);
+  } else {
+    drawDirtDevilBullbar(ctx, t);
+  }
+
+  // Дальние расширенные колёсные арки
+  drawDirtDevilFenders(ctx, t, farSide, bodyColors);
+
+  // Основной высокий кузов пикапа
+  drawLocalPrism(
+    ctx,
+    t,
+    [
+      { x: -24.0, y: -12.6, z: 10.4 },
+      { x: 24.0, y: -12.2, z: 10.4 },
+      { x: 24.0, y: 12.2, z: 10.4 },
+      { x: -24.0, y: 12.6, z: 10.4 },
+    ],
+    [
+      { x: -24.0, y: -12.0, z: 17.6 },
+      { x: 23.0, y: -11.4, z: 17.2 },
+      { x: 23.0, y: 11.4, z: 17.2 },
+      { x: -24.0, y: 12.0, z: 17.6 },
+    ],
+    bodyColors,
+    1.5,
+  );
+
+  // Линия стыка двери и порога на видимом борту
+  for (const side of [-1, 1] as const) {
+    const sy = side * 12.25;
+    const sNorm: LocalPoint3 = { x: 0, y: side, z: 0 };
+    drawLocalLine(ctx, t, { x: -6.4, y: sy, z: 11.0 }, { x: -6.4, y: sy, z: 17.3 }, BODY_OUTLINE, 1.0, sNorm);
+    drawLocalLine(ctx, t, { x: 7.4, y: sy, z: 11.0 }, { x: 7.4, y: sy, z: 17.2 }, BODY_OUTLINE, 1.0, sNorm);
+    drawLocalLine(ctx, t, { x: -22.5, y: sy, z: 13.4 }, { x: 22.0, y: sy, z: 13.2 }, 'rgba(255,255,255,0.22)', 1.1, sNorm);
+  }
+
+  // Ближние расширенные колёсные арки
+  drawDirtDevilFenders(ctx, t, nearSide, bodyColors);
+
+  // Решётка радиатора с вертикальными металлическими рёбрами (с backface culling)
+  const grillVisible = drawLocalQuad(
+    ctx,
+    t,
+    [
+      { x: 24.05, y: -6.8, z: 11.4 },
+      { x: 24.05, y: 6.8, z: 11.4 },
+      { x: 23.4, y: 6.5, z: 16.2 },
+      { x: 23.4, y: -6.5, z: 16.2 },
+    ],
+    '#14171f',
+    '#8f99ad',
+    1.2,
+    NORM_FRONT,
+    0.04,
+  );
+  if (grillVisible) {
+    for (const gy of [-5.0, -3.0, -1.0, 1.0, 3.0, 5.0]) {
+      drawLocalLine(
+        ctx,
+        t,
+        { x: 24.1, y: gy, z: 11.7 },
+        { x: 23.5, y: gy, z: 16.0 },
+        '#b8c2d4',
+        1.1,
+      );
+    }
+  }
+
+  // Двойные прямоугольные фары и задние красные фонари (ориентированные)
+  drawOrientedRectLights(
+    ctx,
+    t,
+    { x: 23.85, yOffset: 9.2, z: 14.3, halfW: 1.75, halfH: 1.25, color: '#fff7bd' },
+    { x: -24.15, yOffset: 9.5, z: 14.8, halfW: 1.6, halfH: 1.1 },
+  );
+
+  // Ближний бампер / кенгурятник (поверх кузова)
+  if (noseInFront) {
+    drawDirtDevilBullbar(ctx, t);
+  } else {
+    drawDirtDevilRearHardware(ctx, t);
+  }
 
   // Открытый задний кузов-пикап: тёмное рифлёное дно + окрашенные борта
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: -22.5, y: -10.0, z: 16.7 },
-      { x: -6.5, y: -10.0, z: 16.7 },
-      { x: -6.5, y: 10.0, z: 16.7 },
-      { x: -22.5, y: 10.0, z: 16.7 },
+      { x: -22.2, y: -9.8, z: 17.8 },
+      { x: -6.5, y: -9.8, z: 17.8 },
+      { x: -6.5, y: 9.8, z: 17.8 },
+      { x: -22.2, y: 9.8, z: 17.8 },
     ],
-    '#1b1d24',
-    '#0e0f14',
-    1.1,
+    '#191c24',
+    '#0d0f14',
+    1.0,
   );
-  // Рёбра рифлёного дна пикапа
-  for (const ry of [-6, -2, 2, 6]) {
-    const p0 = projectLocal(t, { x: -21.8, y: ry, z: 16.9 });
-    const p1 = projectLocal(t, { x: -7.2, y: ry, z: 16.9 });
-    ctx.strokeStyle = '#343846';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.lineTo(p1.x, p1.y);
-    ctx.stroke();
+  for (const ry of [-6.4, -3.2, 0, 3.2, 6.4]) {
+    drawLocalLine(ctx, t, { x: -21.6, y: ry, z: 18.0 }, { x: -7.2, y: ry, z: 18.0 }, '#363b4a', 1.0);
   }
-  // Борта открытого кузова
-  drawLocalBox(ctx, t, -23.6, -6.5, -12.5, -10.0, 16.5, 19.0, {
-    top: palette.bodyTop,
-    sideLight: palette.bodySide,
-    sideDark: palette.bodyDark,
-  }, 1.2);
-  drawLocalBox(ctx, t, -23.6, -6.5, 10.0, 12.5, 16.5, 19.0, {
-    top: palette.bodyTop,
-    sideLight: palette.bodySide,
-    sideDark: palette.bodyDark,
-  }, 1.2);
-  drawLocalBox(ctx, t, -24.0, -22.0, -12.5, 12.5, 16.5, 18.8, {
-    top: palette.bodyTop,
-    sideLight: palette.bodySide,
-    sideDark: palette.bodyDark,
-  }, 1.2);
+  const bedFarY0 = farSide < 0 ? -12.0 : 9.8;
+  const bedFarY1 = farSide < 0 ? -9.8 : 12.0;
+  const bedNearY0 = nearSide < 0 ? -12.0 : 9.8;
+  const bedNearY1 = nearSide < 0 ? -9.8 : 12.0;
+  drawLocalBox(ctx, t, -23.8, -6.5, bedFarY0, bedFarY1, 17.6, 20.0, bodyColors, 1.15);
+  drawLocalBox(ctx, t, -24.0, -22.0, -12.0, 12.0, 17.6, 19.9, bodyColors, 1.15);
+  drawLocalBox(ctx, t, -23.8, -6.5, bedNearY0, bedNearY1, 17.6, 20.0, bodyColors, 1.15);
 
-  // Гоночная полоса и спекулярный блик на капоте
+  // Рельефный капот: гоночная полоса, стыки и спекулярный блик
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: 7.5, y: -4.2, z: 16.5 },
-      { x: 22.8, y: -3.6, z: 16.4 },
-      { x: 22.8, y: 3.6, z: 16.4 },
-      { x: 7.5, y: 4.2, z: 16.5 },
+      { x: 7.5, y: -4.2, z: 17.55 },
+      { x: 22.6, y: -3.5, z: 17.35 },
+      { x: 22.6, y: 3.5, z: 17.35 },
+      { x: 7.5, y: 4.2, z: 17.55 },
     ],
     palette.accent,
   );
@@ -729,86 +863,140 @@ function renderDirtDevil(
     ctx,
     t,
     [
-      { x: 10, y: -9.5, z: 16.5 },
-      { x: 21.5, y: -8.8, z: 16.4 },
-      { x: 21.5, y: -6.2, z: 16.4 },
-      { x: 10, y: -6.8, z: 16.5 },
+      { x: 9.6, y: -9.4, z: 17.5 },
+      { x: 21.4, y: -8.6, z: 17.35 },
+      { x: 21.4, y: -6.1, z: 17.35 },
+      { x: 9.6, y: -6.8, z: 17.5 },
     ],
-    'rgba(255, 255, 255, 0.3)',
+    'rgba(255, 255, 255, 0.30)',
   );
+  drawLocalLine(ctx, t, { x: 8.6, y: -10.8, z: 17.5 }, { x: 22.4, y: -10.2, z: 17.35 }, BODY_OUTLINE, 0.9);
+  drawLocalLine(ctx, t, { x: 8.6, y: 10.8, z: 17.5 }, { x: 22.4, y: 10.2, z: 17.35 }, BODY_OUTLINE, 0.9);
 
-  // Выступающий металлический воздухозаборник (supercharger) на капоте
-  drawLocalBox(ctx, t, 10.5, 18.5, -4.4, 4.4, 16.4, 20.6, {
-    top: '#cfd6e3',
-    sideLight: '#9aa3b5',
-    sideDark: '#5b6273',
-  }, 1.3);
-  // Красные заслонки воздухозаборника спереди
-  drawLocalQuad(
-    ctx,
-    t,
-    [
-      { x: 18.6, y: -3.3, z: 17.2 },
-      { x: 18.6, y: 3.3, z: 17.2 },
-      { x: 18.6, y: 3.3, z: 19.6 },
-      { x: 18.6, y: -3.3, z: 19.6 },
-    ],
-    '#ff3b4e',
-    '#14141c',
-    0.9,
-  );
+  // Если корма дальше — дуга безопасности рисуется ДО кабины; если нос дальше — нагнетатель ДО кабины
+  if (noseInFront) {
+    drawDirtDevilRollBar(ctx, t);
+  } else {
+    drawLocalBox(ctx, t, 10.2, 18.8, -4.6, 4.6, 17.4, 21.4, CHROME_PRISM, 1.25);
+    drawLocalBox(ctx, t, 11.4, 19.4, -3.9, 3.9, 21.3, 22.4, STEEL_PRISM, 1.0);
+  }
 
-  // Передний силовой кенгурятник / бампер
-  drawLocalBox(ctx, t, 23.8, 26.2, -11.5, 11.5, 9.5, 13.0, {
-    top: '#b5bdc9',
-    sideLight: '#858e9e',
-    sideDark: '#4a505e',
-  }, 1.3);
-
-  // Кабина пикапа со скошенным лобовым стеклом
+  // Выраженная кабина пикапа
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -6.8, y: -11.2, z: 16.4 },
-      { x: 8.5, y: -10.8, z: 16.4 },
-      { x: 8.5, y: 10.8, z: 16.4 },
-      { x: -6.8, y: 11.2, z: 16.4 },
+      { x: -6.8, y: -11.2, z: 17.5 },
+      { x: 8.6, y: -10.8, z: 17.4 },
+      { x: 8.6, y: 10.8, z: 17.4 },
+      { x: -6.8, y: 11.2, z: 17.5 },
     ],
     [
-      { x: -6.4, y: -9.5, z: 25.0 },
-      { x: 4.2, y: -9.2, z: 25.0 },
-      { x: 4.2, y: 9.2, z: 25.0 },
-      { x: -6.4, y: 9.5, z: 25.0 },
+      { x: -6.2, y: -9.4, z: 25.8 },
+      { x: 4.2, y: -9.0, z: 25.8 },
+      { x: 4.2, y: 9.0, z: 25.8 },
+      { x: -6.2, y: 9.4, z: 25.8 },
     ],
-    { top: palette.bodyTop, sideLight: palette.cabinGlass, sideDark: palette.bodyDark },
-    1.5,
+    bodyColors,
+    1.45,
   );
 
-  // Лобовое стекло с диагональным бликом
-  drawLocalQuad(
+  // Лобовое стекло с жёстким диагональным бликом (с backface culling)
+  const windshieldNorm: LocalPoint3 = { x: 0.88, y: 0, z: 0.48 };
+  const windshieldVisible = drawLocalQuad(
     ctx,
     t,
     [
-      { x: 8.2, y: -9.4, z: 17.3 },
-      { x: 8.2, y: 9.4, z: 17.3 },
-      { x: 4.5, y: 8.2, z: 24.1 },
-      { x: 4.5, y: -8.2, z: 24.1 },
+      { x: 8.35, y: -9.3, z: 18.2 },
+      { x: 8.35, y: 9.3, z: 18.2 },
+      { x: 4.5, y: 8.1, z: 25.0 },
+      { x: 4.5, y: -8.1, z: 25.0 },
     ],
     palette.cabinGlass,
-    '#12141c',
+    '#10131b',
     1.1,
+    windshieldNorm,
+    0.04,
   );
+  if (windshieldVisible) {
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 7.85, y: -6.8, z: 19.0 },
+        { x: 7.85, y: -2.0, z: 19.0 },
+        { x: 4.85, y: -1.4, z: 24.4 },
+        { x: 4.85, y: -5.4, z: 24.4 },
+      ],
+      'rgba(255, 255, 255, 0.56)',
+    );
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 7.85, y: 0.4, z: 19.0 },
+        { x: 7.85, y: 2.0, z: 19.0 },
+        { x: 4.85, y: 2.4, z: 24.4 },
+        { x: 4.85, y: 1.0, z: 24.4 },
+      ],
+      'rgba(255, 255, 255, 0.28)',
+    );
+  }
+
+  // Боковые окна кабины (разделённые центральной стойкой, с backface culling)
+  for (const side of [-1, 1] as const) {
+    const sideNorm: LocalPoint3 = { x: 0, y: side, z: 0.18 };
+    const yBot = side * 11.05;
+    const yTop = side * 9.35;
+    // Передняя секция бокового окна
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 0.5, y: yBot, z: 18.5 },
+        { x: 7.2, y: yBot, z: 18.5 },
+        { x: 3.6, y: yTop, z: 24.8 },
+        { x: 0.5, y: yTop, z: 24.8 },
+      ],
+      palette.cabinGlass,
+      '#10131b',
+      1.0,
+      sideNorm,
+      0.04,
+    );
+    // Задняя форточка за стойкой
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: -5.4, y: yBot, z: 18.5 },
+        { x: -0.9, y: yBot, z: 18.5 },
+        { x: -0.9, y: yTop, z: 24.8 },
+        { x: -5.1, y: yTop, z: 24.8 },
+      ],
+      '#1e2c44',
+      '#10131b',
+      1.0,
+      sideNorm,
+      0.04,
+    );
+  }
+
+  // Заднее окно кабины (с backface culling)
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: 7.7, y: -6.8, z: 18.2 },
-      { x: 7.7, y: -2.2, z: 18.2 },
-      { x: 4.8, y: -1.5, z: 23.6 },
-      { x: 4.8, y: -5.4, z: 23.6 },
+      { x: -6.7, y: -7.8, z: 19.4 },
+      { x: -6.7, y: 7.8, z: 19.4 },
+      { x: -6.25, y: 7.2, z: 24.4 },
+      { x: -6.25, y: -7.2, z: 24.4 },
     ],
-    'rgba(255, 255, 255, 0.55)',
+    '#1f2d47',
+    '#10131b',
+    1.0,
+    NORM_REAR,
+    0.04,
   );
 
   // Блик на крыше кабины
@@ -816,564 +1004,1305 @@ function renderDirtDevil(
     ctx,
     t,
     [
-      { x: -5.0, y: -7.5, z: 25.2 },
-      { x: 2.8, y: -7.2, z: 25.2 },
-      { x: 2.8, y: -4.2, z: 25.2 },
-      { x: -5.0, y: -4.5, z: 25.2 },
+      { x: -5.0, y: -7.6, z: 25.95 },
+      { x: 2.8, y: -7.2, z: 25.95 },
+      { x: 2.8, y: -4.4, z: 25.95 },
+      { x: -5.0, y: -4.8, z: 25.95 },
     ],
     'rgba(255, 255, 255, 0.34)',
   );
 
-  // Трубчатая дуга безопасности (roll bar) за кабиной + 2 прожектора на перекладине
-  drawLocalTube(ctx, t, { x: -8.2, y: -10.2, z: 18.2 }, { x: -8.2, y: -9.0, z: 26.8 }, 2.6, '#b8c0cf', '#f1f5f9');
-  drawLocalTube(ctx, t, { x: -8.2, y: 10.2, z: 18.2 }, { x: -8.2, y: 9.0, z: 26.8 }, 2.6, '#b8c0cf', '#f1f5f9');
-  drawLocalTube(ctx, t, { x: -8.2, y: -9.0, z: 26.8 }, { x: -8.2, y: 9.0, z: 26.8 }, 2.6, '#b8c0cf', '#f1f5f9');
-  // Диагональные подкосы дуги в кузов
-  drawLocalTube(ctx, t, { x: -8.2, y: -9.0, z: 25.4 }, { x: -16.5, y: -9.6, z: 18.4 }, 2.0, '#8d96a8');
-  drawLocalTube(ctx, t, { x: -8.2, y: 9.0, z: 25.4 }, { x: -16.5, y: 9.6, z: 18.4 }, 2.0, '#8d96a8');
-
-  // Два прожектора на дуге безопасности
+  // Спаренная боевая турель/пушки на поворотном основании на крыше кабины
+  drawLocalBox(ctx, t, -4.6, 2.2, -4.4, 4.4, 25.8, 27.1, DARK_METAL_PRISM, 1.1);
+  drawLocalBox(ctx, t, -4.2, 3.2, -4.2, 4.2, 27.0, 29.8, STEEL_PRISM, 1.2);
   for (const side of [-1, 1] as const) {
-    const lamp = projectLocal(t, { x: -7.8, y: side * 4.5, z: 28.0 });
-    ctx.beginPath();
-    ctx.arc(lamp.x, lamp.y, 2.9, 0, Math.PI * 2);
-    ctx.fillStyle = '#181a22';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(lamp.x, lamp.y, 2.0, 0, Math.PI * 2);
-    ctx.fillStyle = '#fff5a8';
-    ctx.fill();
+    drawLocalTube(
+      ctx,
+      t,
+      { x: 1.5, y: side * 2.4, z: 28.4 },
+      { x: 13.4, y: side * 2.4, z: 28.4 },
+      2.4,
+      '#9da7ba',
+      '#f1f5f9',
+    );
+    drawLocalDisc(ctx, t, {
+      center: { x: 13.6, y: side * 2.4, z: 28.4 },
+      radius: 1.35,
+      normal: NORM_FRONT,
+      uAxis: AXIS_Y,
+      vAxis: AXIS_Z,
+      fillStyle: '#11131a',
+      strokeStyle: palette.accent,
+      lineWidth: 0.9,
+      segments: 10,
+      cullThreshold: 0.04,
+    });
   }
 
-  // Фары и задние габариты
-  drawLights(ctx, t, 24.8, 8.2, 13.2, -24.2, 9.2, 14.0, '#fff7c2');
-
-  // Ближние колёса поверх нижней части кузова
-  for (const item of sortedWheels) {
-    if (item.depth > carCenterDepth) {
-      drawDetailedWheel(ctx, t, item.wheel, '#b8beca', '#525866');
+  // Ближний к камере навес над кузовом (нагнетатель при виде спереди, дуга при виде сзади)
+  if (noseInFront) {
+    drawLocalBox(ctx, t, 10.2, 18.8, -4.6, 4.6, 17.4, 21.4, CHROME_PRISM, 1.25);
+    drawLocalBox(ctx, t, 11.4, 19.4, -3.9, 3.9, 21.3, 22.4, STEEL_PRISM, 1.0);
+    if (facingCamera(localNormalToWorld(t, NORM_FRONT)) > 0.04) {
+      drawLocalQuad(
+        ctx,
+        t,
+        [
+          { x: 19.0, y: -3.8, z: 18.0 },
+          { x: 19.0, y: 3.8, z: 18.0 },
+          { x: 19.0, y: 3.8, z: 21.0 },
+          { x: 19.0, y: -3.8, z: 21.0 },
+        ],
+        '#14161e',
+        BODY_OUTLINE,
+        0.9,
+      );
+      for (const fy of [-2.3, 0, 2.3]) {
+        drawLocalDisc(ctx, t, {
+          center: { x: 19.15, y: fy, z: 19.5 },
+          radius: 1.05,
+          normal: NORM_FRONT,
+          uAxis: AXIS_Y,
+          vAxis: AXIS_Z,
+          fillStyle: '#ff2b45',
+          strokeStyle: '#4a0712',
+          lineWidth: 0.75,
+          segments: 10,
+          cullThreshold: 0.04,
+        });
+      }
     }
+  } else {
+    drawDirtDevilRollBar(ctx, t);
+  }
+
+  // 4. Рычаги подвески и полуоси ближних колёс
+  for (let i = 0; i < nearWheels.length; i += 1) {
+    drawDirtDevilWheelSuspension(ctx, t, nearWheels[i], palette.accent);
+  }
+
+  // 5. Ближние 3D-колёса
+  for (let i = 0; i < nearWheels.length; i += 1) {
+    draw3DWheel(ctx, t, nearWheels[i], '#c4cbd8', '#525866');
   }
 }
 
 // ============================================================================
-// СИЛУЭТ 2: MARAUDER — приземистый хищный багги с открытой подвеской
+// СИЛУЭТ 2: MARAUDER — агрессивный багги-баха с открытой подвеской и каркасом
 // ============================================================================
-function renderMarauder(
+
+function drawMarauderWheelSuspension(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  wheel: WheelDef,
+  accentColor: string,
+): void {
+  const sideSign = wheel.ly >= 0 ? 1 : -1;
+  const isFront = wheel.lx > 0;
+  const hubZ = wheel.radius;
+  const hubY = wheel.ly - sideSign * (wheel.width * 0.28);
+
+  if (isFront) {
+    // Передние двойные A-рычаги
+    drawLocalTube(
+      ctx,
+      t,
+      { x: 18.6, y: sideSign * 6.8, z: 6.2 },
+      { x: wheel.lx, y: hubY, z: hubZ - 0.5 },
+      1.9,
+      '#949eb0',
+      '#e2e8f0',
+    );
+    drawLocalTube(
+      ctx,
+      t,
+      { x: 12.2, y: sideSign * 8.2, z: 6.2 },
+      { x: wheel.lx, y: hubY, z: hubZ - 0.5 },
+      1.9,
+      '#7f899c',
+    );
+    // Яркий передний амортизатор с контрастной пружиной
+    const shockTop: LocalPoint3 = { x: 15.2, y: sideSign * 7.6, z: 11.4 };
+    const shockBot: LocalPoint3 = { x: wheel.lx, y: hubY - sideSign * 0.6, z: hubZ + 0.6 };
+    drawLocalTube(ctx, t, shockTop, shockBot, 2.4, accentColor, '#ffffff');
+    for (const frac of [0.3, 0.52, 0.74]) {
+      const mx = shockTop.x + (shockBot.x - shockTop.x) * frac;
+      const my = shockTop.y + (shockBot.y - shockTop.y) * frac;
+      const mz = shockTop.z + (shockBot.z - shockTop.z) * frac;
+      drawLocalLine(
+        ctx,
+        t,
+        { x: mx - 0.9, y: my, z: mz + 0.5 },
+        { x: mx + 0.9, y: my, z: mz - 0.5 },
+        '#141720',
+        1.2,
+      );
+    }
+  } else {
+    // Задние массивные рычаги
+    drawLocalTube(
+      ctx,
+      t,
+      { x: -10.2, y: sideSign * 9.2, z: 7.4 },
+      { x: wheel.lx, y: hubY, z: hubZ - 0.5 },
+      2.3,
+      '#949eb0',
+      '#e2e8f0',
+    );
+    drawLocalTube(
+      ctx,
+      t,
+      { x: -18.2, y: sideSign * 8.4, z: 7.4 },
+      { x: wheel.lx, y: hubY, z: hubZ - 0.5 },
+      2.3,
+      '#7f899c',
+    );
+    // Яркий задний амортизатор с контрастными витками пружины
+    const shockTop: LocalPoint3 = { x: -13.2, y: sideSign * 9.2, z: 13.8 };
+    const shockBot: LocalPoint3 = { x: wheel.lx, y: hubY - sideSign * 0.8, z: hubZ + 0.8 };
+    drawLocalTube(ctx, t, shockTop, shockBot, 2.6, accentColor, '#ffffff');
+    for (const frac of [0.28, 0.5, 0.72]) {
+      const mx = shockTop.x + (shockBot.x - shockTop.x) * frac;
+      const my = shockTop.y + (shockBot.y - shockTop.y) * frac;
+      const mz = shockTop.z + (shockBot.z - shockTop.z) * frac;
+      drawLocalLine(
+        ctx,
+        t,
+        { x: mx - 1.1, y: my, z: mz + 0.6 },
+        { x: mx + 1.1, y: my, z: mz - 0.6 },
+        '#141720',
+        1.25,
+      );
+    }
+  }
+}
+
+function drawMarauderRocketPod(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  side: -1 | 1,
+  accentColor: string,
+): void {
+  const cy = side * 10.5;
+  drawLocalBox(ctx, t, -2.5, 9.5, cy - 1.7, cy + 1.7, 11.2, 14.0, DARK_METAL_PRISM, 1.1);
+  drawLocalTube(
+    ctx,
+    t,
+    { x: 4.5, y: cy, z: 12.5 },
+    { x: 12.5, y: cy, z: 12.5 },
+    2.2,
+    '#9aa4b8',
+    '#f1f5f9',
+  );
+  drawLocalDisc(ctx, t, {
+    center: { x: 12.7, y: cy, z: 12.5 },
+    radius: 1.25,
+    normal: NORM_FRONT,
+    uAxis: AXIS_Y,
+    vAxis: AXIS_Z,
+    fillStyle: accentColor,
+    strokeStyle: '#141720',
+    lineWidth: 0.85,
+    segments: 10,
+    cullThreshold: 0.04,
+  });
+}
+
+function drawMarauderFrontBumper(ctx: CanvasRenderingContext2D, t: CarTransform): void {
+  drawLocalTube(ctx, t, { x: 26.8, y: -7.2, z: 6.2 }, { x: 26.8, y: 7.2, z: 6.2 }, 2.1, '#c4ccd9', '#ffffff');
+  drawLocalTube(ctx, t, { x: 24.5, y: -8.6, z: 5.4 }, { x: 26.8, y: -7.2, z: 6.2 }, 1.9, '#9aa4b8');
+  drawLocalTube(ctx, t, { x: 24.5, y: 8.6, z: 5.4 }, { x: 26.8, y: 7.2, z: 6.2 }, 1.9, '#9aa4b8');
+  drawLocalTube(ctx, t, { x: 25.8, y: -5.4, z: 9.2 }, { x: 25.8, y: 5.4, z: 9.2 }, 1.7, '#c4ccd9', '#ffffff');
+  drawLocalTube(ctx, t, { x: 26.8, y: -5.4, z: 6.2 }, { x: 25.8, y: -5.4, z: 9.2 }, 1.6, '#9aa4b8');
+  drawLocalTube(ctx, t, { x: 26.8, y: 5.4, z: 6.2 }, { x: 25.8, y: 5.4, z: 9.2 }, 1.6, '#9aa4b8');
+}
+
+function drawMarauderRearEngineAndSpoiler(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
   palette: CarColorPalette,
+  bodyColors: PrismColors,
+  farSide: -1 | 1,
+  nearSide: -1 | 1,
 ): void {
-  const carCenterDepth = isoDepth(t.car.pos);
-  const sortedWheels = MARAUDER_WHEELS.map((wheel) => {
-    const wPos = localToWorld(t, { x: wheel.lx, y: wheel.ly, z: wheel.radius * 0.78 });
-    return { wheel, depth: isoDepth(wPos) };
-  }).sort((a, b) => a.depth - b.depth);
-
-  // Дальние колёса
-  for (const item of sortedWheels) {
-    if (item.depth <= carCenterDepth) {
-      drawDetailedWheel(ctx, t, item.wheel, '#cfd5e0', palette.accent);
-    }
+  // Открытый ребристый силовой агрегат сзади и парные выхлопные трубы
+  drawLocalBox(ctx, t, -21.8, -13.2, -6.8, 6.8, 8.2, 14.6, STEEL_PRISM, 1.25);
+  drawLocalBox(ctx, t, -20.8, -14.2, -5.6, -1.2, 14.5, 16.0, CHROME_PRISM, 0.95);
+  drawLocalBox(ctx, t, -20.8, -14.2, 1.2, 5.6, 14.5, 16.0, CHROME_PRISM, 0.95);
+  for (const rx of [-19.4, -17.5, -15.6]) {
+    drawLocalLine(ctx, t, { x: rx, y: -5.2, z: 16.1 }, { x: rx, y: -1.5, z: 16.1 }, '#363d4d', 0.95);
+    drawLocalLine(ctx, t, { x: rx, y: 1.5, z: 16.1 }, { x: rx, y: 5.2, z: 16.1 }, '#363d4d', 0.95);
   }
-
-  // Открытая подвеска (трубчатые A-arms + пружины-амортизаторы) к вынесенным колёсам
-  for (const side of [-1, 1] as const) {
-    // Передние A-образные рычаги и стойка амортизатора
-    drawLocalTube(ctx, t, { x: 18.5, y: side * 7.2, z: 5.8 }, { x: 16.5, y: side * 16.5, z: 5.6 }, 2.0, '#8d96a8', '#e2e8f0');
-    drawLocalTube(ctx, t, { x: 12.0, y: side * 8.5, z: 5.8 }, { x: 16.5, y: side * 16.5, z: 5.6 }, 2.0, '#8d96a8');
-    drawLocalTube(ctx, t, { x: 15.0, y: side * 7.8, z: 10.6 }, { x: 16.5, y: side * 15.2, z: 6.2 }, 2.2, palette.accent, '#ffffff');
-
-    // Задние массивные рычаги и амортизаторы
-    drawLocalTube(ctx, t, { x: -10.5, y: side * 9.8, z: 7.2 }, { x: -14.5, y: side * 17.8, z: 7.8 }, 2.4, '#8d96a8', '#e2e8f0');
-    drawLocalTube(ctx, t, { x: -18.5, y: side * 9.0, z: 7.2 }, { x: -14.5, y: side * 17.8, z: 7.8 }, 2.4, '#8d96a8');
-    drawLocalTube(ctx, t, { x: -13.5, y: side * 9.5, z: 13.0 }, { x: -14.5, y: side * 16.8, z: 8.4 }, 2.4, palette.accent, '#ffffff');
-  }
-
-  // Заострённый клиновидный нос (трапеция в плане + наклон вниз спереди)
-  drawLocalPrism(
-    ctx,
-    t,
-    [
-      { x: 4, y: -9.8, z: 4.2 },
-      { x: 27.5, y: -4.2, z: 4.8 },
-      { x: 27.5, y: 4.2, z: 4.8 },
-      { x: 4, y: 9.8, z: 4.2 },
-    ],
-    [
-      { x: 4, y: -9.2, z: 11.8 },
-      { x: 26.8, y: -3.4, z: 7.8 },
-      { x: 26.8, y: 3.4, z: 7.8 },
-      { x: 4, y: 9.2, z: 11.8 },
-    ],
-    { top: palette.bodyTop, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.6,
-  );
-
-  // Основная приземистая центральная капсула кузова
-  drawLocalPrism(
-    ctx,
-    t,
-    [
-      { x: -18.5, y: -10.6, z: 4.8 },
-      { x: 6, y: -10.2, z: 4.4 },
-      { x: 6, y: 10.2, z: 4.4 },
-      { x: -18.5, y: 10.6, z: 4.8 },
-    ],
-    [
-      { x: -17.5, y: -9.6, z: 12.6 },
-      { x: 5.5, y: -9.4, z: 11.9 },
-      { x: 5.5, y: 9.4, z: 11.9 },
-      { x: -17.5, y: 9.6, z: 12.6 },
-    ],
-    { top: palette.bodyTop, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.6,
-  );
-
-  // Сужающаяся гоночная полоса на клиновидном носу + блик
-  drawLocalQuad(
-    ctx,
-    t,
-    [
-      { x: 6.5, y: -3.2, z: 11.9 },
-      { x: 26.2, y: -1.4, z: 8.1 },
-      { x: 26.2, y: 1.4, z: 8.1 },
-      { x: 6.5, y: 3.2, z: 11.9 },
-    ],
-    palette.accent,
-  );
-  drawLocalQuad(
-    ctx,
-    t,
-    [
-      { x: 7.5, y: -6.8, z: 11.7 },
-      { x: 24.5, y: -2.8, z: 8.3 },
-      { x: 24.5, y: -1.8, z: 8.3 },
-      { x: 7.5, y: -4.8, z: 11.7 },
-    ],
-    'rgba(255, 255, 255, 0.35)',
-  );
-
-  // Открытый двигатель сзади и две выхлопные трубы
-  drawLocalBox(ctx, t, -21.5, -13.5, -6.8, 6.8, 8.0, 14.5, {
-    top: '#8c95a6',
-    sideLight: '#666e7d',
-    sideDark: '#363a45',
-  }, 1.3);
   for (const port of getCarExhaustLocalPorts('marauder')) {
     drawLocalTube(
       ctx,
       t,
-      { x: port.x + 5, y: port.y, z: port.z - 0.8 },
+      { x: port.x + 5.5, y: port.y, z: port.z - 0.8 },
       { x: port.x, y: port.y, z: port.z },
       2.6,
-      '#adb5c4',
+      '#b4bccb',
       '#f8fafc',
     );
   }
 
-  // Обтекаемый низкий кокпит-капсула с тонированным стеклом
+  // Задние красные габариты (ориентированные)
+  drawOrientedRectLights(
+    ctx,
+    t,
+    undefined,
+    { x: -22.0, yOffset: 7.4, z: 10.6, halfW: 1.5, halfH: 1.0 },
+  );
+
+  // Стойки высокого заднего антикрыла и само антикрыло с отсортированными шайбами
+  drawLocalTube(ctx, t, { x: -19.2, y: -6.8, z: 13.2 }, { x: -21.8, y: -6.8, z: 20.8 }, 2.1, '#393f4d');
+  drawLocalTube(ctx, t, { x: -19.2, y: 6.8, z: 13.2 }, { x: -21.8, y: 6.8, z: 20.8 }, 2.1, '#393f4d');
+
+  const farEndY = farSide * 15.2;
+  drawLocalBox(ctx, t, -25.4, -18.6, farEndY - 0.85, farEndY + 0.85, 18.2, 23.4, bodyColors, 1.15);
+
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -12.5, y: -7.8, z: 12.2 },
-      { x: 6.5, y: -6.6, z: 11.8 },
-      { x: 6.5, y: 6.6, z: 11.8 },
-      { x: -12.5, y: 7.8, z: 12.2 },
+      { x: -25.0, y: -15.0, z: 20.4 },
+      { x: -19.0, y: -15.0, z: 19.6 },
+      { x: -19.0, y: 15.0, z: 19.6 },
+      { x: -25.0, y: 15.0, z: 20.4 },
     ],
     [
-      { x: -10.5, y: -5.4, z: 18.8 },
-      { x: 1.0, y: -4.6, z: 18.2 },
-      { x: 1.0, y: 4.6, z: 18.2 },
-      { x: -10.5, y: 5.4, z: 18.8 },
+      { x: -25.0, y: -15.0, z: 22.1 },
+      { x: -19.0, y: -15.0, z: 21.0 },
+      { x: -19.0, y: 15.0, z: 21.0 },
+      { x: -25.0, y: 15.0, z: 22.1 },
     ],
-    { top: palette.cabinGlass, sideLight: palette.cabinGlass, sideDark: '#1b263b' },
-    1.4,
+    {
+      top: palette.accent,
+      sideLight: bodyColors.sideLight,
+      sideMid: bodyColors.sideMid,
+      sideDark: bodyColors.sideDark,
+    },
+    1.35,
   );
-  // Диагональный блик на кокпите
+
+  const nearEndY = nearSide * 15.2;
+  drawLocalBox(ctx, t, -25.4, -18.6, nearEndY - 0.85, nearEndY + 0.85, 18.2, 23.4, bodyColors, 1.15);
+}
+
+function renderMarauder(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  palette: CarColorPalette,
+  bodyColors: PrismColors,
+): void {
+  const { farWheels, nearWheels } = partitionWheels(t, MARAUDER_WHEELS);
+  const { farSide, nearSide, noseInFront } = getCarOrientationOrder(t);
+
+  // 1. Дальние 3D-колёса
+  for (let i = 0; i < farWheels.length; i += 1) {
+    draw3DWheel(ctx, t, farWheels[i], '#d4dae6', palette.accent);
+  }
+
+  // 2. Дальние рычаги подвески и амортизаторы
+  for (let i = 0; i < farWheels.length; i += 1) {
+    drawMarauderWheelSuspension(ctx, t, farWheels[i], palette.accent);
+  }
+
+  // 3. Дальняя бортовая ракетная направляющая
+  drawMarauderRocketPod(ctx, t, farSide, palette.accent);
+
+  // Дальний торец (при виде спереди — задний двигатель+спойлер до кабины; при виде сзади — передний бампер до носа)
+  if (noseInFront) {
+    drawMarauderRearEngineAndSpoiler(ctx, t, palette, bodyColors, farSide, nearSide);
+  } else {
+    drawMarauderFrontBumper(ctx, t);
+  }
+
+  // Основная капсула и клиновидный нос (от дальнего к ближнему)
+  const drawNose = (): void => {
+    drawLocalPrism(
+      ctx,
+      t,
+      [
+        { x: 4.0, y: -9.6, z: 4.8 },
+        { x: 26.2, y: -4.4, z: 5.2 },
+        { x: 26.2, y: 4.4, z: 5.2 },
+        { x: 4.0, y: 9.6, z: 4.8 },
+      ],
+      [
+        { x: 4.0, y: -9.0, z: 12.0 },
+        { x: 25.5, y: -3.6, z: 8.2 },
+        { x: 25.5, y: 3.6, z: 8.2 },
+        { x: 4.0, y: 9.0, z: 12.0 },
+      ],
+      bodyColors,
+      1.5,
+    );
+    // V-образная графика, воздухозаборник и блик на носу
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 6.8, y: -6.8, z: 12.15 },
+        { x: 24.8, y: -1.6, z: 8.45 },
+        { x: 24.8, y: 0, z: 8.45 },
+        { x: 6.8, y: -3.4, z: 12.15 },
+      ],
+      palette.accent,
+    );
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 6.8, y: 3.4, z: 12.15 },
+        { x: 24.8, y: 0, z: 8.45 },
+        { x: 24.8, y: 1.6, z: 8.45 },
+        { x: 6.8, y: 6.8, z: 12.15 },
+      ],
+      palette.accent,
+    );
+    drawLocalBox(ctx, t, 8.2, 15.2, -2.6, 2.6, 11.4, 13.0, DARK_METAL_PRISM, 1.0);
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 8.5, y: -7.8, z: 11.9 },
+        { x: 23.0, y: -3.2, z: 8.7 },
+        { x: 23.0, y: -2.2, z: 8.7 },
+        { x: 8.5, y: -6.2, z: 11.9 },
+      ],
+      'rgba(255, 255, 255, 0.34)',
+    );
+    for (const side of [-1, 1] as const) {
+      drawRallyLamp(ctx, t, { x: 25.0, y: side * 3.8, z: 8.8 }, 2.1, '#d9faff');
+    }
+  };
+
+  const drawCenterTub = (): void => {
+    drawLocalPrism(
+      ctx,
+      t,
+      [
+        { x: -18.0, y: -10.2, z: 5.2 },
+        { x: 5.6, y: -9.8, z: 4.8 },
+        { x: 5.6, y: 9.8, z: 4.8 },
+        { x: -18.0, y: 10.2, z: 5.2 },
+      ],
+      [
+        { x: -17.0, y: -9.2, z: 12.8 },
+        { x: 5.2, y: -9.1, z: 12.1 },
+        { x: 5.2, y: 9.1, z: 12.1 },
+        { x: -17.0, y: 9.2, z: 12.8 },
+      ],
+      bodyColors,
+      1.5,
+    );
+  };
+
+  if (noseInFront) {
+    drawCenterTub();
+    drawNose();
+    drawMarauderFrontBumper(ctx, t);
+  } else {
+    drawNose();
+    drawCenterTub();
+  }
+
+  // Ванна кокпита
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: -8.5, y: -4.4, z: 19.0 },
-      { x: 0.2, y: -3.6, z: 18.4 },
-      { x: 0.2, y: -1.4, z: 18.4 },
-      { x: -8.5, y: -2.0, z: 19.0 },
+      { x: -12.0, y: -6.8, z: 12.9 },
+      { x: 4.5, y: -6.0, z: 12.4 },
+      { x: 4.5, y: 6.0, z: 12.4 },
+      { x: -12.0, y: 6.8, z: 12.9 },
     ],
-    'rgba(255, 255, 255, 0.55)',
+    '#141720',
+    BODY_OUTLINE,
+    1.1,
   );
 
-  // Трубчатый каркас безопасности поверх кокпита
-  drawLocalTube(ctx, t, { x: -12.0, y: -7.2, z: 12.6 }, { x: -9.2, y: -5.2, z: 19.6 }, 1.8, '#d2d8e4');
-  drawLocalTube(ctx, t, { x: -12.0, y: 7.2, z: 12.6 }, { x: -9.2, y: 5.2, z: 19.6 }, 1.8, '#d2d8e4');
-  drawLocalTube(ctx, t, { x: -9.2, y: -5.2, z: 19.6 }, { x: -9.2, y: 5.2, z: 19.6 }, 1.8, '#d2d8e4');
+  // Дальние стойки пространственного каркаса безопасности (roll cage)
+  const farCageYBot = farSide * 7.6;
+  const farCageYTop = farSide * 5.2;
+  drawLocalTube(ctx, t, { x: 5.2, y: farSide * 6.8, z: 12.4 }, { x: 0.4, y: farCageYTop, z: 19.6 }, 1.85, '#cfd6e4', '#ffffff');
+  drawLocalTube(ctx, t, { x: -12.4, y: farCageYBot, z: 12.8 }, { x: -9.6, y: farCageYTop, z: 20.0 }, 1.85, '#cfd6e4', '#ffffff');
+  drawLocalTube(ctx, t, { x: 0.4, y: farCageYTop, z: 19.6 }, { x: -9.6, y: farCageYTop, z: 20.0 }, 1.85, '#cfd6e4', '#ffffff');
+  drawLocalTube(ctx, t, { x: -9.6, y: farCageYTop, z: 19.4 }, { x: -16.8, y: farSide * 6.4, z: 13.4 }, 1.6, '#9ba5b8');
 
-  // Стойки высокого заднего антикрыла
-  drawLocalTube(ctx, t, { x: -19.5, y: -6.8, z: 12.5 }, { x: -22.0, y: -6.8, z: 20.8 }, 2.1, '#393e4a');
-  drawLocalTube(ctx, t, { x: -19.5, y: 6.8, z: 12.5 }, { x: -22.0, y: 6.8, z: 20.8 }, 2.1, '#393e4a');
-
-  // Широкое антикрыло (спойлер) с боковыми шайбами
+  // Узнаваемый силуэт шлема пилота внутри кокпита (с визором)
+  drawLocalBox(ctx, t, -8.8, -5.0, -3.4, 3.4, 12.8, 15.6, DARK_METAL_PRISM, 1.0);
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -25.2, y: -15.5, z: 20.2 },
-      { x: -19.0, y: -15.5, z: 19.6 },
-      { x: -19.0, y: 15.5, z: 19.6 },
-      { x: -25.2, y: 15.5, z: 20.2 },
+      { x: -6.8, y: -2.8, z: 14.4 },
+      { x: -1.6, y: -2.6, z: 14.4 },
+      { x: -1.6, y: 2.6, z: 14.4 },
+      { x: -6.8, y: 2.8, z: 14.4 },
     ],
     [
-      { x: -25.2, y: -15.5, z: 22.0 },
-      { x: -19.0, y: -15.5, z: 21.0 },
-      { x: -19.0, y: 15.5, z: 21.0 },
-      { x: -25.2, y: 15.5, z: 22.0 },
+      { x: -6.2, y: -2.2, z: 18.6 },
+      { x: -2.4, y: -2.0, z: 18.6 },
+      { x: -2.4, y: 2.0, z: 18.6 },
+      { x: -6.2, y: 2.2, z: 18.6 },
     ],
-    { top: palette.accent, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.4,
+    { top: '#f8fafc', sideLight: '#dce3f0', sideMid: '#b5bfd1', sideDark: '#6b7488' },
+    1.1,
   );
-  // Боковые шайбы (endplates) антикрыла
-  for (const side of [-1, 1] as const) {
-    const sy = side * 15.8;
-    drawLocalBox(ctx, t, -25.8, -18.5, sy - 0.9, sy + 0.9, 18.2, 23.4, {
-      top: palette.bodyTop,
-      sideLight: palette.bodySide,
-      sideDark: palette.bodyDark,
-    }, 1.2);
+  drawLocalQuad(
+    ctx,
+    t,
+    [
+      { x: -1.55, y: -2.1, z: 15.6 },
+      { x: -1.55, y: 2.1, z: 15.6 },
+      { x: -2.05, y: 1.9, z: 17.6 },
+      { x: -2.05, y: -1.9, z: 17.6 },
+    ],
+    '#0f172a',
+    palette.accent,
+    0.85,
+    { x: 0.92, y: 0, z: 0.35 },
+    0.04,
+  );
+
+  // Наклонное тонированное ветровое стекло спереди каркаса
+  const glassVisible = drawLocalQuad(
+    ctx,
+    t,
+    [
+      { x: 5.0, y: -6.3, z: 12.6 },
+      { x: 5.0, y: 6.3, z: 12.6 },
+      { x: 0.6, y: 4.9, z: 19.3 },
+      { x: 0.6, y: -4.9, z: 19.3 },
+    ],
+    'rgba(100, 210, 255, 0.52)',
+    '#141824',
+    1.1,
+    { x: 0.78, y: 0, z: 0.62 },
+    0.02,
+  );
+  if (glassVisible) {
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 4.5, y: -4.6, z: 13.4 },
+        { x: 4.5, y: -1.6, z: 13.4 },
+        { x: 1.0, y: -1.0, z: 18.7 },
+        { x: 1.0, y: -3.5, z: 18.7 },
+      ],
+      'rgba(255, 255, 255, 0.52)',
+    );
   }
 
-  // Фары и задние габариты
-  drawLights(ctx, t, 27.2, 3.2, 6.8, -21.8, 7.6, 10.6, '#d8f9ff');
+  // Поперечины и ближние стойки пространственного каркаса безопасности
+  const nearCageYBot = nearSide * 7.6;
+  const nearCageYTop = nearSide * 5.2;
+  drawLocalTube(ctx, t, { x: 0.4, y: -5.2, z: 19.6 }, { x: 0.4, y: 5.2, z: 19.6 }, 1.9, '#d6dde9', '#ffffff');
+  drawLocalTube(ctx, t, { x: -9.6, y: -5.2, z: 20.0 }, { x: -9.6, y: 5.2, z: 20.0 }, 1.9, '#d6dde9', '#ffffff');
+  drawLocalTube(ctx, t, { x: 5.2, y: nearSide * 6.8, z: 12.4 }, { x: 0.4, y: nearCageYTop, z: 19.6 }, 1.9, '#d6dde9', '#ffffff');
+  drawLocalTube(ctx, t, { x: -12.4, y: nearCageYBot, z: 12.8 }, { x: -9.6, y: nearCageYTop, z: 20.0 }, 1.9, '#d6dde9', '#ffffff');
+  drawLocalTube(ctx, t, { x: 0.4, y: nearCageYTop, z: 19.6 }, { x: -9.6, y: nearCageYTop, z: 20.0 }, 1.9, '#d6dde9', '#ffffff');
+  drawLocalTube(ctx, t, { x: -9.6, y: nearCageYTop, z: 19.4 }, { x: -16.8, y: nearSide * 6.4, z: 13.4 }, 1.65, '#9ba5b8', '#e2e8f0');
 
-  // Ближние колёса поверх нижней части корпуса
-  for (const item of sortedWheels) {
-    if (item.depth > carCenterDepth) {
-      drawDetailedWheel(ctx, t, item.wheel, '#cfd5e0', palette.accent);
-    }
+  // 4 раллийных мини-прожектора на верхней передней балке каркаса
+  for (const ly of [-3.9, -1.3, 1.3, 3.9]) {
+    drawRallyLamp(ctx, t, { x: 0.8, y: ly, z: 21.1 }, 1.5, '#fff6a6');
+  }
+
+  // При виде с кормы двигатель и спойлер рисуются ПОСЛЕ кабины
+  if (!noseInFront) {
+    drawMarauderRearEngineAndSpoiler(ctx, t, palette, bodyColors, farSide, nearSide);
+  }
+
+  // Ближняя бортовая ракетная направляющая
+  drawMarauderRocketPod(ctx, t, nearSide, palette.accent);
+
+  // 4. Ближние рычаги подвески и амортизаторы
+  for (let i = 0; i < nearWheels.length; i += 1) {
+    drawMarauderWheelSuspension(ctx, t, nearWheels[i], palette.accent);
+  }
+
+  // 5. Ближние 3D-колёса
+  for (let i = 0; i < nearWheels.length; i += 1) {
+    draw3DWheel(ctx, t, nearWheels[i], '#d4dae6', palette.accent);
   }
 }
 
 // ============================================================================
-// СИЛУЭТ 3: BATTLE TRAK — тяжёлый бронированный броневик / танк на гусеницах
+// СИЛУЭТ 3: BATTLE TRAK — тяжёлый штурмовой броневик-танк на 3D-гусеницах
 // ============================================================================
+
 function drawBattleTrakTread(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
   side: -1 | 1,
 ): void {
-  const yInner = side < 0 ? -18.5 : 12.2;
-  const yOuter = side < 0 ? -12.2 : 18.5;
-  const yMid = (yInner + yOuter) * 0.5;
+  const y0 = side < 0 ? -18.4 : 12.0;
+  const y1 = side < 0 ? -12.0 : 18.4;
+  const yOuterFace = side < 0 ? y0 - 0.12 : y1 + 0.12;
+  const yMid = (y0 + y1) * 0.5;
+  const sideNorm: LocalPoint3 = { x: 0, y: side, z: 0 };
 
-  // Замкнутый вытянутый гусеничный блок (скошенные передняя и задняя части)
+  // Массивный трапециевидный гусеничный блок
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -19.5, y: yInner, z: 1.5 },
-      { x: 19.5, y: yInner, z: 1.5 },
-      { x: 19.5, y: yOuter, z: 1.5 },
-      { x: -19.5, y: yOuter, z: 1.5 },
+      { x: -19.2, y: y0, z: 0.4 },
+      { x: 19.2, y: y0, z: 0.4 },
+      { x: 19.2, y: y1, z: 0.4 },
+      { x: -19.2, y: y1, z: 0.4 },
     ],
     [
-      { x: -23.5, y: yInner, z: 10.5 },
-      { x: 23.5, y: yInner, z: 10.5 },
-      { x: 23.5, y: yOuter, z: 10.5 },
-      { x: -23.5, y: yOuter, z: 10.5 },
+      { x: -23.6, y: y0, z: 10.6 },
+      { x: 23.6, y: y0, z: 10.6 },
+      { x: 23.6, y: y1, z: 10.6 },
+      { x: -23.6, y: y1, z: 10.6 },
     ],
-    { top: '#2b2e38', sideLight: '#23262f', sideDark: '#13151b' },
-    1.5,
+    TREAD_PRISM,
+    1.45,
   );
 
-  // Сегменты траков на верхней кромке гусеницы
-  ctx.strokeStyle = '#4c5263';
-  ctx.lineWidth = 1.2;
-  for (let gx = -20; gx <= 20; gx += 6.5) {
-    const p0 = projectLocal(t, { x: gx, y: yInner + 0.5, z: 10.7 });
-    const p1 = projectLocal(t, { x: gx, y: yOuter - 0.5, z: 10.7 });
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.lineTo(p1.x, p1.y);
-    ctx.stroke();
+  // Рельефные поперечные траки по верхней грани (с анимацией при движении)
+  const speedXY = Math.hypot(t.car.vel.x, t.car.vel.y);
+  const treadShift = speedXY > 12 ? (t.timeSec * Math.min(26, speedXY * 0.08)) % 5.2 : 0;
+  for (let gx = -21.0 + treadShift; gx <= 21.5; gx += 5.2) {
+    drawLocalLine(ctx, t, { x: gx, y: y0 + 0.5, z: 10.75 }, { x: gx, y: y1 - 0.5, z: 10.75 }, '#545c70', 1.35);
+    drawLocalLine(ctx, t, { x: gx + 1.2, y: y0 + 0.5, z: 10.75 }, { x: gx + 1.2, y: y1 - 0.5, z: 10.75 }, '#11141c', 1.0);
   }
 
-  // 4 видимых стальных катка вдоль внешней стороны гусеницы
-  const rollerY = side < 0 ? yInner - 0.4 : yOuter + 0.4;
-  for (const rx of [-14.5, -4.8, 4.8, 14.5]) {
-    const c = projectLocal(t, { x: rx, y: rollerY, z: 5.6 });
-    ctx.beginPath();
-    ctx.ellipse(c.x, c.y, 4.2, 3.3, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#5a6173';
-    ctx.fill();
-    ctx.strokeStyle = '#15171e';
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, 1.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#9aa3b5';
-    ctx.fill();
+  // Поперечные траки на наклонных передней и задней гранях гусеницы (с backface culling)
+  const frontSlopeNorm: LocalPoint3 = { x: 0.92, y: 0, z: -0.39 };
+  if (facingCamera(localNormalToWorld(t, frontSlopeNorm)) > 0.05) {
+    for (const f of [0.28, 0.56, 0.82]) {
+      const fx = 19.2 + (23.6 - 19.2) * f;
+      const fz = 0.4 + (10.6 - 0.4) * f;
+      drawLocalLine(ctx, t, { x: fx + 0.1, y: y0 + 0.5, z: fz }, { x: fx + 0.1, y: y1 - 0.5, z: fz }, '#525a6e', 1.2);
+    }
+  }
+  const rearSlopeNorm: LocalPoint3 = { x: -0.92, y: 0, z: -0.39 };
+  if (facingCamera(localNormalToWorld(t, rearSlopeNorm)) > 0.05) {
+    for (const f of [0.28, 0.56, 0.82]) {
+      const rx = -19.2 - (23.6 - 19.2) * f;
+      const rz = 0.4 + (10.6 - 0.4) * f;
+      drawLocalLine(ctx, t, { x: rx - 0.1, y: y0 + 0.5, z: rz }, { x: rx - 0.1, y: y1 - 0.5, z: rz }, '#525a6e', 1.2);
+    }
   }
 
-  // Верхний металлический бронеэкран над гусеницей
-  drawLocalBox(ctx, t, -23.8, 23.8, yMid - 3.6, yMid + 3.6, 10.6, 12.6, {
-    top: '#6e7687',
-    sideLight: '#4e5463',
-    sideDark: '#2f333e',
-  }, 1.3);
+  // 4 стальных опорных катка + 2 ведущие звёздочки СТРОГО на видимом внешнем борту через drawLocalDisc
+  if (facingCamera(localNormalToWorld(t, sideNorm)) > 0.04) {
+    // 2 ведущие/направляющие звёздочки (выше и ближе к краям)
+    for (const sx of [-17.8, 17.8]) {
+      drawLocalDisc(ctx, t, {
+        center: { x: sx, y: yOuterFace, z: 7.4 },
+        radius: 3.1,
+        normal: sideNorm,
+        uAxis: AXIS_X,
+        vAxis: AXIS_Z,
+        fillStyle: '#6a7387',
+        strokeStyle: BODY_OUTLINE,
+        lineWidth: 1.15,
+        segments: 10,
+      });
+      drawLocalDisc(ctx, t, {
+        center: { x: sx, y: yOuterFace + side * 0.12, z: 7.4 },
+        radius: 1.35,
+        normal: sideNorm,
+        uAxis: AXIS_X,
+        vAxis: AXIS_Z,
+        fillStyle: '#b8c2d6',
+        strokeStyle: '#1a1e28',
+        lineWidth: 0.8,
+        segments: 8,
+      });
+    }
+
+    // 4 опорных катка внизу
+    for (const rx of [-11.4, -3.8, 3.8, 11.4]) {
+      drawLocalDisc(ctx, t, {
+        center: { x: rx, y: yOuterFace, z: 4.5 },
+        radius: 3.45,
+        normal: sideNorm,
+        uAxis: AXIS_X,
+        vAxis: AXIS_Z,
+        fillStyle: '#545c6e',
+        strokeStyle: BODY_OUTLINE,
+        lineWidth: 1.15,
+        segments: 10,
+      });
+      drawLocalDisc(ctx, t, {
+        center: { x: rx, y: yOuterFace + side * 0.08, z: 4.5 },
+        radius: 2.2,
+        normal: sideNorm,
+        uAxis: AXIS_X,
+        vAxis: AXIS_Z,
+        fillStyle: '#7f899e',
+        strokeStyle: '#1b1f29',
+        lineWidth: 0.85,
+        segments: 10,
+      });
+      drawLocalDisc(ctx, t, {
+        center: { x: rx, y: yOuterFace + side * 0.15, z: 4.5 },
+        radius: 0.95,
+        normal: sideNorm,
+        uAxis: AXIS_X,
+        vAxis: AXIS_Z,
+        fillStyle: '#cfd6e6',
+        segments: 8,
+      });
+    }
+  }
+
+  // Скошенный верхний бронещиток над гусеницей с заклёпками
+  drawLocalPrism(
+    ctx,
+    t,
+    [
+      { x: -24.0, y: yMid - 3.6, z: 10.6 },
+      { x: 24.0, y: yMid - 3.6, z: 10.6 },
+      { x: 24.0, y: yMid + 3.6, z: 10.6 },
+      { x: -24.0, y: yMid + 3.6, z: 10.6 },
+    ],
+    [
+      { x: -22.5, y: yMid - 3.1, z: 13.0 },
+      { x: 22.5, y: yMid - 3.1, z: 13.0 },
+      { x: 22.5, y: yMid + 3.1, z: 13.0 },
+      { x: -22.5, y: yMid + 3.1, z: 13.0 },
+    ],
+    STEEL_PRISM,
+    1.25,
+  );
+  drawRivets(
+    ctx,
+    t,
+    [
+      { x: -18, y: yMid + side * 3.35, z: 11.8 },
+      { x: -9, y: yMid + side * 3.35, z: 11.8 },
+      { x: 0, y: yMid + side * 3.35, z: 11.8 },
+      { x: 9, y: yMid + side * 3.35, z: 11.8 },
+      { x: 18, y: yMid + side * 3.35, z: 11.8 },
+    ],
+    sideNorm,
+    0.95,
+  );
+}
+
+function drawBattleTrakExhausts(ctx: CanvasRenderingContext2D, t: CarTransform): void {
+  for (const port of getCarExhaustLocalPorts('battle_trak')) {
+    drawLocalBox(
+      ctx,
+      t,
+      port.x,
+      port.x + 5.8,
+      port.y - 2.3,
+      port.y + 2.3,
+      port.z - 2.2,
+      port.z + 2.2,
+      STEEL_PRISM,
+      1.25,
+    );
+    drawLocalDisc(ctx, t, {
+      center: { x: port.x - 0.1, y: port.y, z: port.z },
+      radius: 1.5,
+      normal: NORM_REAR,
+      uAxis: AXIS_Y,
+      vAxis: AXIS_Z,
+      fillStyle: '#11141c',
+      strokeStyle: '#8f98ab',
+      lineWidth: 0.9,
+      segments: 10,
+    });
+  }
+}
+
+function drawBattleTrakRam(ctx: CanvasRenderingContext2D, t: CarTransform): void {
+  drawLocalPrism(
+    ctx,
+    t,
+    [
+      { x: 22.4, y: -16.6, z: 3.6 },
+      { x: 29.2, y: -14.2, z: 4.2 },
+      { x: 29.2, y: 14.2, z: 4.2 },
+      { x: 22.4, y: 16.6, z: 3.6 },
+    ],
+    [
+      { x: 22.0, y: -15.0, z: 13.6 },
+      { x: 25.4, y: -13.0, z: 12.6 },
+      { x: 25.4, y: 13.0, z: 12.6 },
+      { x: 22.0, y: 15.0, z: 13.6 },
+    ],
+    STEEL_PRISM,
+    1.5,
+  );
+  for (const ry of [-9.5, 0, 9.5]) {
+    drawLocalLine(ctx, t, { x: 25.4, y: ry, z: 12.6 }, { x: 29.0, y: ry, z: 4.5 }, '#dce3f0', 1.35, NORM_FRONT);
+  }
+  for (const sy of [-10.4, -5.2, 0, 5.2, 10.4]) {
+    const bL = projectLocal(t, { x: 27.4, y: sy - 1.55, z: 6.2 });
+    const bR = projectLocal(t, { x: 27.4, y: sy + 1.55, z: 6.2 });
+    const bTop = projectLocal(t, { x: 26.8, y: sy, z: 8.6 });
+    const tip = projectLocal(t, { x: 33.0, y: sy, z: 6.8 });
+    fillPoly(ctx, [bL, tip, bR], '#9da7ba', BODY_OUTLINE, 1.0);
+    fillPoly(ctx, [bL, bTop, tip], '#e5ebf7', BODY_OUTLINE, 0.95);
+    fillPoly(ctx, [bTop, bR, tip], '#b4bfd4', BODY_OUTLINE, 0.95);
+  }
 }
 
 function renderBattleTrak(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
   palette: CarColorPalette,
+  bodyColors: PrismColors,
 ): void {
-  const leftDepth = isoDepth(localToWorld(t, { x: 0, y: -15.5, z: 6 }));
-  const rightDepth = isoDepth(localToWorld(t, { x: 0, y: 15.5, z: 6 }));
-  const farSide: -1 | 1 = leftDepth <= rightDepth ? -1 : 1;
-  const nearSide: -1 | 1 = farSide === -1 ? 1 : -1;
+  const { farSide, nearSide, noseInFront } = getCarOrientationOrder(t);
 
-  // 1. Дальняя гусеница
+  // 1. Дальняя 3D-гусеница
   drawBattleTrakTread(ctx, t, farSide);
 
-  // 2. Тяжёлые парные выхлопные коллекторы сзади
-  for (const port of getCarExhaustLocalPorts('battle_trak')) {
-    drawLocalBox(ctx, t, port.x, port.x + 5.5, port.y - 2.2, port.y + 2.2, port.z - 2.2, port.z + 2.2, {
-      top: '#7e8699',
-      sideLight: '#5a6070',
-      sideDark: '#2d313b',
-    }, 1.3);
+  // 2. Дальний навес (выхлопные коллекторы при виде спереди, таранный отвал при виде сзади)
+  if (noseInFront) {
+    drawBattleTrakExhausts(ctx, t);
+  } else {
+    drawBattleTrakRam(ctx, t);
   }
 
-  // 3. Широкий угловатый корпус из толстых скошенных бронеплит
+  // 3. Многогранный бронекорпус из скошенных плит
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -24.5, y: -14.8, z: 6.2 },
-      { x: 23.0, y: -14.8, z: 6.2 },
-      { x: 23.0, y: 14.8, z: 6.2 },
-      { x: -24.5, y: 14.8, z: 6.2 },
+      { x: -24.5, y: -14.2, z: 6.4 },
+      { x: 23.0, y: -14.2, z: 6.4 },
+      { x: 23.0, y: 14.2, z: 6.4 },
+      { x: -24.5, y: 14.2, z: 6.4 },
     ],
     [
-      { x: -23.0, y: -12.4, z: 17.5 },
-      { x: 21.0, y: -12.0, z: 16.5 },
-      { x: 21.0, y: 12.0, z: 16.5 },
-      { x: -23.0, y: 12.4, z: 17.5 },
+      { x: -23.0, y: -12.0, z: 17.6 },
+      { x: 21.0, y: -11.6, z: 16.6 },
+      { x: 21.0, y: 11.6, z: 16.6 },
+      { x: -23.0, y: 12.0, z: 17.6 },
     ],
-    { top: palette.bodyTop, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.8,
+    bodyColors,
+    1.65,
   );
 
-  // Контрастные стыки бронеплит и спекулярный блик на лобовой броне
+  // Боковые бронеэкраны с заклёпками
+  for (const side of [-1, 1] as const) {
+    const sy = side * 13.0;
+    const sNorm: LocalPoint3 = { x: 0, y: side, z: 0.2 };
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: -16.5, y: sy + side * 0.4, z: 12.4 },
+        { x: 14.5, y: sy + side * 0.4, z: 12.2 },
+        { x: 13.5, y: sy - side * 0.4, z: 16.2 },
+        { x: -15.5, y: sy - side * 0.4, z: 16.8 },
+      ],
+      bodyColors.sideLight,
+      BODY_OUTLINE,
+      1.1,
+      sNorm,
+      0.04,
+    );
+    drawRivets(
+      ctx,
+      t,
+      [
+        { x: -12, y: sy, z: 14.6 },
+        { x: -4, y: sy, z: 14.4 },
+        { x: 4, y: sy, z: 14.2 },
+        { x: 11, y: sy, z: 14.0 },
+      ],
+      sNorm,
+      0.95,
+    );
+  }
+
+  // Лобовая бронеплита с расшивкой, заклёпками и бликом
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: 8, y: -11.4, z: 16.9 },
-      { x: 20.5, y: -11.2, z: 16.6 },
-      { x: 20.5, y: 11.2, z: 16.6 },
-      { x: 8, y: 11.4, z: 16.9 },
+      { x: 8.5, y: -11.0, z: 17.05 },
+      { x: 20.5, y: -10.8, z: 16.75 },
+      { x: 20.5, y: 10.8, z: 16.75 },
+      { x: 8.5, y: 11.0, z: 17.05 },
     ],
-    palette.bodySide,
+    bodyColors.sideLight,
     BODY_OUTLINE,
-    1.2,
+    1.15,
   );
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: 9.5, y: -9.6, z: 17.0 },
-      { x: 19.2, y: -9.4, z: 16.8 },
-      { x: 19.2, y: -6.2, z: 16.8 },
-      { x: 9.5, y: -6.4, z: 17.0 },
+      { x: 9.8, y: -9.4, z: 17.15 },
+      { x: 19.2, y: -9.2, z: 16.9 },
+      { x: 19.2, y: -6.2, z: 16.9 },
+      { x: 9.8, y: -6.4, z: 17.15 },
     ],
     'rgba(255, 255, 255, 0.28)',
   );
-
-  // 4. Мощный клиновидный стальной таранный отвал с шипами спереди
-  drawLocalPrism(
+  drawRivets(
     ctx,
     t,
     [
-      { x: 22.5, y: -16.8, z: 4.0 },
-      { x: 29.2, y: -14.2, z: 4.5 },
-      { x: 29.2, y: 14.2, z: 4.5 },
-      { x: 22.5, y: 16.8, z: 4.0 },
+      { x: 19.2, y: -9.2, z: 16.95 },
+      { x: 19.2, y: -3.2, z: 16.95 },
+      { x: 19.2, y: 3.2, z: 16.95 },
+      { x: 19.2, y: 9.2, z: 16.95 },
     ],
-    [
-      { x: 22.2, y: -15.2, z: 13.5 },
-      { x: 25.5, y: -13.2, z: 12.5 },
-      { x: 25.5, y: 13.2, z: 12.5 },
-      { x: 22.2, y: 15.2, z: 13.5 },
-    ],
-    { top: '#9ea7b8', sideLight: '#737c8f', sideDark: '#3f4552' },
-    1.6,
+    NORM_UP,
+    0.9,
   );
-  // Стальные шипы на переднем отвале
-  for (const sy of [-10.5, -5.2, 0, 5.2, 10.5]) {
-    const baseL = projectLocal(t, { x: 27.5, y: sy - 1.5, z: 6.5 });
-    const baseR = projectLocal(t, { x: 27.5, y: sy + 1.5, z: 6.5 });
-    const tip = projectLocal(t, { x: 32.8, y: sy, z: 7.2 });
-    fillPoly(ctx, [baseL, tip, baseR], '#dce3f0', BODY_OUTLINE, 1.1);
+
+  // Задняя вентиляционная решётка моторного отсека (верхняя палуба + кормовой торец с backface culling)
+  drawLocalQuad(
+    ctx,
+    t,
+    [
+      { x: -22.0, y: -8.6, z: 17.75 },
+      { x: -15.8, y: -8.6, z: 17.65 },
+      { x: -15.8, y: 8.6, z: 17.65 },
+      { x: -22.0, y: 8.6, z: 17.75 },
+    ],
+    '#171a24',
+    '#4f5769',
+    1.0,
+  );
+  for (const gx of [-20.8, -19.2, -17.6]) {
+    drawLocalLine(ctx, t, { x: gx, y: -8.0, z: 17.85 }, { x: gx, y: 8.0, z: 17.85 }, '#626b80', 1.15);
+  }
+  const rearVentVis = drawLocalQuad(
+    ctx,
+    t,
+    [
+      { x: -23.85, y: -6.6, z: 11.4 },
+      { x: -23.85, y: 6.6, z: 11.4 },
+      { x: -23.35, y: 6.2, z: 15.8 },
+      { x: -23.35, y: -6.2, z: 15.8 },
+    ],
+    '#161922',
+    '#6a7387',
+    1.0,
+    NORM_REAR,
+    0.04,
+  );
+  if (rearVentVis) {
+    for (const vz of [12.4, 13.6, 14.8]) {
+      drawLocalLine(ctx, t, { x: -23.75, y: -5.8, z: vz }, { x: -23.75, y: 5.8, z: vz }, '#7c869c', 1.0);
+    }
   }
 
-  // 5. Массивная бронированная рубка (скошенная башня)
+  // 4. Ближний навес (таранный отвал при виде спереди, выхлопные коллекторы при виде сзади)
+  if (noseInFront) {
+    drawBattleTrakRam(ctx, t);
+  } else {
+    drawBattleTrakExhausts(ctx, t);
+  }
+
+  // 5. Скошенная бронированная рубка (башня)
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -15.5, y: -11.0, z: 17.2 },
-      { x: 10.5, y: -10.5, z: 16.8 },
-      { x: 10.5, y: 10.5, z: 16.8 },
-      { x: -15.5, y: 11.0, z: 17.2 },
+      { x: -15.2, y: -10.8, z: 17.3 },
+      { x: 10.6, y: -10.2, z: 16.9 },
+      { x: 10.6, y: 10.2, z: 16.9 },
+      { x: -15.2, y: 10.8, z: 17.3 },
     ],
     [
-      { x: -13.5, y: -9.0, z: 24.8 },
-      { x: 7.0, y: -8.6, z: 24.5 },
-      { x: 7.0, y: 8.6, z: 24.5 },
-      { x: -13.5, y: 9.0, z: 24.8 },
+      { x: -13.2, y: -8.8, z: 25.0 },
+      { x: 7.0, y: -8.4, z: 24.7 },
+      { x: 7.0, y: 8.4, z: 24.7 },
+      { x: -13.2, y: 8.8, z: 25.0 },
     ],
-    { top: palette.bodyTop, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.6,
+    bodyColors,
+    1.55,
   );
 
-  // Узкая светящаяся смотровая щель (визор) на лбу рубки
+  // Углублённый светящийся неоновый визор на лбу рубки (с backface culling)
+  const visorNorm: LocalPoint3 = { x: 0.9, y: 0, z: 0.42 };
+  const visorVis = drawLocalQuad(
+    ctx,
+    t,
+    [
+      { x: 9.75, y: -7.8, z: 18.8 },
+      { x: 9.75, y: 7.8, z: 18.8 },
+      { x: 8.3, y: 7.2, z: 22.2 },
+      { x: 8.3, y: -7.2, z: 22.2 },
+    ],
+    '#0d111a',
+    BODY_OUTLINE,
+    1.05,
+    visorNorm,
+    0.04,
+  );
+  if (visorVis) {
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 9.65, y: -6.9, z: 19.4 },
+        { x: 9.65, y: 6.9, z: 19.4 },
+        { x: 8.6, y: 6.4, z: 21.6 },
+        { x: 8.6, y: -6.4, z: 21.6 },
+      ],
+      palette.cabinGlass,
+    );
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: 9.5, y: -5.2, z: 19.8 },
+        { x: 9.5, y: -1.4, z: 19.8 },
+        { x: 8.8, y: -1.0, z: 21.2 },
+        { x: 8.8, y: -4.4, z: 21.2 },
+      ],
+      'rgba(255, 255, 255, 0.58)',
+    );
+  }
+
+  // Боковые смотровые щели рубки (с backface culling)
+  for (const side of [-1, 1] as const) {
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: -3.5, y: side * 9.9, z: 19.8 },
+        { x: 4.5, y: side * 9.7, z: 19.6 },
+        { x: 3.6, y: side * 9.1, z: 21.8 },
+        { x: -3.2, y: side * 9.3, z: 22.0 },
+      ],
+      palette.cabinGlass,
+      '#0d1018',
+      0.95,
+      { x: 0, y: side, z: 0.26 },
+      0.04,
+    );
+  }
+
+  // Командирский люк на крыше рубки и блик
+  drawLocalDisc(ctx, t, {
+    center: { x: -9.8, y: -3.6, z: 25.15 },
+    radius: 2.6,
+    normal: NORM_UP,
+    uAxis: AXIS_X,
+    vAxis: AXIS_Y,
+    fillStyle: '#5d6678',
+    strokeStyle: BODY_OUTLINE,
+    lineWidth: 1.1,
+    segments: 10,
+  });
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: 9.6, y: -7.5, z: 19.2 },
-      { x: 9.6, y: 7.5, z: 19.2 },
-      { x: 8.4, y: 7.0, z: 21.8 },
-      { x: 8.4, y: -7.0, z: 21.8 },
+      { x: -6.0, y: -7.2, z: 25.0 },
+      { x: 5.5, y: -6.8, z: 24.85 },
+      { x: 5.5, y: -4.6, z: 24.85 },
+      { x: -6.0, y: -5.0, z: 25.0 },
     ],
-    palette.cabinGlass,
-    '#0b0d12',
-    1.1,
-  );
-  // Блик на крыше рубки
-  drawLocalQuad(
-    ctx,
-    t,
-    [
-      { x: -12.0, y: -7.5, z: 25.0 },
-      { x: 5.5, y: -7.2, z: 24.7 },
-      { x: 5.5, y: -4.8, z: 24.7 },
-      { x: -12.0, y: -5.0, z: 25.0 },
-    ],
-    'rgba(255, 255, 255, 0.3)',
+    'rgba(255, 255, 255, 0.30)',
   );
 
-  // 6. Спаренная ракетная пусковая установка на крыше рубки
-  drawLocalBox(ctx, t, -9.5, 4.5, -5.6, 5.6, 24.8, 28.6, {
-    top: '#6e7687',
-    sideLight: '#4e5463',
-    sideDark: '#2c303a',
-  }, 1.4);
+  // 6. Массивная спаренная ракетная установка на башне (короб + 2 ствола с дульными кольцами)
+  drawLocalBox(ctx, t, -9.8, 4.8, -5.8, 5.8, 25.0, 29.2, DARK_METAL_PRISM, 1.35);
+  drawLocalBox(ctx, t, -8.5, 4.0, -4.6, 4.6, 29.1, 30.1, STEEL_PRISM, 1.0);
   for (const side of [-1, 1] as const) {
     drawLocalTube(
       ctx,
       t,
-      { x: -6.0, y: side * 2.8, z: 27.6 },
-      { x: 11.5, y: side * 2.8, z: 27.6 },
-      3.0,
-      '#8f98ab',
-      '#e2e8f0',
+      { x: -4.5, y: side * 3.0, z: 27.6 },
+      { x: 13.8, y: side * 3.0, z: 27.6 },
+      3.1,
+      '#9aa4b8',
+      '#eef2ff',
     );
-    const muzzle = projectLocal(t, { x: 12.2, y: side * 2.8, z: 27.6 });
-    ctx.beginPath();
-    ctx.arc(muzzle.x, muzzle.y, 1.9, 0, Math.PI * 2);
-    ctx.fillStyle = palette.accent;
-    ctx.fill();
+    drawLocalDisc(ctx, t, {
+      center: { x: 14.0, y: side * 3.0, z: 27.6 },
+      radius: 1.75,
+      normal: NORM_FRONT,
+      uAxis: AXIS_Y,
+      vAxis: AXIS_Z,
+      fillStyle: '#11141c',
+      strokeStyle: palette.accent,
+      lineWidth: 1.05,
+      segments: 10,
+      cullThreshold: 0.04,
+    });
   }
 
-  // Фары и задние габариты
-  drawLights(ctx, t, 23.2, 9.8, 13.8, -24.8, 11.5, 13.5, '#ffd166');
+  // Ориентированные передние фары и задние габариты
+  drawOrientedRectLights(
+    ctx,
+    t,
+    { x: 22.9, yOffset: 9.8, z: 14.0, halfW: 1.7, halfH: 1.1, color: '#ffd873' },
+    { x: -24.45, yOffset: 10.6, z: 14.0, halfW: 1.5, halfH: 1.0 },
+  );
 
-  // 7. Ближняя гусеница поверх нижней части корпуса
+  // 7. Ближняя 3D-гусеница
   drawBattleTrakTread(ctx, t, nearSide);
 }
 
 // ============================================================================
-// СИЛУЭТ 4: AIR BLADE — футуристический обтекаемый ховер-истребитель
+// СИЛУЭТ 4: AIR BLADE — футуристичный реактивный ховер-перехватчик
 // ============================================================================
+
+function drawAirBladeCanardAndPylon(
+  ctx: CanvasRenderingContext2D,
+  t: CarTransform,
+  side: -1 | 1,
+  bodyColors: PrismColors,
+  accentColor: string,
+): void {
+  // Передняя плоскость-канард (порядок вершин против часовой стрелки при взгляде сверху +z)
+  const canardBottom: [LocalPoint3, LocalPoint3, LocalPoint3, LocalPoint3] =
+    side > 0
+      ? [
+          { x: 9.2, y: 6.8, z: 8.6 },
+          { x: 20.5, y: 6.2, z: 9.2 },
+          { x: 15.2, y: 14.2, z: 8.6 },
+          { x: 8.8, y: 13.6, z: 8.4 },
+        ]
+      : [
+          { x: 8.8, y: -13.6, z: 8.4 },
+          { x: 15.2, y: -14.2, z: 8.6 },
+          { x: 20.5, y: -6.2, z: 9.2 },
+          { x: 9.2, y: -6.8, z: 8.6 },
+        ];
+  const canardTop: [LocalPoint3, LocalPoint3, LocalPoint3, LocalPoint3] =
+    side > 0
+      ? [
+          { x: 9.2, y: 6.8, z: 10.2 },
+          { x: 20.5, y: 6.2, z: 10.5 },
+          { x: 15.2, y: 14.2, z: 9.7 },
+          { x: 8.8, y: 13.6, z: 9.5 },
+        ]
+      : [
+          { x: 8.8, y: -13.6, z: 9.5 },
+          { x: 15.2, y: -14.2, z: 9.7 },
+          { x: 20.5, y: -6.2, z: 10.5 },
+          { x: 9.2, y: -6.8, z: 10.2 },
+        ];
+  drawLocalPrism(ctx, t, canardBottom, canardTop, bodyColors, 1.2);
+
+  // Подкрыльевой курсовой пусковой пилон
+  const py = side * 10.2;
+  drawLocalBox(ctx, t, 3.0, 14.5, py - 1.4, py + 1.4, 7.4, 9.6, DARK_METAL_PRISM, 1.05);
+  drawLocalTube(
+    ctx,
+    t,
+    { x: 9.5, y: py, z: 8.6 },
+    { x: 18.4, y: py, z: 8.6 },
+    2.0,
+    '#8e98ad',
+    '#e2e8f0',
+  );
+  drawLocalDisc(ctx, t, {
+    center: { x: 18.6, y: py, z: 8.6 },
+    radius: 1.15,
+    normal: NORM_FRONT,
+    uAxis: AXIS_Y,
+    vAxis: AXIS_Z,
+    fillStyle: accentColor,
+    strokeStyle: '#0f131c',
+    lineWidth: 0.8,
+    segments: 8,
+    cullThreshold: 0.04,
+  });
+}
+
 function drawAirBladeTurbine(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
   side: -1 | 1,
   palette: CarColorPalette,
+  bodyColors: PrismColors,
 ): void {
-  const cy = side * 13.5;
-  const r = 3.8;
+  const cy = side * 13.6;
+  const r = 4.0;
 
-  // Цилиндрическая/восьмигранная гондола реактивной турбины
+  // Многогранная (8-гранный профиль со скосами) реактивная гондола турбины
+  // Нижняя скошенная секция
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -24.5, y: cy - r, z: 7.4 },
-      { x: 5.5, y: cy - r * 0.82, z: 7.8 },
-      { x: 5.5, y: cy + r * 0.82, z: 7.8 },
-      { x: -24.5, y: cy + r, z: 7.4 },
+      { x: -24.5, y: cy - r * 0.72, z: 6.8 },
+      { x: 6.2, y: cy - r * 0.64, z: 7.4 },
+      { x: 6.2, y: cy + r * 0.64, z: 7.4 },
+      { x: -24.5, y: cy + r * 0.72, z: 6.8 },
     ],
     [
-      { x: -24.5, y: cy - r * 0.85, z: 14.2 },
-      { x: 4.5, y: cy - r * 0.72, z: 13.8 },
-      { x: 4.5, y: cy + r * 0.72, z: 13.8 },
-      { x: -24.5, y: cy + r * 0.85, z: 14.2 },
+      { x: -25.2, y: cy - r, z: 8.8 },
+      { x: 6.8, y: cy - r * 0.88, z: 9.2 },
+      { x: 6.8, y: cy + r * 0.88, z: 9.2 },
+      { x: -25.2, y: cy + r, z: 8.8 },
     ],
-    { top: '#5a6378', sideLight: '#3d4454', sideDark: '#1f232e' },
-    1.5,
+    DARK_METAL_PRISM,
+    1.15,
+  );
+  // Центральная основная секция гондолы
+  drawLocalPrism(
+    ctx,
+    t,
+    [
+      { x: -25.2, y: cy - r, z: 8.8 },
+      { x: 6.8, y: cy - r * 0.88, z: 9.2 },
+      { x: 6.8, y: cy + r * 0.88, z: 9.2 },
+      { x: -25.2, y: cy + r, z: 8.8 },
+    ],
+    [
+      { x: -25.2, y: cy - r, z: 12.8 },
+      { x: 6.8, y: cy - r * 0.88, z: 12.6 },
+      { x: 6.8, y: cy + r * 0.88, z: 12.6 },
+      { x: -25.2, y: cy + r, z: 12.8 },
+    ],
+    STEEL_PRISM,
+    1.25,
+  );
+  // Верхний скошенный кожух гондолы
+  drawLocalPrism(
+    ctx,
+    t,
+    [
+      { x: -25.2, y: cy - r, z: 12.8 },
+      { x: 6.8, y: cy - r * 0.88, z: 12.6 },
+      { x: 6.8, y: cy + r * 0.88, z: 12.6 },
+      { x: -25.2, y: cy + r, z: 12.8 },
+    ],
+    [
+      { x: -24.5, y: cy - r * 0.7, z: 14.8 },
+      { x: 6.0, y: cy - r * 0.62, z: 14.4 },
+      { x: 6.0, y: cy + r * 0.62, z: 14.4 },
+      { x: -24.5, y: cy + r * 0.7, z: 14.8 },
+    ],
+    DARK_METAL_PRISM,
+    1.25,
   );
 
-  // Акцентная полоса и рёбра охлаждения на турбине
+  // Акцентная полоса и рёбра охлаждения сверху
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: -18, y: cy - 1.8, z: 14.3 },
-      { x: 2, y: cy - 1.5, z: 14.0 },
-      { x: 2, y: cy + 1.5, z: 14.0 },
-      { x: -18, y: cy + 1.8, z: 14.3 },
+      { x: -18.5, y: cy - 1.7, z: 14.9 },
+      { x: 2.8, y: cy - 1.4, z: 14.55 },
+      { x: 2.8, y: cy + 1.4, z: 14.55 },
+      { x: -18.5, y: cy + 1.7, z: 14.9 },
     ],
     palette.accent,
   );
+  for (const gx of [-14.0, -9.5, -5.0, -0.5]) {
+    drawLocalLine(ctx, t, { x: gx, y: cy - 2.3, z: 14.8 }, { x: gx, y: cy + 2.3, z: 14.8 }, '#1a1f2c', 0.95);
+  }
 
-  // Сопло сзади с внутренним пульсирующим свечением
-  const nozzle = projectLocal(t, { x: -25.2, y: cy, z: 10.6 });
-  const glowPulse = 0.75 + Math.sin(t.timeSec * 14 + side) * 0.25;
-  ctx.beginPath();
-  ctx.ellipse(nozzle.x, nozzle.y, 4.4, 3.6, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#141720';
-  ctx.fill();
-  ctx.strokeStyle = '#7b859c';
-  ctx.lineWidth = 1.3;
-  ctx.stroke();
+  // 3D-воздухозаборник спереди (виден ТОЛЬКО со стороны носа через drawLocalDisc!)
+  const intakeVisible = drawLocalDisc(ctx, t, {
+    center: { x: 6.95, y: cy, z: 10.9 },
+    radius: 3.35,
+    normal: NORM_FRONT,
+    uAxis: AXIS_Y,
+    vAxis: AXIS_Z,
+    fillStyle: '#111521',
+    strokeStyle: '#72efdd',
+    lineWidth: 1.2,
+    segments: 12,
+    cullThreshold: 0.04,
+  });
+  if (intakeVisible) {
+    // Лопатки компрессора внутри воздухозаборника
+    for (let b = 0; b < 4; b += 1) {
+      const a = (b / 4) * Math.PI + t.timeSec * 6;
+      const dy = Math.cos(a) * 2.7;
+      const dz = Math.sin(a) * 2.7;
+      drawLocalLine(
+        ctx,
+        t,
+        { x: 7.05, y: cy - dy, z: 10.9 - dz },
+        { x: 7.05, y: cy + dy, z: 10.9 + dz },
+        '#4c566e',
+        1.05,
+      );
+    }
+    drawLocalDisc(ctx, t, {
+      center: { x: 7.12, y: cy, z: 10.9 },
+      radius: 1.05,
+      normal: NORM_FRONT,
+      uAxis: AXIS_Y,
+      vAxis: AXIS_Z,
+      fillStyle: '#cbd5e1',
+      strokeStyle: '#141720',
+      lineWidth: 0.7,
+      segments: 8,
+      cullThreshold: 0.04,
+    });
+  }
 
-  ctx.beginPath();
-  ctx.ellipse(nozzle.x, nozzle.y, 2.7 * glowPulse, 2.1 * glowPulse, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#00f5d4';
-  ctx.fill();
+  // 3D-сопло сзади с пульсирующим бирюзовым ядром (видно ТОЛЬКО со стороны кормы!)
+  const nozzleVisible = drawLocalDisc(ctx, t, {
+    center: { x: -25.4, y: cy, z: 10.8 },
+    radius: 3.65,
+    normal: NORM_REAR,
+    uAxis: AXIS_Y,
+    vAxis: AXIS_Z,
+    fillStyle: '#121622',
+    strokeStyle: '#8f9ab0',
+    lineWidth: 1.3,
+    segments: 12,
+    cullThreshold: 0.04,
+  });
+  if (nozzleVisible) {
+    const glowPulse = 0.78 + Math.sin(t.timeSec * 14 + side) * 0.22;
+    drawLocalDisc(ctx, t, {
+      center: { x: -25.55, y: cy, z: 10.8 },
+      radius: 2.55 * glowPulse,
+      normal: NORM_REAR,
+      uAxis: AXIS_Y,
+      vAxis: AXIS_Z,
+      fillStyle: '#00f5d4',
+      segments: 12,
+      cullThreshold: 0.04,
+    });
+    drawLocalDisc(ctx, t, {
+      center: { x: -25.65, y: cy, z: 10.8 },
+      radius: 1.25 * glowPulse,
+      normal: NORM_REAR,
+      uAxis: AXIS_Y,
+      vAxis: AXIS_Z,
+      fillStyle: '#e6fffb',
+      segments: 10,
+      cullThreshold: 0.04,
+    });
+  }
 
-  // Наклонный киль-стабилизатор поверх турбины
+  // Наклонный киль-стабилизатор поверх турбины с акцентной полосой
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -23.5, y: cy - 1.3, z: 14.0 },
-      { x: -10.5, y: cy - 1.3, z: 14.0 },
-      { x: -10.5, y: cy + 1.3, z: 14.0 },
-      { x: -23.5, y: cy + 1.3, z: 14.0 },
+      { x: -23.6, y: cy - 1.2, z: 14.5 },
+      { x: -10.0, y: cy - 1.2, z: 14.5 },
+      { x: -10.0, y: cy + 1.2, z: 14.5 },
+      { x: -23.6, y: cy + 1.2, z: 14.5 },
     ],
     [
-      { x: -26.8, y: cy + side * 2.2 - 1.0, z: 23.5 },
-      { x: -17.5, y: cy + side * 2.2 - 1.0, z: 22.8 },
-      { x: -17.5, y: cy + side * 2.2 + 1.0, z: 22.8 },
-      { x: -26.8, y: cy + side * 2.2 + 1.0, z: 23.5 },
+      { x: -27.0, y: cy + side * 2.4 - 0.9, z: 23.8 },
+      { x: -17.5, y: cy + side * 2.4 - 0.9, z: 23.0 },
+      { x: -17.5, y: cy + side * 2.4 + 0.9, z: 23.0 },
+      { x: -27.0, y: cy + side * 2.4 + 0.9, z: 23.8 },
     ],
-    { top: palette.accent, sideLight: palette.bodyTop, sideDark: palette.bodyDark },
-    1.4,
+    {
+      top: palette.accent,
+      sideLight: bodyColors.top,
+      sideMid: bodyColors.sideMid,
+      sideDark: bodyColors.sideDark,
+    },
+    1.35,
   );
 }
 
@@ -1381,64 +2310,95 @@ function renderAirBlade(
   ctx: CanvasRenderingContext2D,
   t: CarTransform,
   palette: CarColorPalette,
+  bodyColors: PrismColors,
 ): void {
-  const leftDepth = isoDepth(localToWorld(t, { x: -10, y: -13.5, z: 10 }));
-  const rightDepth = isoDepth(localToWorld(t, { x: -10, y: 13.5, z: 10 }));
-  const farSide: -1 | 1 = leftDepth <= rightDepth ? -1 : 1;
-  const nearSide: -1 | 1 = farSide === -1 ? 1 : -1;
+  const { farSide, nearSide, noseInFront } = getCarOrientationOrder(t);
 
-  // 1. Дальняя реактивная турбина и киль
-  drawAirBladeTurbine(ctx, t, farSide, palette);
+  // 1. Дальняя турбина, киль, канард и подкрыльевой пусковой пилон
+  drawAirBladeTurbine(ctx, t, farSide, palette, bodyColors);
+  drawAirBladeCanardAndPylon(ctx, t, farSide, bodyColors, palette.accent);
 
-  // 2. Стреловидный дельта-образный фюзеляж (острый нос + расширение к корме)
-  drawLocalPrism(
-    ctx,
-    t,
-    [
-      { x: -22.5, y: -13.5, z: 7.2 },
-      { x: 10.0, y: -9.0, z: 7.6 },
-      { x: 10.0, y: 9.0, z: 7.6 },
-      { x: -22.5, y: 13.5, z: 7.2 },
-    ],
-    [
-      { x: -21.0, y: -11.0, z: 15.0 },
-      { x: 9.5, y: -7.5, z: 14.2 },
-      { x: 9.5, y: 7.5, z: 14.2 },
-      { x: -21.0, y: 11.0, z: 15.0 },
-    ],
-    { top: palette.bodyTop, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.6,
-  );
+  // 2. Многосоставной остроносый дельта-фюзеляж (от дальней секции к ближней)
+  const drawRearHull = (): void => {
+    drawLocalPrism(
+      ctx,
+      t,
+      [
+        { x: -22.5, y: -13.0, z: 7.4 },
+        { x: 10.2, y: -8.6, z: 7.8 },
+        { x: 10.2, y: 8.6, z: 7.8 },
+        { x: -22.5, y: 13.0, z: 7.4 },
+      ],
+      [
+        { x: -21.0, y: -10.6, z: 15.2 },
+        { x: 9.6, y: -7.2, z: 14.4 },
+        { x: 9.6, y: 7.2, z: 14.4 },
+        { x: -21.0, y: 10.6, z: 15.2 },
+      ],
+      bodyColors,
+      1.55,
+    );
+  };
+  const drawNoseCone = (): void => {
+    drawLocalPrism(
+      ctx,
+      t,
+      [
+        { x: 9.6, y: -8.6, z: 7.8 },
+        { x: 30.2, y: -2.0, z: 8.8 },
+        { x: 30.2, y: 2.0, z: 8.8 },
+        { x: 9.6, y: 8.6, z: 7.8 },
+      ],
+      [
+        { x: 9.2, y: -7.1, z: 14.4 },
+        { x: 29.4, y: -1.3, z: 10.8 },
+        { x: 29.4, y: 1.3, z: 10.8 },
+        { x: 9.2, y: 7.1, z: 14.4 },
+      ],
+      bodyColors,
+      1.55,
+    );
+  };
 
-  // Заострённый стреловидный носовой клин
-  drawLocalPrism(
-    ctx,
-    t,
-    [
-      { x: 9.5, y: -9.0, z: 7.6 },
-      { x: 30.0, y: -2.2, z: 8.6 },
-      { x: 30.0, y: 2.2, z: 8.6 },
-      { x: 9.5, y: 9.0, z: 7.6 },
-    ],
-    [
-      { x: 9.2, y: -7.4, z: 14.2 },
-      { x: 29.2, y: -1.4, z: 10.6 },
-      { x: 29.2, y: 1.4, z: 10.6 },
-      { x: 9.2, y: 7.4, z: 14.2 },
-    ],
-    { top: palette.bodyTop, sideLight: palette.bodySide, sideDark: palette.bodyDark },
-    1.6,
-  );
+  if (noseInFront) {
+    drawRearHull();
+    drawNoseCone();
+  } else {
+    drawNoseCone();
+    drawRearHull();
+  }
 
-  // Стреловидная неоновая полоса по центру корпуса и спекулярный блик
+  // Боковые воздухозаборники на фюзеляже с неоновой кромкой (с backface culling)
+  for (const side of [-1, 1] as const) {
+    drawLocalQuad(
+      ctx,
+      t,
+      [
+        { x: -4.0, y: side * 10.8, z: 9.2 },
+        { x: 7.2, y: side * 8.6, z: 9.4 },
+        { x: 6.5, y: side * 7.8, z: 12.8 },
+        { x: -4.2, y: side * 9.8, z: 13.2 },
+      ],
+      '#131826',
+      '#00f5d4',
+      1.05,
+      { x: 0.2, y: side, z: 0.2 },
+      0.04,
+    );
+  }
+
+  // Линии расшивки бронепанелей, стреловидная полоса и спекулярный блик
+  drawLocalLine(ctx, t, { x: -8.5, y: -9.4, z: 15.0 }, { x: -8.5, y: 9.4, z: 15.0 }, BODY_OUTLINE, 0.95);
+  drawLocalLine(ctx, t, { x: 9.5, y: -7.1, z: 14.5 }, { x: 9.5, y: 7.1, z: 14.5 }, BODY_OUTLINE, 0.95);
+
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: 5.0, y: -3.2, z: 14.5 },
-      { x: 28.5, y: -0.9, z: 10.9 },
-      { x: 28.5, y: 0.9, z: 10.9 },
-      { x: 5.0, y: 3.2, z: 14.5 },
+      { x: 4.5, y: -3.2, z: 14.7 },
+      { x: 28.6, y: -0.85, z: 11.05 },
+      { x: 28.6, y: 0.85, z: 11.05 },
+      { x: 4.5, y: 3.2, z: 14.7 },
     ],
     palette.accent,
   );
@@ -1446,57 +2406,90 @@ function renderAirBlade(
     ctx,
     t,
     [
-      { x: -16.0, y: -9.2, z: 15.1 },
-      { x: 24.0, y: -3.2, z: 11.6 },
-      { x: 24.0, y: -2.0, z: 11.6 },
-      { x: -16.0, y: -6.8, z: 15.1 },
+      { x: -16.5, y: -9.0, z: 15.25 },
+      { x: 24.5, y: -3.0, z: 11.75 },
+      { x: 24.5, y: -1.8, z: 11.75 },
+      { x: -16.5, y: -6.6, z: 15.25 },
     ],
     'rgba(255, 255, 255, 0.34)',
   );
 
-  // Панорамный фонарь кокпита истребителя с чётким диагональным бликом
+  // Панорамный многогранный фонарь кокпита истребителя
   drawLocalPrism(
     ctx,
     t,
     [
-      { x: -13.0, y: -6.8, z: 14.8 },
-      { x: 13.5, y: -4.2, z: 13.6 },
-      { x: 13.5, y: 4.2, z: 13.6 },
-      { x: -13.0, y: 6.8, z: 14.8 },
+      { x: -13.0, y: -6.6, z: 15.0 },
+      { x: 13.8, y: -4.0, z: 13.8 },
+      { x: 13.8, y: 4.0, z: 13.8 },
+      { x: -13.0, y: 6.6, z: 15.0 },
     ],
     [
-      { x: -10.5, y: -4.4, z: 21.6 },
-      { x: 4.5, y: -2.6, z: 20.4 },
-      { x: 4.5, y: 2.6, z: 20.4 },
-      { x: -10.5, y: 4.4, z: 21.6 },
+      { x: -10.5, y: -4.2, z: 21.8 },
+      { x: 4.8, y: -2.5, z: 20.6 },
+      { x: 4.8, y: 2.5, z: 20.6 },
+      { x: -10.5, y: 4.2, z: 21.8 },
     ],
-    { top: palette.cabinGlass, sideLight: palette.cabinGlass, sideDark: '#16253b' },
-    1.5,
+    {
+      top: palette.cabinGlass,
+      sideLight: palette.cabinGlass,
+      sideMid: '#2b5d8a',
+      sideDark: '#132238',
+    },
+    1.45,
   );
-  // Диагональный блик на фонаре истребителя
+
+  // Тонкий металлический переплёт фонаря кабины (поперечная арка + продольная полоса)
+  drawLocalLine(ctx, t, { x: -1.5, y: -5.4, z: 14.5 }, { x: -1.5, y: -3.4, z: 21.2 }, '#1b2333', 1.35, { x: 0, y: -1, z: 0.4 });
+  drawLocalLine(ctx, t, { x: -1.5, y: 5.4, z: 14.5 }, { x: -1.5, y: 3.4, z: 21.2 }, '#1b2333', 1.35, { x: 0, y: 1, z: 0.4 });
+  drawLocalLine(ctx, t, { x: -1.5, y: -3.4, z: 21.3 }, { x: -1.5, y: 3.4, z: 21.3 }, '#1b2333', 1.45);
+  drawLocalLine(ctx, t, { x: -10.4, y: 0, z: 21.9 }, { x: 4.8, y: 0, z: 20.7 }, 'rgba(20, 28, 42, 0.7)', 1.0);
+
+  // Двойной диагональный блик на фонаре истребителя
   drawLocalQuad(
     ctx,
     t,
     [
-      { x: -8.2, y: -3.6, z: 21.8 },
-      { x: 3.6, y: -1.8, z: 20.6 },
-      { x: 3.6, y: -0.2, z: 20.6 },
-      { x: -8.2, y: -1.4, z: 21.8 },
+      { x: -8.6, y: -3.4, z: 21.95 },
+      { x: 3.6, y: -1.7, z: 20.75 },
+      { x: 3.6, y: -0.3, z: 20.75 },
+      { x: -8.6, y: -1.4, z: 21.95 },
     ],
-    'rgba(255, 255, 255, 0.62)',
+    'rgba(255, 255, 255, 0.64)',
+  );
+  drawLocalQuad(
+    ctx,
+    t,
+    [
+      { x: 5.4, y: -2.0, z: 20.1 },
+      { x: 12.2, y: -2.6, z: 14.9 },
+      { x: 12.2, y: -1.2, z: 14.9 },
+      { x: 5.4, y: -0.8, z: 20.1 },
+    ],
+    'rgba(255, 255, 255, 0.48)',
+    undefined,
+    1,
+    { x: 0.8, y: 0, z: 0.6 },
+    0.04,
   );
 
-  // Фары и задние габариты
-  drawLights(ctx, t, 28.5, 2.4, 9.6, -22.2, 6.2, 11.8, '#72efdd');
+  // Ориентированные неоновые фары и задние габариты
+  drawOrientedRectLights(
+    ctx,
+    t,
+    { x: 29.8, yOffset: 1.0, z: 9.7, halfW: 0.65, halfH: 0.6, color: '#72efdd' },
+    { x: -22.2, yOffset: 5.6, z: 11.8, halfW: 1.8, halfH: 0.9 },
+  );
 
-  // 3. Ближняя реактивная турбина и киль
-  drawAirBladeTurbine(ctx, t, nearSide, palette);
+  // 3. Ближний канард, подкрыльевой пилон и ближняя 3D-турбина с килем
+  drawAirBladeCanardAndPylon(ctx, t, nearSide, bodyColors, palette.accent);
+  drawAirBladeTurbine(ctx, t, nearSide, palette, bodyColors);
 }
 
 /**
- * Изометрический 2.5D-рендер автомобиля любого из 4 классов
- * (Dirt Devil, Marauder, Battle Trak, Air Blade) с учётом тангажа (pitch),
- * теней колёс/базы, пучков света фар, выхлопов и пламени нитро.
+ * Изометрический 3D/2.5D-рендер автомобиля любого из 4 классов
+ * (Dirt Devil, Marauder, Battle Trak, Air Blade) с честными 3D-колёсами,
+ * точным backface culling, дульными вспышками, тенями, фарами и пламенем нитро.
  */
 export function renderCar(
   ctx: CanvasRenderingContext2D,
@@ -1510,10 +2503,11 @@ export function renderCar(
   }
 
   const palette = CAR_COLOR_PALETTES[car.color];
+  const bodyColors = BODY_PRISM_COLORS[car.color];
   const cosA = Math.cos(car.angle);
   const sinA = Math.sin(car.angle);
 
-  // Лёгкое усиление визуального тангажа для отличной читаемости под углом изометрии 30°
+  // Усиление визуального тангажа для чёткого чтения прыжков и трамплинов под углом 30°
   const rawPitch = Number.isFinite(car.pitch) ? car.pitch : 0;
   const visualPitch = Math.max(
     VISUAL_PITCH_MIN,
@@ -1537,7 +2531,7 @@ export function renderCar(
     timeSec,
   };
 
-  // 1. Тени (общая тень + контактные тени колёс/гусениц или антиграв-кольца) строго на полотне
+  // 1. Общая тень и контактные тени колёс / гусениц или антиграв-свечение строго на полотне
   renderGroundShadows(ctx, transform);
 
   // 2. Короткий полупрозрачный пучок света фар впереди по курсу
@@ -1545,8 +2539,8 @@ export function renderCar(
     car.classId === 'air_blade'
       ? 'rgba(114, 239, 221, 0.14)'
       : 'rgba(255, 244, 185, 0.13)';
-  const beamFrontX = car.classId === 'air_blade' ? 28 : car.classId === 'marauder' ? 26 : 24;
-  const beamYOffset = car.classId === 'air_blade' ? 4.5 : car.classId === 'marauder' ? 5.0 : 8.5;
+  const beamFrontX = car.classId === 'air_blade' ? 28 : car.classId === 'marauder' ? 25 : 24;
+  const beamYOffset = car.classId === 'air_blade' ? 4.5 : car.classId === 'marauder' ? 4.8 : 8.5;
   drawHeadlightBeamsOnGround(ctx, transform, beamFrontX, beamYOffset, 34, beamColor);
 
   ctx.save();
@@ -1555,30 +2549,31 @@ export function renderCar(
     ctx.globalAlpha = blinkLow ? 0.35 : 0.95;
   }
 
-  // 3. Определяем, находится ли корма машины ближе к камере или дальше от неё,
-  // чтобы реактивное пламя нитро корректно рисовалось за или перед корпусом
-  const rearDepth = isoDepth(localToWorld(transform, { x: -26, y: 0, z: 10 }));
-  const centerDepth = isoDepth(car.pos);
+  // 3. Точная 3D-глубина центра и кормы для корректного порядка пламени нитро и дульных вспышек
+  const centerDepth = depth3D(localToWorld(transform, { x: 0, y: 0, z: 10 }));
+  const rearDepth = depth3D(localToWorld(transform, { x: -26, y: 0, z: 10 }));
   const flameBehindBody = rearDepth <= centerDepth;
 
   if (flameBehindBody) {
     renderNitroFlames(ctx, transform);
   }
+  renderMuzzleFlashes(ctx, transform, true, centerDepth);
 
-  // 4. Уникальный 2.5D-силуэт выбранного класса
+  // 4. Высокодетализированный 3D-силуэт выбранного класса
   if (car.classId === 'marauder') {
-    renderMarauder(ctx, transform, palette);
+    renderMarauder(ctx, transform, palette, bodyColors);
   } else if (car.classId === 'battle_trak') {
-    renderBattleTrak(ctx, transform, palette);
+    renderBattleTrak(ctx, transform, palette, bodyColors);
   } else if (car.classId === 'air_blade') {
-    renderAirBlade(ctx, transform, palette);
+    renderAirBlade(ctx, transform, palette, bodyColors);
   } else {
-    renderDirtDevil(ctx, transform, palette);
+    renderDirtDevil(ctx, transform, palette, bodyColors);
   }
 
   if (!flameBehindBody) {
     renderNitroFlames(ctx, transform);
   }
+  renderMuzzleFlashes(ctx, transform, false, centerDepth);
 
   ctx.restore();
 }

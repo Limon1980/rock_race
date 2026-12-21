@@ -401,22 +401,22 @@ export class VictoryScreen {
     ctx.fillStyle = '#4ade80';
     ctx.fillText(`CASH BALANCE: ${formatMoney(profile.money)}`, px + 132, py + 106);
 
-    // Вращающийся болид чемпиона
+    // Вращающийся болид чемпиона строго по центру золотого овального постамента
     const previewCar = this.buildPreviewCar(profile);
     const carCx = px + pw - 96;
-    const carCy = py + ph * 0.54;
+    const ovalCy = py + ph * 0.69;
 
     ctx.fillStyle = 'rgba(250, 204, 21, 0.12)';
     ctx.beginPath();
-    ctx.ellipse(carCx, carCy + 20, 62, 22, 0, 0, Math.PI * 2);
+    ctx.ellipse(carCx, ovalCy, 66, 22, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     ctx.save();
-    ctx.translate(carCx, carCy);
-    ctx.scale(1.55, 1.55);
+    ctx.translate(carCx, ovalCy - 3);
+    ctx.scale(1.5, 1.5);
     renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime);
     ctx.restore();
   }

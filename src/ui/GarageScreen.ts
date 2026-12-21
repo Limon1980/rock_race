@@ -1033,11 +1033,11 @@ export class GarageScreen {
     ctx.ellipse(podiumX, podiumCy, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Крупный детализированный 2.5D-рендер выбранной машины (масштаб 2.0 из task-07)
+    // Крупный детализированный 3D-рендер выбранной машины строго по центру верхней площадки подиума
     const previewCar = this.buildPreviewCar(entry.id, profile.carColor, profile.heroId);
     ctx.save();
-    ctx.translate(podiumX, podiumY - 2);
-    ctx.scale(2.0, 2.0);
+    ctx.translate(podiumX, podiumCy - 4);
+    ctx.scale(1.94, 1.94);
     renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime);
     ctx.restore();
 
