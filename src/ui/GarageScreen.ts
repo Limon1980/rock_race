@@ -45,6 +45,10 @@ export interface GarageScreenCallbacks {
   onBuyAmmo: (key: AmmoKey) => GarageActionResult;
   onStartRace: () => void;
   onBackToTitle: () => void;
+  onToggleMute?: () => boolean;
+  isMuted?: () => boolean;
+  getNextTrackLabel?: () => string;
+  onUiClick?: () => void;
 }
 
 type FocusItem =
@@ -55,7 +59,8 @@ type FocusItem =
   | { kind: 'color'; color: CarColorId }
   | { kind: 'upgrade'; key: UpgradeKey }
   | { kind: 'ammo'; key: AmmoKey }
-  | { kind: 'menu' };
+  | { kind: 'menu' }
+  | { kind: 'mute' };
 
 function hitTest(pt: Vec2 | null, rect: Rect): boolean {
   if (!pt) {
@@ -91,7 +96,8 @@ export class GarageScreen {
   private hoveredKey: string | null = null;
 
   // Фиксированные прямоугольники интерактивных элементов в логической сетке 960×540
-  private readonly menuBtnRect: Rect = { x: 856, y: 24, w: 78, h: 42 };
+  private readonly menuBtnRect: Rect = { x: 856, y: 22, w: 78, h: 25 };
+  private readonly muteBtnRect: Rect = { x: 856, y: 51, w: 78, h: 25 };
   private readonly carPrevRect: Rect = { x: 28, y: 158, w: 42, h: 72 };
   private readonly carNextRect: Rect = { x: 326, y: 158, w: 42, h: 72 };
   private readonly carActionRect: Rect = { x: 384, y: 214, w: 212, h: 40 };
@@ -188,10 +194,12 @@ export class GarageScreen {
   private executeItem(item: FocusItem, state: GameState): void {
     if (item.kind === 'car_prev') {
       this.showcaseIndex = (this.showcaseIndex - 1 + CAR_CATALOG.length) % CAR_CATALOG.length;
+      this.callbacks.onUiClick?.();
       return;
     }
     if (item.kind === 'car_next') {
       this.showcaseIndex = (this.showcaseIndex + 1) % CAR_CATALOG.length;
+      this.callbacks.onUiClick?.();
       return;
     }
     if (item.kind === 'car_action') {
@@ -221,11 +229,18 @@ export class GarageScreen {
       if (activeIdx >= 0) {
         this.showcaseIndex = activeIdx;
       }
+      this.callbacks.onUiClick?.();
       this.callbacks.onStartRace();
       return;
     }
     if (item.kind === 'menu') {
+      this.callbacks.onUiClick?.();
       this.callbacks.onBackToTitle();
+      return;
+    }
+    if (item.kind === 'mute') {
+      const muted = this.callbacks.onToggleMute?.() ?? false;
+      this.showStatus({ ok: true, message: muted ? 'SOUND MUTED' : 'SOUND ENABLED' });
     }
   }
 
@@ -274,6 +289,7 @@ export class GarageScreen {
       col?: number;
     }> = [
       { key: 'menu', rect: this.menuBtnRect, item: { kind: 'menu' } },
+      { key: 'mute', rect: this.muteBtnRect, item: { kind: 'mute' } },
       { key: 'car_prev', rect: this.carPrevRect, item: { kind: 'car_prev' }, row: 0, col: 0 },
       { key: 'car_action', rect: this.carActionRect, item: { kind: 'car_action' }, row: 0, col: 1 },
       { key: 'car_next', rect: this.carNextRect, item: { kind: 'car_next' }, row: 0, col: 2 },
@@ -478,16 +494,39 @@ export class GarageScreen {
     ctx.fillStyle = menuHovered ? '#475569' : '#262936';
     ctx.fillRect(this.menuBtnRect.x, this.menuBtnRect.y, this.menuBtnRect.w, this.menuBtnRect.h);
     ctx.strokeStyle = menuHovered ? '#ffd633' : '#64748b';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.strokeRect(this.menuBtnRect.x, this.menuBtnRect.y, this.menuBtnRect.w, this.menuBtnRect.h);
 
     ctx.textAlign = 'center';
-    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = '#f8fafc';
     ctx.fillText(
       'MENU',
       this.menuBtnRect.x + this.menuBtnRect.w * 0.5,
       this.menuBtnRect.y + this.menuBtnRect.h * 0.5,
+    );
+
+    // Кнопка MUTE (SFX ON / OFF)
+    const isMuted = this.callbacks.isMuted?.() ?? profile.soundMuted;
+    const muteHovered = this.hoveredKey === 'mute';
+    ctx.fillStyle = isMuted
+      ? muteHovered
+        ? '#991b1b'
+        : '#7f1d1d'
+      : muteHovered
+        ? '#1d4ed8'
+        : '#1e293b';
+    ctx.fillRect(this.muteBtnRect.x, this.muteBtnRect.y, this.muteBtnRect.w, this.muteBtnRect.h);
+    ctx.strokeStyle = muteHovered ? '#ffd633' : isMuted ? '#f87171' : '#38bdf8';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(this.muteBtnRect.x, this.muteBtnRect.y, this.muteBtnRect.w, this.muteBtnRect.h);
+
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = isMuted ? '#fecaca' : '#ffe066';
+    ctx.fillText(
+      isMuted ? 'SFX: OFF' : 'SFX: ON',
+      this.muteBtnRect.x + this.muteBtnRect.w * 0.5,
+      this.muteBtnRect.y + this.muteBtnRect.h * 0.5,
     );
   }
 
@@ -757,8 +796,9 @@ export class GarageScreen {
     );
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = '#fde68a';
+    const nextTrackLabel = this.callbacks.getNextTrackLabel?.() ?? `${profile.progress.planetName} CIRCUIT`;
     ctx.fillText(
-      '4 LAPS  |  CHEM VI CIRCUIT',
+      `4 LAPS  |  ${nextTrackLabel}`,
       this.startRaceRect.x + this.startRaceRect.w * 0.5,
       this.startRaceRect.y + 46,
     );

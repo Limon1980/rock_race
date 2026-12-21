@@ -1,6 +1,5 @@
 import type {
   Car,
-  RaceResultEntry,
   RaceSessionState,
   Track,
   Vec2,
@@ -94,6 +93,16 @@ export class RaceHudRenderer {
   }
 
   /**
+   * Возвращает прямоугольник кнопки Mute в правом нижнем углу HUD.
+   */
+  public getMuteButtonRect(
+    canvasWidth: number,
+    canvasHeight: number,
+  ): { x: number; y: number; w: number; h: number } {
+    return { x: canvasWidth - 116, y: canvasHeight - 30, w: 102, h: 22 };
+  }
+
+  /**
    * Рисует полный слой гоночного HUD поверх сцены трассы.
    */
   public render(
@@ -103,6 +112,7 @@ export class RaceHudRenderer {
     canvasHeight: number,
     renderCenter: Vec2,
     goBannerTimer: number,
+    isSoundMuted = false,
   ): void {
     const playerCar = race.cars.find((c) => c.isPlayer) ?? race.cars[0];
     if (!playerCar) {
@@ -135,13 +145,12 @@ export class RaceHudRenderer {
       this.renderCountdown(ctx, 'GO!', true, canvasWidth, canvasHeight);
     }
 
-    // 7. Компактная подсказка клавиш внизу слева
+    // 7. Компактная подсказка клавиш внизу слева и кнопка звука справа
     this.renderControlsHint(ctx, canvasHeight);
+    this.renderMuteButton(ctx, canvasWidth, canvasHeight, isSoundMuted);
 
-    // 8. Оверлей завершения заезда или паузы
-    if (race.results) {
-      this.renderFinishOverlay(ctx, race.results, canvasWidth, canvasHeight);
-    } else if (race.isPaused) {
+    // 8. Оверлей паузы
+    if (race.isPaused) {
       this.renderPauseOverlay(ctx, canvasWidth, canvasHeight);
     }
 
@@ -615,16 +624,36 @@ export class RaceHudRenderer {
 
   private renderControlsHint(ctx: CanvasRenderingContext2D, canvasHeight: number): void {
     ctx.fillStyle = 'rgba(10, 10, 16, 0.62)';
-    ctx.fillRect(14, canvasHeight - 28, 456, 20);
+    ctx.fillRect(14, canvasHeight - 30, 520, 22);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = '11px "Courier New", monospace';
     ctx.fillStyle = '#cbd5e1';
     ctx.fillText(
-      'ARROWS/WASD: DRIVE | SPACE: MISSILE | SHIFT: MINE | E: NITRO | Q: JUMP',
+      'ARROWS/WASD: DRIVE | SPC: MISSILE | SHF: MINE | E: NITRO | Q: JUMP | M: MUTE',
       22,
-      canvasHeight - 18,
+      canvasHeight - 19,
     );
+  }
+
+  private renderMuteButton(
+    ctx: CanvasRenderingContext2D,
+    canvasWidth: number,
+    canvasHeight: number,
+    isMuted: boolean,
+  ): void {
+    const rect = this.getMuteButtonRect(canvasWidth, canvasHeight);
+    ctx.fillStyle = isMuted ? 'rgba(127, 29, 29, 0.8)' : 'rgba(14, 24, 38, 0.78)';
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.strokeStyle = isMuted ? '#f87171' : 'rgba(255, 184, 51, 0.72)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = isMuted ? '#fecaca' : '#ffe066';
+    ctx.fillText(isMuted ? 'SFX: OFF [M]' : 'SFX: ON [M]', rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
   }
 
   private renderPauseOverlay(
@@ -642,84 +671,5 @@ export class RaceHudRenderer {
     ctx.fillStyle = '#e5e7eb';
     ctx.font = 'bold 15px "Courier New", monospace';
     ctx.fillText('PRESS ESC OR P TO RESUME', canvasWidth * 0.5, canvasHeight * 0.55);
-  }
-
-  private renderFinishOverlay(
-    ctx: CanvasRenderingContext2D,
-    results: readonly RaceResultEntry[],
-    canvasWidth: number,
-    canvasHeight: number,
-  ): void {
-    ctx.fillStyle = 'rgba(8, 8, 14, 0.78)';
-    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
-
-    const boxW = 560;
-    const boxH = 290;
-    const bx = Math.round((canvasWidth - boxW) * 0.5);
-    const by = Math.round((canvasHeight - boxH) * 0.5);
-
-    ctx.fillStyle = '#141521';
-    ctx.fillRect(bx, by, boxW, boxH);
-    ctx.strokeStyle = '#ffae19';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(bx, by, boxW, boxH);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = 'bold 30px "Courier New", monospace';
-    ctx.fillStyle = '#ffd13b';
-    ctx.fillText('RACE FINISHED!', canvasWidth * 0.5, by + 34);
-
-    // Заголовки таблицы
-    const headerY = by + 72;
-    ctx.font = 'bold 13px "Courier New", monospace';
-    ctx.fillStyle = '#94a3b8';
-    ctx.textAlign = 'left';
-    ctx.fillText('POS', bx + 26, headerY);
-    ctx.fillText('DRIVER', bx + 84, headerY);
-    ctx.textAlign = 'right';
-    ctx.fillText('PRIZE', bx + 320, headerY);
-    ctx.fillText('BONUS', bx + 420, headerY);
-    ctx.fillText('SCORE', bx + boxW - 26, headerY);
-
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(bx + 20, headerY + 14);
-    ctx.lineTo(bx + boxW - 20, headerY + 14);
-    ctx.stroke();
-
-    // Строки участников
-    for (let i = 0; i < results.length; i += 1) {
-      const row = results[i];
-      const ry = headerY + 38 + i * 36;
-
-      if (row.isPlayer) {
-        ctx.fillStyle = 'rgba(255, 174, 25, 0.16)';
-        ctx.fillRect(bx + 18, ry - 15, boxW - 36, 30);
-      }
-
-      ctx.font = row.isPlayer
-        ? 'bold 16px "Courier New", monospace'
-        : '15px "Courier New", monospace';
-      ctx.fillStyle = row.isPlayer ? '#ffe066' : '#e2e8f0';
-
-      ctx.textAlign = 'left';
-      ctx.fillText(RANK_LABELS[row.rank], bx + 26, ry);
-      ctx.fillText(row.isPlayer ? `${row.name} (YOU)` : row.name, bx + 84, ry);
-
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#4ade80';
-      ctx.fillText(`$${row.prizeMoney}`, bx + 320, ry);
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillText(`+$${row.pickupMoney + row.killBonus}`, bx + 420, ry);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillText(`+${row.scoreEarned}`, bx + boxW - 26, ry);
-    }
-
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 15px "Courier New", monospace';
-    ctx.fillStyle = '#fde047';
-    ctx.fillText('PRESS ENTER OR CLICK TO CONTINUE TO GARAGE', canvasWidth * 0.5, by + boxH - 26);
   }
 }

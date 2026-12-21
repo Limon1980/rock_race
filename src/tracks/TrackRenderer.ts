@@ -58,21 +58,81 @@ function drawPolygon(
   }
 }
 
+interface PlanetVisualTheme {
+  bgTop: string;
+  bgMid: string;
+  bgBottom: string;
+  gridColor: string;
+  pipeColor: string;
+  deckSideFill: string;
+  deckSideStroke: string;
+  asphaltEven: string;
+  asphaltOdd: string;
+  asphaltStroke: string;
+  curbAccent: string;
+  curbDark: string;
+  barrierOuter: string;
+  barrierInner: string;
+  barrierTop: string;
+}
+
+const CHEM_VI_THEME: PlanetVisualTheme = {
+  bgTop: '#181316',
+  bgMid: '#1f1719',
+  bgBottom: '#120f13',
+  gridColor: 'rgba(130, 88, 66, 0.14)',
+  pipeColor: 'rgba(92, 62, 48, 0.35)',
+  deckSideFill: '#251e22',
+  deckSideStroke: '#171215',
+  asphaltEven: '#2f3038',
+  asphaltOdd: '#2a2b33',
+  asphaltStroke: '#23242b',
+  curbAccent: '#e8b017',
+  curbDark: '#18181d',
+  barrierOuter: '#3e393f',
+  barrierInner: '#58535d',
+  barrierTop: '#76707c',
+};
+
+const DRAKONIS_THEME: PlanetVisualTheme = {
+  bgTop: '#1f0b0b',
+  bgMid: '#2d100d',
+  bgBottom: '#160708',
+  gridColor: 'rgba(235, 95, 35, 0.18)',
+  pipeColor: 'rgba(255, 92, 24, 0.32)',
+  deckSideFill: '#2f1616',
+  deckSideStroke: '#190a0a',
+  asphaltEven: '#2b2429',
+  asphaltOdd: '#251f24',
+  asphaltStroke: '#1c171b',
+  curbAccent: '#ff6a1a',
+  curbDark: '#1b1114',
+  barrierOuter: '#4a2626',
+  barrierInner: '#6b3430',
+  barrierTop: '#8f473e',
+};
+
+function getThemeForPlanet(planetName: string): PlanetVisualTheme {
+  return planetName.toUpperCase().includes('DRAKONIS') ? DRAKONIS_THEME : CHEM_VI_THEME;
+}
+
 /**
- * Изометрический рендер трассы CHEM VI:
- * - индустриальный фон с трубами и решёткой;
+ * Изометрический рендер трассы (CHEM VI / DRAKONIS):
+ * - планетарный фон с индустриальной сеткой или лавовыми каналами под эстакадой;
  * - объёмная эстакада полотна с тёмным изношенным асфальтом;
- * - жёлто-чёрная диагональная кромка безопасности;
+ * - контрастная диагональная кромка безопасности;
  * - стартовая клетчатая линия и металлические трамплины со стрелками;
  * - шипастые отбойники и пропсы (факелы, бочки, трубы, турели), отсортированные по глубине с машинами.
  */
 export class TrackRenderer {
   private readonly track: Track;
   private readonly ribbon: TrackRibbonNode[];
+  private readonly theme: PlanetVisualTheme;
 
   constructor(track: Track) {
     this.track = track;
     this.ribbon = buildTrackRibbon(track.centerline);
+    this.theme = getThemeForPlanet(track.planetName);
   }
 
   /**
@@ -139,9 +199,9 @@ export class TrackRenderer {
     height: number,
   ): void {
     const gradient = ctx.createLinearGradient(0, 0, 0, height);
-    gradient.addColorStop(0, '#181316');
-    gradient.addColorStop(0.5, '#1f1719');
-    gradient.addColorStop(1, '#120f13');
+    gradient.addColorStop(0, this.theme.bgTop);
+    gradient.addColorStop(0.5, this.theme.bgMid);
+    gradient.addColorStop(1, this.theme.bgBottom);
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, width, height);
 
@@ -152,7 +212,7 @@ export class TrackRenderer {
     const minY = Math.floor((camera.y - 1100) / gridStep) * gridStep;
     const maxY = Math.ceil((camera.y + 1100) / gridStep) * gridStep;
 
-    ctx.strokeStyle = 'rgba(130, 88, 66, 0.14)';
+    ctx.strokeStyle = this.theme.gridColor;
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = minX; x <= maxX; x += gridStep) {
@@ -169,11 +229,11 @@ export class TrackRenderer {
     }
     ctx.stroke();
 
-    // Крупные индустриальные трубопроводы под эстакадой
+    // Крупные индустриальные трубопроводы / лавовые каналы под эстакадой
     const pipeStep = 480;
     const pipeMinX = Math.floor((camera.x - 1100) / pipeStep) * pipeStep;
     const pipeMaxX = Math.ceil((camera.x + 1100) / pipeStep) * pipeStep;
-    ctx.strokeStyle = 'rgba(92, 62, 48, 0.35)';
+    ctx.strokeStyle = this.theme.pipeColor;
     ctx.lineWidth = 8;
     ctx.beginPath();
     for (let x = pipeMinX; x <= pipeMaxX; x += pipeStep) {
@@ -217,11 +277,17 @@ export class TrackRenderer {
         const p1Bot = world2DToIso(b[side], camera, viewportCenter, b.elevation - DECK_THICKNESS);
         const p0Bot = world2DToIso(a[side], camera, viewportCenter, a.elevation - DECK_THICKNESS);
 
-        drawPolygon(ctx, [p0Top, p1Top, p1Bot, p0Bot], '#251e22', '#171215', 1);
+        drawPolygon(
+          ctx,
+          [p0Top, p1Top, p1Bot, p0Bot],
+          this.theme.deckSideFill,
+          this.theme.deckSideStroke,
+          1,
+        );
       }
     }
 
-    // 2. Полотно трассы + жёлто-чёрная кромка безопасности
+    // 2. Полотно трассы + контрастная кромка безопасности
     for (let i = 0; i < count; i += 1) {
       const a = this.ribbon[i];
       const b = this.ribbon[(i + 1) % count];
@@ -237,11 +303,11 @@ export class TrackRenderer {
       const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
 
       // Чередуем оттенок плит полотна для ощущения скорости и текстуры
-      const asphaltColor = i % 2 === 0 ? '#2f3038' : '#2a2b33';
-      drawPolygon(ctx, [aL, aR, bR, bL], asphaltColor, '#23242b', 0.6);
+      const asphaltColor = i % 2 === 0 ? this.theme.asphaltEven : this.theme.asphaltOdd;
+      drawPolygon(ctx, [aL, aR, bR, bL], asphaltColor, this.theme.asphaltStroke, 0.6);
 
-      // Внутренние границы жёлто-чёрной кромки безопасности
-      const curbColor = i % 2 === 0 ? '#e8b017' : '#18181d';
+      // Внутренние границы кромки безопасности
+      const curbColor = i % 2 === 0 ? this.theme.curbAccent : this.theme.curbDark;
       const aLeftInner = world2DToIso(
         {
           x: a.left.x + a.rightNormal.x * CURB_WIDTH,
@@ -560,14 +626,14 @@ export class TrackRenderer {
             });
 
             if (outerDepth <= innerDepth) {
-              drawPolygon(ctx, [ob0, ob1, ot1, ot0], '#3e393f', '#1c181d', 1);
-              drawPolygon(ctx, [b0, b1, t1, t0], '#58535d', '#1c181d', 1);
+              drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
+              drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
             } else {
-              drawPolygon(ctx, [b0, b1, t1, t0], '#58535d', '#1c181d', 1);
-              drawPolygon(ctx, [ob0, ob1, ot1, ot0], '#3e393f', '#1c181d', 1);
+              drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
+              drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
             }
             // Верхняя грань отбойника
-            drawPolygon(ctx, [t0, t1, ot1, ot0], '#76707c', '#221e24', 1);
+            drawPolygon(ctx, [t0, t1, ot1, ot0], this.theme.barrierTop, '#221e24', 1);
 
             // Стальные шипы, направленные внутрь трассы (знаковая деталь Rock n' Roll Racing)
             if (hasSpike) {
