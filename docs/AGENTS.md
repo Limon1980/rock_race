@@ -2,6 +2,11 @@
 
 Документ фиксирует разделение ответственности, рабочий цикл и стандарты качества для проекта **Rock n' Roll Racing (Browser Remake)**.
 
+**Конфигурация в Antigravity:**
+- Корневые правила проекта (always-on): `GEMINI.md`
+- Скиллы ролей: `.gemini/skills/architect/SKILL.md` и `.gemini/skills/coder/SKILL.md`
+- Манифест автообнаружения скиллов: `.agents/skills.json`
+
 ---
 
 ## 1. Роли и зоны ответственности

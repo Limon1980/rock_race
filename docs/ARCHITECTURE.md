@@ -8,26 +8,33 @@
 
 ```text
 /
+├── .agents/
+│   └── skills.json         # Мост автообнаружения скиллов Antigravity -> .gemini/skills
+├── .gemini/
+│   └── skills/
+│       ├── architect/SKILL.md # Скилл роли Архитектор
+│       └── coder/SKILL.md     # Скилл роли Кодер
 ├── docs/
 │   ├── AGENTS.md           # Регламент Архитектора и Кодера
 │   ├── GDD.md              # Игровой дизайн и баланс
 │   └── ARCHITECTURE.md     # Архитектура и TypeScript-контракты
 ├── tasks/
-│   ├── task-01-mvp-loop-and-track.md
-│   ├── task-02-combat-and-pickups.md
-│   ├── task-03-ai-and-hud.md
-│   ├── task-04-hero-garage-economy.md
-│   └── task-05-audio-and-progression.md
+│   ├── task-01-mvp-loop-and-track.md  # DONE
+│   ├── task-02-combat-and-pickups.md  # TODO
+│   ├── task-03-ai-and-hud.md          # TODO
+│   ├── task-04-hero-garage-economy.md # TODO
+│   └── task-05-audio-and-progression.md # TODO
 ├── src/
-│   ├── main.ts             # Точка входа, инициализация Canvas и App
+│   ├── main.ts             # Точка входа, инициализация Canvas, StateMachine и камеры
 │   ├── style.css           # Стили контейнера и холста
-│   ├── types/              # Общие TypeScript-интерфейсы (создаются в task-01)
-│   ├── core/               # GameLoop, InputManager, StateMachine, ProfileStorage
-│   ├── physics/            # 2.5D-физика машин, дрифт, коллизии, ось Z
-│   ├── entities/           # Car, BotAI, Projectile, Pickup, ParticleSystem
-│   ├── tracks/             # Формат трасс, изометрия, рендер полотна и пропсов
-│   ├── audio/              # Web Audio синтезатор SFX и рок-секвенсор
-│   └── ui/                 # Экраны (Title, SelectHero, Garage, Results) и гоночный HUD
+│   ├── types/              # Общие TypeScript-интерфейсы (game.ts, index.ts)
+│   ├── core/               # GameLoop.ts, InputManager.ts, StateMachine.ts (+ ProfileStorage в task-04)
+│   ├── physics/            # carPhysics.ts (+ 2.5D Z-ось в task-02, коллизии машин в task-03)
+│   ├── entities/           # CarFactory.ts, CarRenderer.ts (+ Projectile/Pickup/Particles/BotAI)
+│   ├── tracks/             # isoProjection.ts, trackGeometry.ts, chemViTracks.ts, TrackRenderer.ts
+│   ├── audio/              # Web Audio синтезатор SFX и рок-секвенсор (task-05)
+│   └── ui/                 # Экраны (Title, SelectHero, Garage, Results) и гоночный HUD (task-03..05)
+├── GEMINI.md               # Always-on правила проекта для Antigravity
 ├── index.html
 ├── package.json
 ├── tsconfig.json
@@ -90,8 +97,21 @@ export function worldToIso(point: Vec3, camera: Vec2, viewportCenter: Vec2): Vec
     y: viewportCenter.y + (dx + dy) * ISO_SCALE_Y - point.z * ISO_SCALE_Z,
   };
 }
+
+export function world2DToIso(
+  point: Vec2,
+  camera: Vec2,
+  viewportCenter: Vec2,
+  z = 0,
+): Vec2 {
+  return worldToIso({ x: point.x, y: point.y, z }, camera, viewportCenter);
+}
+
+export function isoDepth(point: Vec2 | Vec3): number {
+  return point.x + point.y;
+}
 ```
-Глубина сортировки (Painter's Algorithm): `depth = entity.x + entity.y`.
+Глубина сортировки (Painter's Algorithm): `isoDepth(entity) = entity.x + entity.y` (меньшее значение рисуется раньше).
 
 ---
 
@@ -248,6 +268,35 @@ export interface Track {
   props: TrackProp[];
   startGrid: Array<{ pos: Vec2; angle: number }>; // 4 стартовые позиции
 }
+
+export interface TrackProjection {
+  closestPoint: Vec2;
+  tangent: Vec2;
+  inwardNormal: Vec2;       // единичный вектор возврата к осевой линии
+  distanceFromCenter: number;
+  halfWidth: number;
+  distanceToEdge: number;   // > 0 внутри полотна, <= 0 на границе или за ней
+  groundZ: number;
+  segmentIndex: number;
+  segmentT: number;
+  normalizedProgress: number; // 0..1 вдоль круга
+}
+
+export interface RampSample {
+  ramp: TrackRamp;
+  progress: number;  // 0 у основания, 1 на верхнем крае вылета
+  height: number;    // высота поверхности рампы в данной точке
+  slope: number;     // тангенс угла подъёма (height / length)
+  aligned: boolean;  // true, если объект заезжает с правильной стороны
+}
+
+export interface CarPhysicsEvents {
+  wallHit: boolean;
+  wallHitSpeed: number;
+  rampLaunch: boolean;
+  landed: boolean;
+  driftIntensity: number; // 0..1
+}
 ```
 
 ### 4.4 Снаряды, пикапы и частицы
@@ -397,10 +446,11 @@ export interface GameState {
 
 ## 5. Контракты ключевых подсистем
 
-- **`src/core/StateMachine.ts`** — управляет переходами `Title → SelectHero → Garage → Race → RaceResults → Garage`, вызывает `onEnter`/`onExit`/`update`/`render` активного экрана.
-- **`src/physics/carPhysics.ts`** — чистая функция `stepCarPhysics(car, controls, track, dt)` обновляет `(pos, vel, angle, isAirborne)` и возвращает события (`wallHit`, `rampLaunch`, `landed`, `driftIntensity`) для спавна частиц и звука.
-- **`src/tracks/trackGeometry.ts`** — предоставляет быстрые геометрические запросы к трассе:
-  - `projectPointOnTrack(pos, track)` → ближайшая точка на осевой линии, расстояние до края, нормаль возврата внутрь трассы, высота полотна `groundZ` и индекс сегмента (для расчёта `raceProgress`).
-  - `sampleRampAt(pos, track)` → определяет нахождение на трамплине и его высоту/наклон.
-- **`src/entities/botAI.ts`** — вычисляет `ControlState` для ИИ-бота на основании следующего чекпоинта, угловой ошибки, препятствий/мин спереди и соперников на линии огня.
-- **`src/audio/AudioEngine.ts`** — фасад Web Audio API с ленивой инициализацией после пользовательского жеста и безопасным no-op режимом, если Web Audio недоступен.
+- **`src/core/StateMachine.ts`** (`DONE`, `task-01`) — управляет переходами `Title → SelectHero → Garage → Race → RaceResults → Garage` через зарегистрированные `ScreenHandler` (`onEnter`, `onExit`, `update`, `render`), методы `register`, `start`, `transitionTo`, `update`, `render`.
+- **`src/physics/carPhysics.ts`** (`DONE` XY-часть в `task-01`, расширение Z-оси и нитро в `task-02`) — чистая функция `stepCarPhysics(car, controls, track, dt): CarPhysicsEvents` обновляет `(pos, vel, angle, groundZ, isAirborne)` и возвращает события (`wallHit`, `wallHitSpeed`, `rampLaunch`, `landed`, `driftIntensity`) для спавна частиц и звука.
+- **`src/tracks/trackGeometry.ts`** (`DONE`, `task-01`) — предоставляет быстрые геометрические запросы к трассе:
+  - `projectPointOnTrack(pos, track): TrackProjection` — ближайшая точка на осевой линии, расстояние до края, нормаль возврата внутрь трассы, высота полотна `groundZ`, индекс сегмента и `normalizedProgress` (`0..1`).
+  - `sampleRampAt(pos, track, headingAngle?): RampSample | null` — определяет нахождение на трамплине, его высоту, уклон и совпадение направления заезда.
+  - `buildTrackRibbon(centerline): TrackRibbonNode[]` — строит замкнутую ленту полотна (левую/правую кромки и сглаженные нормали) без разрывов на стыке сегментов.
+- **`src/entities/botAI.ts`** (`TODO`, `task-03`) — вычисляет `ControlState` для ИИ-бота на основании следующего чекпоинта, угловой ошибки, препятствий/мин спереди и соперников на линии огня.
+- **`src/audio/AudioEngine.ts`** (`TODO`, `task-05`) — фасад Web Audio API с ленивой инициализацией после пользовательского жеста и безопасным no-op режимом, если Web Audio недоступен.

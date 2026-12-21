@@ -1,0 +1,327 @@
+/**
+ * Базовые TypeScript-контракты проекта Rock n' Roll Racing (Browser Remake).
+ * Строго соответствует спецификации в docs/ARCHITECTURE.md.
+ */
+
+// ============================================================================
+// 4.1 Геометрия и ввод
+// ============================================================================
+
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ControlState {
+  accelerate: boolean;
+  brake: boolean;
+  turnLeft: boolean;
+  turnRight: boolean;
+  fireMissile: boolean;
+  dropMine: boolean;
+  useNitro: boolean;
+  jump: boolean;
+}
+
+// ============================================================================
+// 4.2 Машины, классы, апгрейды и боезапас
+// ============================================================================
+
+export type CarClassId = 'dirt_devil' | 'marauder' | 'battle_trak' | 'air_blade';
+export type CarColorId = 'red' | 'blue' | 'yellow' | 'green' | 'dark';
+export type HeroId = 'jake' | 'tarquin' | 'katarina' | 'cyberhawk';
+
+export interface CarStats {
+  maxSpeed: number;     // макс. скорость (ед/с)
+  acceleration: number; // тяга разгона (ед/с²)
+  turnRate: number;     // скорость поворота (рад/с)
+  lateralGrip: number;  // гашение бокового скольжения (1/с)
+  jumpImpulse: number;  // вертикальный импульс активного прыжка (ед/с)
+  maxHp: number;        // максимальный запас прочности
+  mass: number;         // масса для расчёта тарана
+}
+
+export interface CarAmmo {
+  missiles: number;
+  mines: number;
+  nitro: number;
+  jumps: number;
+}
+
+export interface Car {
+  id: string;
+  name: string;
+  isPlayer: boolean;
+  heroId: HeroId;
+  classId: CarClassId;
+  color: CarColorId;
+
+  // 2.5D-позиция и кинематика
+  pos: Vec3;
+  vel: Vec3;
+  angle: number;       // курс в радианах (в мировой плоскости XY)
+  groundZ: number;     // высота полотна под машиной
+  isAirborne: boolean;
+
+  // Характеристики и боевые параметры
+  stats: CarStats;
+  ammo: CarAmmo;
+  hp: number;
+  maxHp: number;
+
+  // Таймеры состояний (в секундах)
+  nitroTimer: number;
+  fireCooldown: number;
+  mineCooldown: number;
+  invulnerableTimer: number;
+  respawnTimer: number;
+  isDestroyed: boolean;
+
+  // Прогресс в гонке
+  lap: number;                 // текущий круг (1..totalLaps)
+  nextCheckpointIndex: number; // индекс следующего чекпоинта
+  raceProgress: number;        // монотонный скаляр прогресса для расчёта 1ST-4TH
+  rank: 1 | 2 | 3 | 4;
+  finished: boolean;
+  finishTime: number | null;
+
+  // Статистика заезда
+  moneyCollected: number;
+  kills: number;
+}
+
+// ============================================================================
+// 4.3 Трасса (Track) и геометрические запросы
+// ============================================================================
+
+export interface TrackPoint {
+  x: number;
+  y: number;
+  width: number;     // полная ширина полотна в этой точке
+  elevation: number; // базовая высота полотна (z)
+}
+
+export interface TrackRamp {
+  id: string;
+  pos: Vec2;           // центр рампы в мировых координатах
+  angle: number;       // направление заезда (рад)
+  length: number;
+  width: number;
+  height: number;      // максимальная высота края трамплина
+  launchBoost: number; // добавочный вертикальный импульс на вылете
+}
+
+export interface TrackCheckpoint {
+  index: number;
+  pos: Vec2;
+  normal: Vec2; // единичный вектор направления трассы
+  width: number;
+}
+
+export type TrackPropKind = 'torch' | 'barrel' | 'pipe' | 'turret';
+
+export interface TrackProp {
+  id: string;
+  kind: TrackPropKind;
+  pos: Vec3;
+  scale: number;
+}
+
+export type PickupKind = 'money' | 'repair';
+
+export interface PickupSpawn {
+  id: string;
+  kind: PickupKind;
+  pos: Vec2;
+}
+
+export interface Track {
+  id: string;
+  name: string;
+  planetName: string;
+  totalLaps: number;
+  centerline: TrackPoint[];
+  ramps: TrackRamp[];
+  checkpoints: TrackCheckpoint[];
+  pickupSpawns: PickupSpawn[];
+  props: TrackProp[];
+  startGrid: Array<{ pos: Vec2; angle: number }>; // 4 стартовые позиции
+}
+
+export interface TrackProjection {
+  closestPoint: Vec2;
+  tangent: Vec2;
+  inwardNormal: Vec2;       // единичный вектор возврата к осевой линии
+  distanceFromCenter: number;
+  halfWidth: number;
+  distanceToEdge: number;   // > 0 внутри полотна, <= 0 на границе или за ней
+  groundZ: number;
+  segmentIndex: number;
+  segmentT: number;
+  normalizedProgress: number; // 0..1 вдоль круга
+}
+
+export interface RampSample {
+  ramp: TrackRamp;
+  progress: number;  // 0 у основания, 1 на верхнем крае вылета
+  height: number;    // высота поверхности рампы в данной точке
+  slope: number;     // тангенс угла подъёма (height / length)
+  aligned: boolean;  // true, если объект заезжает с правильной стороны
+}
+
+export interface CarPhysicsEvents {
+  wallHit: boolean;
+  wallHitSpeed: number;
+  rampLaunch: boolean;
+  landed: boolean;
+  driftIntensity: number; // 0..1
+}
+
+// ============================================================================
+// 4.4 Снаряды, пикапы и частицы
+// ============================================================================
+
+export type ProjectileKind = 'missile' | 'mine';
+
+export interface Projectile {
+  id: string;
+  kind: ProjectileKind;
+  ownerId: string;
+  pos: Vec3;
+  vel: Vec3;
+  angle: number;
+  radius: number;
+  damage: number;
+  ttl: number;      // оставшееся время жизни (сек)
+  armDelay: number; // задержка активации (для мин)
+  active: boolean;
+}
+
+export interface Pickup {
+  id: string;
+  spawnId: string;
+  kind: PickupKind;
+  pos: Vec2;
+  radius: number;
+  value: number;        // $500 для money или очки HP для repair
+  active: boolean;
+  respawnOnLap: number; // номер круга, на котором пикап снова станет активным
+}
+
+export type ParticleKind = 'smoke' | 'flame' | 'explosion' | 'spark' | 'skid';
+
+export interface Particle {
+  kind: ParticleKind;
+  pos: Vec3;
+  vel: Vec3;
+  size: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+}
+
+// ============================================================================
+// 4.5 Герои, профиль игрока и прогресс (localStorage)
+// ============================================================================
+
+export interface HeroDefinition {
+  id: HeroId;
+  name: string;
+  homeworld: string;
+  bonuses: {
+    acceleration: number;
+    topSpeed: number;
+    cornering: number;
+    jumping: number;
+    armor: number;
+  };
+  accentColor: string;
+}
+
+export interface GarageUpgrades {
+  engine: number;     // уровень 1..5
+  tires: number;      // уровень 1..5
+  suspension: number; // уровень 1..5
+  armor: number;      // уровень 1..5
+}
+
+export interface DivisionProgress {
+  planetIndex: number; // 0 = CHEM VI, 1 = DRAKONIS ...
+  planetName: string;
+  division: 'B' | 'A';
+  racesRun: number;
+  racesTotal: number;
+  score: number;
+  scoreNeeded: number;
+}
+
+export interface PlayerProfile {
+  version: number;
+  heroId: HeroId;
+  money: number;
+  ownedCars: CarClassId[];
+  activeCar: CarClassId;
+  carColor: CarColorId;
+  upgradesByCar: Record<CarClassId, GarageUpgrades>;
+  ammoStock: CarAmmo;
+  progress: DivisionProgress;
+  soundMuted: boolean;
+}
+
+// ============================================================================
+// 4.6 Состояние игры и машина состояний
+// ============================================================================
+
+export type GameScreenState =
+  | 'Title'
+  | 'SelectHero'
+  | 'Garage'
+  | 'Race'
+  | 'RaceResults';
+
+export interface AnnouncerMessage {
+  text: string;
+  subtext?: string;
+  ttl: number;
+  priority: number;
+}
+
+export interface RaceResultEntry {
+  carId: string;
+  name: string;
+  isPlayer: boolean;
+  rank: 1 | 2 | 3 | 4;
+  prizeMoney: number;
+  pickupMoney: number;
+  killBonus: number;
+  scoreEarned: number;
+  finishTime: number | null;
+}
+
+export interface RaceSessionState {
+  track: Track;
+  cars: Car[];
+  projectiles: Projectile[];
+  pickups: Pickup[];
+  particles: Particle[];
+  elapsedTime: number;
+  countdownTimer: number; // 3..2..1..GO перед стартом
+  announcer: AnnouncerMessage | null;
+  cameraPos: Vec2;
+  screenShake: number;
+  isPaused: boolean;
+  results: RaceResultEntry[] | null;
+}
+
+export interface GameState {
+  screen: GameScreenState;
+  profile: PlayerProfile;
+  race: RaceSessionState | null;
+}
