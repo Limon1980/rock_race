@@ -30,7 +30,8 @@
 │   ├── task-08-garage-visual-polish-done.md      # DONE (индустриальный визуал гаража + RACES RUN)
 │   ├── task-09-audio-tracks-and-voice-done.md    # DONE (реальные MP3-треки и слой озвучки)
 │   ├── task-10-planets-and-tracks-done.md        # DONE (4 планеты, 16 трасс, темы, физика льда, Victory)
-│   └── task-11-detailed-3d-cars-and-wheels-done.md # DONE (честные 3D-колёса, backface culling, детализация 4 классов)
+│   ├── task-11-detailed-3d-cars-and-wheels-done.md # DONE (честные 3D-колёса, backface culling, детализация 4 классов)
+│   └── task-12-render-performance-and-stability.md # TODO (оптимизация Canvas 2D, offscreen-кэш, защита от белого экрана)
 ├── public/
 │   └── audio/
 │       ├── music/          # 6 MP3-треков гоночного саундтрека
@@ -47,6 +48,7 @@
 │   ├── audio/              # AudioEngine.ts, SfxSynth.ts, RockMusicSequencer.ts, MusicPlayer.ts, VoicePlayer.ts
 │   └── ui/                 # RaceHudRenderer.ts, HeroPortraitRenderer.ts, AmmoIconRenderer.ts, TitleScreen.ts, HeroSelectScreen.ts, GarageScreen.ts, RaceResultsScreen.ts, VictoryScreen.ts
 ├── GEMINI.md               # Always-on правила проекта для Antigravity
+├── README.md               # Описание проекта, управление и инструкции запуска
 ├── index.html
 ├── package.json
 ├── tsconfig.json
@@ -91,6 +93,7 @@ flowchart TD
 - Фиксированный шаг симуляции: `FIXED_DT = 1 / 60` сек (~16.67 мс).
 - Входящее время кадра ограничивается сверху: `frameDelta = Math.min(rawDelta, 0.05)` для защиты от «спирали смерти» при переключении вкладки.
 - Накопитель `accumulator` выполняет `0..N` шагов `update(FIXED_DT)`, после чего вызывается `render(ctx)`.
+- Устойчивость к сбоям (`task-12`): вызовы `update`/`render` защищены `try/catch` с троттлингом логов, `<canvas>` создаётся с `{ alpha: false }` и обрабатывает `contextlost`/`contextrestored`, а статические фоны/заклёпки/ореолы свечения кэшируются в offscreen-canvas для стабильных `60 FPS` без перегрузки GPU-композитора.
 
 ### 3.2 Изометрическая проекция (`src/tracks/isoProjection.ts`)
 Мировые координаты задаются в единицах трассы `(x, y, z)`, где `(x, y)` — плоскость трассы, `z >= 0` — высота над уровнем трассы.
