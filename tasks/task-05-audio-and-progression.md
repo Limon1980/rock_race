@@ -1,7 +1,7 @@
 # Task 05: Процедурный звук (Web Audio API), рок-рифф и прогресс чемпионата
 
 - **Статус:** `TODO`
-- **Зависимости:** `task-04-hero-garage-economy.md` (`DONE`)
+- **Зависимости:** `task-04-hero-garage-economy-done.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md`, `docs/GDD.md` (разделы 7.4, 8)
 
@@ -30,14 +30,14 @@
 - `src/audio/RockMusicSequencer.ts` — процедурный 16-битный рок-луп (шаговый секвенсор на базе Web Audio lookahead scheduler):
   - ритм-гитара / овердрайв-рифф (кварты/квинты в духе хард-рока 90-х), драйвовый бас и синтезированные ударные (`kick`, `snare`, `hi-hat`);
   - автоматический запуск в гонке (и опционально более спокойный/тихий баланс в гараже), корректная остановка при паузе и Mute.
-- `src/tracks/chemViTracks.ts` (и/или `src/tracks/draconisTracks.ts`) — добавить минимум вторую уникальную конфигурацию трассы (например, `CHEM VI — Circuit 2` с двумя трамплинами и затяжной шпилькой и/или `DRAKONIS — Lava Foundry` с собственной цветовой палитрой).
-- `src/ui/RaceResultsScreen.ts` — полноценный экран `RaceResults`:
+- `src/tracks/chemViTracks.ts` (и/или `src/tracks/draconisTracks.ts`) — добавить минимум вторую уникальную конфигурацию трассы (например, `CHEM VI — Circuit 2` с двумя трамплинами и затяжной шпилькой и/или `DRAKONIS — Lava Foundry` с собственной цветовой палитрой). **Инвариант из `task-02b`:** каждая новая трасса обязана проходить строго по часовой стрелке на экране (`isTrackClockwise(track.centerline) === true`).
+- `src/ui/RaceResultsScreen.ts` — полноценный экран `RaceResults` (интегрируется вместо временного оверлея финиша в `RaceHudRenderer.ts` / `main.ts` на шаге `Race → RaceResults → Garage`):
   - таблица финиша 1–4 мест (имя, класс машины, время);
   - подробная разбивка наград игрока: призовые за место, собранные `$`, бонусы за уничтожения, начисленный `SCORE`;
   - прогресс-бар дивизиона (`SCORE: X / Y`, `RACES RUN: N / M`);
   - баннер повышения дивизиона (`DIVISION PROMOTED! WELCOME TO DIVISION A` / `NEW PLANET UNLOCKED!`) или предложения повторить серию дивизиона при недоборе очков;
   - кнопка `CONTINUE TO GARAGE`.
-- `src/core/ChampionshipManager.ts` — логика переходов между дивизионами и планетами:
+- `src/core/ChampionshipManager.ts` — логика переходов между дивизионами и планетами (использует `applyRaceResultsToProfile` из `src/core/StatCalculator.ts`, `saveProfile` из `src/core/ProfileStorage.ts` и передаёт коэффициент сложности в `BotAIConfig.difficulty`):
   - `CHEM VI — Division B` (4 гонки, цель `1,200 SCORE`) → `CHEM VI — Division A` (4 гонки, цель `1,500 SCORE`, повышенная сложность ИИ) → `DRAKONIS — Division A` (6 гонок, цель `2,200 SCORE`);
   - выбор трассы в зависимости от планеты и номера заезда;
   - экран победы в чемпионате с возможностью продолжить свободные заезды или начать новую карьеру.
