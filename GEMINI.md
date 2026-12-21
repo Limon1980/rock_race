@@ -17,7 +17,7 @@
 ## Ролевая модель (Skills)
 В проекте разделены две роли, оформленные как скиллы в `.gemini/skills/`:
 - **`architect`** (`.gemini/skills/architect/SKILL.md`) — проектирование модулей, обновление `/docs`, постановка атомарных задач в `/tasks` и архитектурная приёмка. Игровой код в `/src` не переписывает.
-- **`coder`** (`.gemini/skills/coder/SKILL.md`) — реализация ровно одной задачи `TODO` из `/tasks` строго по контрактам из `docs/ARCHITECTURE.md`, проверка `npm run typecheck` и `npm run build`, перевод задачи в `DONE`.
+- **`coder`** (`.gemini/skills/coder/SKILL.md`) — реализация ровно одной задачи `TODO` из `/tasks` строго по контрактам из `docs/ARCHITECTURE.md`, проверка `npm run typecheck` и `npm run build`, перевод задачи в `DONE` и переименование файла в `*-done.md`.
 
 ## Инварианты архитектуры
 - `src/types/` не импортирует другие модули.

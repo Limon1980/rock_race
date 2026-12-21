@@ -19,7 +19,7 @@
 │   ├── GDD.md              # Игровой дизайн и баланс
 │   └── ARCHITECTURE.md     # Архитектура и TypeScript-контракты
 ├── tasks/
-│   ├── task-01-mvp-loop-and-track.md  # DONE
+│   ├── task-01-mvp-loop-and-track-done.md # DONE
 │   ├── task-02-combat-and-pickups.md  # TODO
 │   ├── task-03-ai-and-hud.md          # TODO
 │   ├── task-04-hero-garage-economy.md # TODO
