@@ -24,7 +24,10 @@
 │   ├── task-02b-clockwise-track-direction-done.md # DONE (направление трассы CW)
 │   ├── task-03-ai-and-hud-done.md                # DONE
 │   ├── task-04-hero-garage-economy-done.md       # DONE
-│   └── task-05-audio-and-progression-done.md     # DONE
+│   ├── task-05-audio-and-progression-done.md     # DONE
+│   ├── task-06-fix-finish-line-detection.md      # TODO (пересечение отрезка финиша + задержка)
+│   ├── task-07-detailed-car-models.md            # TODO (детализированные 2.5D-модели 4 классов)
+│   └── task-08-garage-visual-polish.md           # TODO (индустриальный визуал гаража + RACES RUN)
 ├── src/
 │   ├── main.ts             # Точка входа, инициализация Canvas, StateMachine, AudioEngine, контроллеров и камеры
 │   ├── style.css           # Стили контейнера и холста
@@ -182,6 +185,7 @@ export interface Car {
   pos: Vec3;
   vel: Vec3;
   angle: number;           // курс в радианах (в мировой плоскости XY)
+  pitch: number;           // угол наклона по тангажу в радианах (>0 нос вверх на трамплине/взлёте)
   groundZ: number;         // высота полотна под машиной
   isAirborne: boolean;
 
@@ -439,6 +443,7 @@ export interface RaceSessionState {
   cameraPos: Vec2;
   screenShake: number;
   isPaused: boolean;
+  finishDelayTimer: number | null; // таймер финишного замедления (0.8..1.2 с) перед открытием RaceResults
   results: RaceResultEntry[] | null;
 }
 

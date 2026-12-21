@@ -3,6 +3,8 @@ import type {
   RaceResultEntry,
   RaceSessionState,
   Track,
+  TrackCheckpoint,
+  Vec2,
 } from '../types/index.ts';
 import { RACE_PRIZE_TABLE } from './GameData.ts';
 
@@ -97,11 +99,78 @@ export function initRaceProgress(cars: Car[], track: Track): void {
   updateRanks(cars, track);
 }
 
+const START_FINISH_GATE_MARGIN = 24;
+const CHECKPOINT_GATE_MARGIN = 36;
+
+/**
+ * Проверяет математически точное пересечение отрезка движения машины (prevPos -> currPos)
+ * с отрезком створа чекпоинта строго в прямом направлении движения трассы.
+ * Проверка выполняется в горизонтальной проекции (x, y), поэтому прыжки (Z > 0) не мешают.
+ */
+export function didCrossCheckpointGate(
+  prevPos: Vec2,
+  currPos: Vec2,
+  cp: TrackCheckpoint,
+  margin = START_FINISH_GATE_MARGIN,
+): boolean {
+  if (
+    !Number.isFinite(prevPos.x) ||
+    !Number.isFinite(prevPos.y) ||
+    !Number.isFinite(currPos.x) ||
+    !Number.isFinite(currPos.y) ||
+    !Number.isFinite(cp.pos.x) ||
+    !Number.isFinite(cp.pos.y) ||
+    !Number.isFinite(cp.normal.x) ||
+    !Number.isFinite(cp.normal.y) ||
+    !Number.isFinite(cp.width)
+  ) {
+    return false;
+  }
+
+  const normalLen = Math.hypot(cp.normal.x, cp.normal.y);
+  if (normalLen < 1e-6) {
+    return false;
+  }
+
+  const nx = cp.normal.x / normalLen;
+  const ny = cp.normal.y / normalLen;
+
+  // Знаковые продольные расстояния до плоскости створа
+  const d0 = (prevPos.x - cp.pos.x) * nx + (prevPos.y - cp.pos.y) * ny;
+  const d1 = (currPos.x - cp.pos.x) * nx + (currPos.y - cp.pos.y) * ny;
+
+  // Строго прямое пересечение: машина перешла с задней стороны (d0 < 0) на линию или за неё (d1 >= 0)
+  if (!(d0 < 0 && d1 >= 0)) {
+    return false;
+  }
+
+  const denom = d1 - d0;
+  if (denom <= 1e-9) {
+    return false;
+  }
+
+  // Точка пересечения отрезка движения с прямой линии створа (alpha гарантированно в (0, 1])
+  const alpha = -d0 / denom;
+  const ix = prevPos.x + (currPos.x - prevPos.x) * alpha;
+  const iy = prevPos.y + (currPos.y - prevPos.y) * alpha;
+
+  // Поперечный единичный вектор вдоль линии створа и проверка попадания в ширину полотна
+  const tx = -ny;
+  const ty = nx;
+  const lateralOffset = Math.abs((ix - cp.pos.x) * tx + (iy - cp.pos.y) * ty);
+  const halfGateWidth = cp.width * 0.5 + Math.max(0, margin);
+
+  return lateralOffset <= halfGateWidth;
+}
+
 /**
  * Обновляет прохождение чекпоинтов, подсчёт кругов (1..totalLaps), финиш,
  * позиции 1ST..4TH и определяет смену лидера.
  */
-export function updateRaceProgress(race: RaceSessionState): RaceProgressEvents {
+export function updateRaceProgress(
+  race: RaceSessionState,
+  prevPositions: ReadonlyMap<string, Vec2>,
+): RaceProgressEvents {
   const events: RaceProgressEvents = {
     lapCompleted: [],
     carsFinished: [],
@@ -126,35 +195,29 @@ export function updateRaceProgress(race: RaceSessionState): RaceProgressEvents {
 
     const nextIdx = car.nextCheckpointIndex % checkpoints.length;
     const nextCp = checkpoints[nextIdx];
-    const dx = car.pos.x - nextCp.pos.x;
-    const dy = car.pos.y - nextCp.pos.y;
-    const triggerRadius = Math.max(92, nextCp.width * 0.65);
+    const prevPos = prevPositions.get(car.id) ?? car.pos;
+    const gateMargin = nextIdx === 0 ? START_FINISH_GATE_MARGIN : CHECKPOINT_GATE_MARGIN;
 
-    if (dx * dx + dy * dy <= triggerRadius * triggerRadius) {
-      // Дополнительно проверяем, что машина не пересекает чекпоинт задом наперёд
-      const forwardDot =
-        Math.cos(car.angle) * nextCp.normal.x + Math.sin(car.angle) * nextCp.normal.y;
-      if (forwardDot >= -0.35) {
-        const passedIndex = nextIdx;
-        car.nextCheckpointIndex = (passedIndex + 1) % checkpoints.length;
+    if (didCrossCheckpointGate(prevPos, car.pos, nextCp, gateMargin)) {
+      const passedIndex = nextIdx;
+      car.nextCheckpointIndex = (passedIndex + 1) % checkpoints.length;
 
-        // Пересечение финишной линии (чекпоинт 0) засчитывается только после прохождения всех 1..N-1
-        if (passedIndex === 0) {
-          if (car.lap >= track.totalLaps) {
-            car.finished = true;
-            car.finishTime = race.elapsedTime;
-            events.carsFinished.push(car);
-            if (car.isPlayer) {
-              events.playerFinished = true;
-            }
-          } else {
-            car.lap += 1;
-            events.lapCompleted.push({
-              car,
-              newLap: car.lap,
-              isFinalLap: car.lap === track.totalLaps,
-            });
+      // Пересечение финишной линии (чекпоинт 0) засчитывается только после прохождения всех 1..N-1
+      if (passedIndex === 0) {
+        if (car.lap >= track.totalLaps) {
+          car.finished = true;
+          car.finishTime = race.elapsedTime;
+          events.carsFinished.push(car);
+          if (car.isPlayer) {
+            events.playerFinished = true;
           }
+        } else {
+          car.lap += 1;
+          events.lapCompleted.push({
+            car,
+            newLap: car.lap,
+            isFinalLap: car.lap === track.totalLaps,
+          });
         }
       }
     }

@@ -323,6 +323,7 @@ export interface RaceSessionState {
   cameraPos: Vec2;
   screenShake: number;
   isPaused: boolean;
+  finishDelayTimer: number | null; // таймер финишного замедления (0.8..1.2 с) перед открытием RaceResults
   results: RaceResultEntry[] | null;
 }
 

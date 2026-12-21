@@ -3,6 +3,7 @@ import type {
   Car,
   CarClassId,
   CarColorId,
+  ControlState,
   GameState,
   HeroId,
   PlayerProfile,
@@ -87,6 +88,22 @@ const CAMERA_LOOKAHEAD_SEC = 0.24;
 const WALL_SHAKE_THRESHOLD = 110;
 const START_COUNTDOWN_SEC = 3.0;
 const GO_BANNER_DURATION = 0.75;
+const FINISH_DELAY_SEC = 1.0;
+const FINISH_SLOWMO_SCALE = 0.35;
+
+/**
+ * Нейтральное управление для плавного выката машины игрока после пересечения финишной черты.
+ */
+const FINISHED_COAST_CONTROLS: ControlState = {
+  accelerate: false,
+  brake: false,
+  turnLeft: false,
+  turnRight: false,
+  fireMissile: false,
+  dropMine: false,
+  useNitro: false,
+  jump: false,
+};
 
 /**
  * Создаёт полноценную сессию заезда на 4 машины (1 игрок + 3 ИИ-бота) на выбранной трассе
@@ -112,6 +129,7 @@ function createRaceSession(profile: PlayerProfile, track: Track): RaceSessionSta
     cameraPos: { x: playerCar.pos.x, y: playerCar.pos.y },
     screenShake: 0,
     isPaused: false,
+    finishDelayTimer: null,
     results: null,
   };
 }
@@ -486,7 +504,7 @@ function bootstrap(): void {
         audio.setPaused(race.isPaused);
       }
 
-      if (race.isPaused) {
+      if (race.isPaused || race.results !== null) {
         return;
       }
 
@@ -522,26 +540,36 @@ function bootstrap(): void {
         goBannerTimer = Math.max(0, goBannerTimer - dt);
       }
 
-      race.elapsedTime += dt;
+      // В фазе финишного замедления симулируем мир в слоу-мо (simDt),
+      // а таймер задержки, комментатора и камеру обновляем по реальному dt.
+      const isFinishSlowmo = race.finishDelayTimer !== null;
+      const simDt = isFinishSlowmo ? dt * FINISH_SLOWMO_SCALE : dt;
+
+      race.elapsedTime += simDt;
 
       // 1. Обновление всех 4 машин (таймеры, ввод игрока/ИИ, физика 2.5D, оружие, частицы)
+      const prevPositions = new Map<string, Vec2>();
       for (const car of race.cars) {
-        const respawned = updateCarTimersAndRespawn(car, race, dt);
+        const respawned = updateCarTimersAndRespawn(car, race, simDt);
         if (respawned && car.isPlayer) {
           announcer.announce(`${car.name} BACK IN ACTION!`, { ttl: 1.8, priority: 2 });
         }
+
+        // Снимаем позицию ПОСЛЕ возможного респавна и ДО шага физики,
+        // чтобы телепорт после взрыва не образовывал ложный отрезок пересечения створа
+        prevPositions.set(car.id, { x: car.pos.x, y: car.pos.y });
 
         if (car.isDestroyed) {
           continue;
         }
 
         const controls = car.isPlayer
-          ? input.getControlState()
-          : botAI.computeControls(car, race, dt);
+          ? (isFinishSlowmo || car.finished ? FINISHED_COAST_CONTROLS : input.getControlState())
+          : botAI.computeControls(car, race, simDt);
 
-        const physicsEvents = stepCarPhysics(car, controls, race.track, dt);
+        const physicsEvents = stepCarPhysics(car, controls, race.track, simDt);
 
-        if (car.isPlayer) {
+        if (car.isPlayer && !isFinishSlowmo) {
           if (physicsEvents.jumped || physicsEvents.rampLaunch) {
             audio.playJump();
           }
@@ -623,7 +651,7 @@ function bootstrap(): void {
       }
 
       // 3. Обновление снарядов (ракеты и мины), SFX взрывов и реакции комментатора
-      const hitEvents = updateProjectiles(race, dt);
+      const hitEvents = updateProjectiles(race, simDt);
       for (const hit of hitEvents) {
         audio.playExplosion(hit.targetDestroyed ? 1.45 : 0.85);
         if (!hit.targetCarId) {
@@ -644,16 +672,18 @@ function bootstrap(): void {
       }
 
       // 4. Подбор пикапов ($ и ремкомплекты)
-      const pickedEvents = updatePickups(race);
-      for (const ev of pickedEvents) {
-        if (ev.carId === playerCar.id) {
-          audio.playPickup(ev.kind);
-          announcer.announcePickup(ev.kind);
+      if (!isFinishSlowmo) {
+        const pickedEvents = updatePickups(race);
+        for (const ev of pickedEvents) {
+          if (ev.carId === playerCar.id) {
+            audio.playPickup(ev.kind);
+            announcer.announcePickup(ev.kind);
+          }
         }
       }
 
       // 5. Трекинг чекпоинтов, кругов, позиций 1ST..4TH и респавн пикапов на новом круге
-      const progressEvents = updateRaceProgress(race);
+      const progressEvents = updateRaceProgress(race, prevPositions);
 
       if (progressEvents.lapCompleted.length > 0) {
         respawnPickupsForLap(race.pickups, progressEvents.highestLapReached);
@@ -665,51 +695,79 @@ function bootstrap(): void {
         }
       }
 
-      if (progressEvents.newLeader) {
+      if (progressEvents.newLeader && !isFinishSlowmo) {
         announcer.announceLeadChange(progressEvents.newLeader.name);
       }
 
-      // 6. Обновление звука двигателя игрока
-      const planarSpeed = Math.hypot(playerCar.vel.x, playerCar.vel.y);
-      const speedRatio = planarSpeed / Math.max(1, playerCar.stats.maxSpeed);
-      audio.updateEngine(
-        speedRatio,
-        playerCar.nitroTimer > 0,
-        playerCar.isAirborne,
-        !playerCar.isDestroyed,
-      );
-
-      // 7. Финиш игрока: расчёт результатов, переход дивизионов/планет и открытие RaceResults
-      if (progressEvents.playerFinished) {
-        audio.stopEngine();
-        const results = buildRaceResults(race);
-        race.results = results;
-
-        const playerResult = results.find((entry) => entry.isPlayer) ?? results[0];
-        const summary = championship.finalizeRace(
-          gameState.profile,
-          playerResult,
-          playerCar.ammo,
-          race.track.name,
+      // 6. Запуск эффекта финишного замедления при пересечении игроком финишной черты
+      if (
+        progressEvents.playerFinished &&
+        race.finishDelayTimer === null &&
+        race.results === null
+      ) {
+        race.finishDelayTimer = FINISH_DELAY_SEC;
+        // Защита от взрыва машины игрока во время эффектного выката за клетчатой линией
+        playerCar.invulnerableTimer = Math.max(
+          playerCar.invulnerableTimer,
+          FINISH_DELAY_SEC + 0.5,
         );
-
-        const carClassesByCarId: Record<string, CarClassId> = {};
-        for (const car of race.cars) {
-          carClassesByCarId[car.id] = car.classId;
-        }
-
-        raceResultsScreen.setResultsData({
-          results,
-          carClassesByCarId,
-          summary,
-        });
-
-        stateMachine.transitionTo('RaceResults');
-        return;
+        announcer.announceRaceFinish(playerCar.name, playerCar.rank);
       }
 
-      // 8. Обновление частиц, комментатора, тряски и камеры
-      updateParticles(race.particles, dt);
+      // 7. Обновление звука двигателя игрока (с плавным спадом оборотов в фазе финишного выката)
+      const planarSpeed = Math.hypot(playerCar.vel.x, playerCar.vel.y);
+      const speedRatio = planarSpeed / Math.max(1, playerCar.stats.maxSpeed);
+      if (race.finishDelayTimer !== null) {
+        const coastFactor = Math.max(0, Math.min(1, race.finishDelayTimer / FINISH_DELAY_SEC));
+        audio.updateEngine(
+          speedRatio * coastFactor * 0.65,
+          false,
+          playerCar.isAirborne,
+          !playerCar.isDestroyed,
+        );
+      } else {
+        audio.updateEngine(
+          speedRatio,
+          playerCar.nitroTimer > 0,
+          playerCar.isAirborne,
+          !playerCar.isDestroyed,
+        );
+      }
+
+      // 8. Таймер финишного замедления: по завершении фиксируем результаты ровно один раз
+      if (race.finishDelayTimer !== null) {
+        race.finishDelayTimer = Math.max(0, race.finishDelayTimer - dt);
+        if (race.finishDelayTimer <= 0 && race.results === null) {
+          audio.stopEngine();
+          const results = buildRaceResults(race);
+          race.results = results;
+
+          const playerResult = results.find((entry) => entry.isPlayer) ?? results[0];
+          const summary = championship.finalizeRace(
+            gameState.profile,
+            playerResult,
+            playerCar.ammo,
+            race.track.name,
+          );
+
+          const carClassesByCarId: Record<string, CarClassId> = {};
+          for (const car of race.cars) {
+            carClassesByCarId[car.id] = car.classId;
+          }
+
+          raceResultsScreen.setResultsData({
+            results,
+            carClassesByCarId,
+            summary,
+          });
+
+          stateMachine.transitionTo('RaceResults');
+          return;
+        }
+      }
+
+      // 9. Обновление частиц, комментатора, тряски и камеры
+      updateParticles(race.particles, simDt);
       race.announcer = announcer.update(dt);
 
       if (race.screenShake > 0) {

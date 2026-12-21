@@ -166,6 +166,29 @@ export class Announcer {
     });
   }
 
+  public announceRaceFinish(playerName: string, rank: 1 | 2 | 3 | 4): void {
+    if (rank === 1) {
+      this.announce(`${playerName} WINS THE RACE!`, {
+        subtext: 'CHECKERED FLAG!',
+        ttl: 1.5,
+        priority: 5,
+      });
+      return;
+    }
+
+    const rankLabels: Record<2 | 3 | 4, string> = {
+      2: '2ND',
+      3: '3RD',
+      4: '4TH',
+    };
+
+    this.announce(`FINISH! ${rankLabels[rank]} PLACE`, {
+      subtext: `${playerName} CROSSES THE LINE!`,
+      ttl: 1.5,
+      priority: 5,
+    });
+  }
+
   private activate(message: AnnouncerMessage): void {
     this.current = { ...message };
     this.lastText = message.text;
