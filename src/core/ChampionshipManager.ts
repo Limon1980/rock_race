@@ -147,15 +147,73 @@ export class ChampionshipManager {
 
   /**
    * Синхронизирует параметры дивизиона в профиле с таблицей этапов
-   * (полезно при загрузке старых сохранений).
+   * и сверяет лимит серии (переход дивизиона при наборе очков или сброс завершённой серии).
+   * Возвращает true, если профиль был скорректирован или переведён на новый этап.
    */
-  public syncProfileStageMetadata(profile: PlayerProfile): void {
-    const stage = this.getCurrentStage(profile);
-    profile.progress.planetIndex = stage.planetIndex;
-    profile.progress.planetName = stage.planetName;
-    profile.progress.division = stage.division;
-    profile.progress.racesTotal = stage.racesTotal;
-    profile.progress.scoreNeeded = stage.scoreNeeded;
+  public syncProfileStageMetadata(profile: PlayerProfile): boolean {
+    const stageIndex = this.getStageIndex(profile.progress);
+    const stage = CHAMPIONSHIP_STAGES[stageIndex];
+    let changed = false;
+
+    if (
+      profile.progress.planetIndex !== stage.planetIndex ||
+      profile.progress.planetName !== stage.planetName ||
+      profile.progress.division !== stage.division ||
+      profile.progress.racesTotal !== stage.racesTotal ||
+      profile.progress.scoreNeeded !== stage.scoreNeeded
+    ) {
+      profile.progress.planetIndex = stage.planetIndex;
+      profile.progress.planetName = stage.planetName;
+      profile.progress.division = stage.division;
+      profile.progress.racesTotal = stage.racesTotal;
+      profile.progress.scoreNeeded = stage.scoreNeeded;
+      changed = true;
+    }
+
+    const safeRacesRun = Number.isFinite(profile.progress.racesRun)
+      ? Math.max(0, Math.round(profile.progress.racesRun))
+      : 0;
+    const safeScore = Number.isFinite(profile.progress.score)
+      ? Math.max(0, Math.round(profile.progress.score))
+      : 0;
+    if (safeRacesRun !== profile.progress.racesRun || safeScore !== profile.progress.score) {
+      profile.progress.racesRun = safeRacesRun;
+      profile.progress.score = safeScore;
+      changed = true;
+    }
+
+    // Проверка перехода дивизиона или сброса завершённой серии (защита от зависания на 4/4 или 6/4)
+    if (profile.progress.score >= stage.scoreNeeded) {
+      const nextStage = CHAMPIONSHIP_STAGES[stageIndex + 1];
+      if (nextStage) {
+        profile.progress = {
+          planetIndex: nextStage.planetIndex,
+          planetName: nextStage.planetName,
+          division: nextStage.division,
+          racesRun: 0,
+          racesTotal: nextStage.racesTotal,
+          score: 0,
+          scoreNeeded: nextStage.scoreNeeded,
+        };
+      } else {
+        profile.progress.racesRun = 0;
+        profile.progress.score = 0;
+      }
+      saveProfile(profile);
+      return true;
+    }
+
+    if (profile.progress.racesRun >= stage.racesTotal) {
+      profile.progress.racesRun = 0;
+      profile.progress.score = 0;
+      saveProfile(profile);
+      return true;
+    }
+
+    if (changed) {
+      saveProfile(profile);
+    }
+    return changed;
   }
 
   /**
@@ -175,7 +233,10 @@ export class ChampionshipManager {
     const totalEarnedMoney = applyRaceResultsToProfile(profile, playerResult, remainingAmmo);
 
     // Фиксируем снимок прогресса в текущем дивизионе для отображения на экране RaceResults
-    const stageProgressSnapshot: DivisionProgress = { ...profile.progress };
+    const stageProgressSnapshot: DivisionProgress = {
+      ...profile.progress,
+      racesRun: Math.min(currentStage.racesTotal, Math.max(0, profile.progress.racesRun)),
+    };
 
     let outcome: RaceProgressionOutcome = 'continue';
     let bannerTitle: string | null = null;

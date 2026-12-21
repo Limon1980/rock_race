@@ -409,6 +409,7 @@ function bootstrap(): void {
 
   stateMachine.register('Garage', {
     onEnter: (gameState) => {
+      championship.syncProfileStageMetadata(gameState.profile);
       audio.stopEngine();
       audio.setPaused(false);
       audio.startMusic('garage');

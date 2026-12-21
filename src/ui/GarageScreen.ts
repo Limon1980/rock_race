@@ -25,12 +25,41 @@ import { calculatePlayerCarStats } from '../core/StatCalculator.ts';
 import { CAR_COLOR_PALETTES } from '../entities/CarFactory.ts';
 import { renderCar } from '../entities/CarRenderer.ts';
 import { renderHeroPortrait } from './HeroPortraitRenderer.ts';
+import {
+  AMMO_VISUAL_PALETTES,
+  drawAmmoIcon,
+  drawUpgradeIcon,
+} from './AmmoIconRenderer.ts';
 
 interface Rect {
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+interface BeveledPanelOptions {
+  fillTop: string;
+  fillBottom: string;
+  borderColor: string;
+  borderWidth?: number;
+  inset?: boolean;
+  rivets?: boolean;
+  rivetRadius?: number;
+}
+
+interface MetallicButtonOptions {
+  label: string;
+  subLabel?: string;
+  fillTop: string;
+  fillBottom: string;
+  borderColor: string;
+  textColor: string;
+  highlighted: boolean;
+  enabled?: boolean;
+  fontSize?: number;
+  rivets?: boolean;
+  hazardTrim?: boolean;
 }
 
 export interface GarageActionResult {
@@ -74,9 +103,10 @@ function formatMoney(value: number): string {
 }
 
 /**
- * Экран гаража (Garage) в индустриальном стиле Rock n' Roll Racing:
- * красная металлическая панель с заклёпками, верхняя плашка пилота и прогресса,
- * 3D-витрина машин на подиуме с 5 цветами окраски, 4 блока апгрейдов и 4 блока боезапаса.
+ * Экран гаража (Garage) в 16-битном индустриальном стиле Rock n' Roll Racing:
+ * металлические панели с фасками, фактурой и заклёпками, верхняя консоль пилота и прогресса
+ * с LED-индикаторами RACES RUN, шоурум с прожекторами и вращающимся подиумом,
+ * 5 цветов окраски, 4 карточки апгрейдов и 4 карточки боеприпасов с иконками.
  */
 export class GarageScreen {
   private readonly input: InputManager;
@@ -90,7 +120,7 @@ export class GarageScreen {
   private statusIsError = false;
   private statusTimer = 0;
 
-  // Строки фокуса для удобной клавиатурной навигации (0: витрина+старт, 1: цвета, 2: апгрейды, 3: боезапас)
+  // Строки фокуса для клавиатурной навигации (0: витрина+старт, 1: цвета, 2: апгрейды, 3: боезапас)
   private focusRow = 0;
   private focusCol = 3; // По умолчанию фокус на START RACE
   private hoveredKey: string | null = null;
@@ -224,7 +254,6 @@ export class GarageScreen {
       return;
     }
     if (item.kind === 'start_race') {
-      // Синхронизируем индекс витрины с активной машиной и стартуем
       const activeIdx = CAR_CATALOG.findIndex((c) => c.id === state.profile.activeCar);
       if (activeIdx >= 0) {
         this.showcaseIndex = activeIdx;
@@ -255,7 +284,6 @@ export class GarageScreen {
       return;
     }
 
-    // Клавиатурная навигация по сетке элементов гаража
     const grid = this.getFocusGrid();
     if (this.input.wasAnyJustPressed(['ArrowUp', 'KeyW'])) {
       this.focusRow = (this.focusRow - 1 + grid.length) % grid.length;
@@ -276,7 +304,6 @@ export class GarageScreen {
       return;
     }
 
-    // Точный hit-test мыши по всем интерактивным зонам
     const pointer = this.input.getPointerPosition();
     const click = this.input.getPointerClick();
     this.hoveredKey = null;
@@ -358,176 +385,484 @@ export class GarageScreen {
     const profile = state.profile;
     const focus = this.getCurrentFocusItem();
 
-    // 1. Индустриальная красная металлическая панель с заклёпками
-    const panelGrad = ctx.createLinearGradient(0, 0, 0, h);
-    panelGrad.addColorStop(0, '#6e1c1c');
-    panelGrad.addColorStop(0.5, '#4c1416');
-    panelGrad.addColorStop(1, '#2b0d10');
-    ctx.fillStyle = panelGrad;
-    ctx.fillRect(0, 0, w, h);
+    // 1. Многослойный индустриальный металлический фон с фактурой, швами и заклёпками
+    this.renderIndustrialBackground(ctx, w, h);
 
-    // Металлическая текстура швов
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(8, 8, w - 16, h - 16);
-    ctx.strokeStyle = 'rgba(255, 160, 140, 0.18)';
-    ctx.strokeRect(10, 10, w - 20, h - 20);
-
-    // Заклёпки по периметру индустриальной панели
-    this.drawRivets(ctx, w, h);
-
-    // 2. Верхняя плашка: портрет, MONEY, PLANET/DIVISION, RACES RUN, SCORE
+    // 2. Верхняя консоль: портрет, MONEY, PLANET/DIVISION + RACES RUN LEDs, SCORE
     this.renderTopBar(ctx, profile);
 
-    // 3. Витрина машин на подиуме + 5 цветов окраски
+    // 3. Шоурум с прожекторами, объёмным вращающимся подиумом и 5 цветами
     this.renderShowcase(ctx, profile, focus);
 
-    // 4. Правая панель: итоговые статы активной машины и кнопка START RACE
+    // 4. Правая панель статов активной машины и кнопка START RACE >>
     this.renderStatsAndStartPanel(ctx, profile, focus);
 
-    // 5. Нижняя панель: 4 блока апгрейдов + 4 блока боезапаса
+    // 5. Карточки апгрейдов и боеприпасов
     this.renderUpgradesRow(ctx, profile, focus);
     this.renderAmmoRow(ctx, profile, focus);
 
-    // 6. Нижняя строка статуса / подсказки
+    // 6. Нижняя строка статуса
     this.renderFooterBar(ctx);
   }
 
-  private drawRivets(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    const points: Array<[number, number]> = [
-      [16, 16],
-      [w * 0.5, 14],
-      [w - 16, 16],
-      [16, 314],
-      [w - 16, 314],
-      [16, h - 16],
-      [w * 0.5, h - 14],
-      [w - 16, h - 16],
+  // ===========================================================================
+  // Индустриальные UI-примитивы (фаски, заклёпки, полосы безопасности, кнопки)
+  // ===========================================================================
+
+  private renderIndustrialBackground(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    // Базовый лист тёмно-красной стали
+    const panelGrad = ctx.createLinearGradient(0, 0, 0, h);
+    panelGrad.addColorStop(0, '#6a1b1d');
+    panelGrad.addColorStop(0.35, '#4b1316');
+    panelGrad.addColorStop(0.75, '#340e12');
+    panelGrad.addColorStop(1, '#20080b');
+    ctx.fillStyle = panelGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Лёгкая горизонтальная фактура шлифованного металла
+    ctx.fillStyle = 'rgba(255, 200, 185, 0.032)';
+    for (let y = 4; y < h; y += 6) {
+      ctx.fillRect(0, y, w, 1);
+    }
+
+    // Диагональная металлическая штриховка на фоне
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.08)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = -h; x < w + h; x += 28) {
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + h, h);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    // Швы между бронеплитами (горизонтальный шов между верхней и нижней половиной + вертикальный)
+    const drawSeamH = (sy: number): void => {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+      ctx.fillRect(10, sy, w - 20, 2);
+      ctx.fillStyle = 'rgba(255, 180, 160, 0.14)';
+      ctx.fillRect(10, sy + 2, w - 20, 1);
+    };
+    drawSeamH(88);
+    drawSeamH(314);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    ctx.fillRect(618, 90, 2, 224);
+    ctx.fillStyle = 'rgba(255, 180, 160, 0.12)';
+    ctx.fillRect(620, 90, 1, 224);
+
+    // Внешняя металлическая рама с 3D-фаской и внутренней тенью
+    this.drawMetalFrame(ctx, 6, 6, w - 12, h - 12, '#8b2929', 3);
+
+    // Внутреннее виньетирование по краям листа
+    const topShadow = ctx.createLinearGradient(0, 8, 0, 26);
+    topShadow.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+    topShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = topShadow;
+    ctx.fillRect(8, 8, w - 16, 18);
+
+    // Крупные объёмные заклёпки по периметру корпуса
+    const rivets: Array<[number, number]> = [
+      [14, 14],
+      [w * 0.5, 12],
+      [w - 14, 14],
+      [14, 88],
+      [w - 14, 88],
+      [14, 314],
+      [w * 0.5, 314],
+      [w - 14, 314],
+      [14, h - 14],
+      [w * 0.5, h - 12],
+      [w - 14, h - 14],
     ];
-    for (const [rx, ry] of points) {
-      ctx.beginPath();
-      ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
-      ctx.fillStyle = '#9ca3af';
-      ctx.fill();
-      ctx.strokeStyle = '#1f2937';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+    for (const [rx, ry] of rivets) {
+      this.drawRivet(ctx, rx, ry, 3.8);
     }
   }
+
+  private drawMetalFrame(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    borderColor: string,
+    thickness = 2,
+  ): void {
+    // Светлый верхний и левый кант (фаска)
+    ctx.strokeStyle = 'rgba(255, 220, 200, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x + 1, y + h - 1);
+    ctx.lineTo(x + 1, y + 1);
+    ctx.lineTo(x + w - 1, y + 1);
+    ctx.stroke();
+
+    // Тёмный нижний и правый кант
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x + w - 1, y + 1);
+    ctx.lineTo(x + w - 1, y + h - 1);
+    ctx.lineTo(x + 1, y + h - 1);
+    ctx.stroke();
+
+    // Основной металлический контур
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = thickness;
+    ctx.strokeRect(x, y, w, h);
+  }
+
+  private drawBeveledPanel(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    options: BeveledPanelOptions,
+  ): void {
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, options.fillTop);
+    grad.addColorStop(1, options.fillBottom);
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+
+    // Внутренний 3D-кант (выпуклый или вдавленный)
+    const lightStroke = options.inset
+      ? 'rgba(0, 0, 0, 0.68)'
+      : 'rgba(255, 232, 210, 0.22)';
+    const darkStroke = options.inset
+      ? 'rgba(255, 232, 210, 0.14)'
+      : 'rgba(0, 0, 0, 0.72)';
+
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = lightStroke;
+    ctx.beginPath();
+    ctx.moveTo(x + 1.5, y + h - 1.5);
+    ctx.lineTo(x + 1.5, y + 1.5);
+    ctx.lineTo(x + w - 1.5, y + 1.5);
+    ctx.stroke();
+
+    ctx.strokeStyle = darkStroke;
+    ctx.beginPath();
+    ctx.moveTo(x + w - 1.5, y + 1.5);
+    ctx.lineTo(x + w - 1.5, y + h - 1.5);
+    ctx.lineTo(x + 1.5, y + h - 1.5);
+    ctx.stroke();
+
+    // Внешняя рамка
+    ctx.strokeStyle = options.borderColor;
+    ctx.lineWidth = options.borderWidth ?? 2;
+    ctx.strokeRect(x, y, w, h);
+
+    if (options.rivets) {
+      const r = options.rivetRadius ?? 2.3;
+      const pad = Math.max(5, r + 3.5);
+      this.drawRivet(ctx, x + pad, y + pad, r);
+      this.drawRivet(ctx, x + w - pad, y + pad, r);
+      this.drawRivet(ctx, x + pad, y + h - pad, r);
+      this.drawRivet(ctx, x + w - pad, y + h - pad, r);
+    }
+  }
+
+  private drawRivet(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+  ): void {
+    // Тёмная лунка под заклёпкой
+    ctx.beginPath();
+    ctx.arc(cx + 0.6, cy + 0.8, radius + 0.6, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.fill();
+
+    // Металлическая шляпка с радиальным градиентом
+    const grad = ctx.createRadialGradient(
+      cx - radius * 0.35,
+      cy - radius * 0.35,
+      radius * 0.15,
+      cx,
+      cy,
+      radius,
+    );
+    grad.addColorStop(0, '#f1f5f9');
+    grad.addColorStop(0.45, '#94a3b8');
+    grad.addColorStop(1, '#334155');
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  }
+
+  private drawHazardStripe(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    stripeWidth = 8,
+  ): void {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(x, y, w, h);
+
+    ctx.fillStyle = '#eab308';
+    const step = stripeWidth * 2;
+    for (let sx = x - h; sx < x + w + h; sx += step) {
+      ctx.beginPath();
+      ctx.moveTo(sx, y + h);
+      ctx.lineTo(sx + stripeWidth, y + h);
+      ctx.lineTo(sx + stripeWidth + h, y);
+      ctx.lineTo(sx + h, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawMetallicButton(
+    ctx: CanvasRenderingContext2D,
+    rect: Rect,
+    options: MetallicButtonOptions,
+  ): void {
+    ctx.save();
+    if (options.enabled === false) {
+      ctx.globalAlpha = 0.45;
+    }
+
+    this.drawBeveledPanel(ctx, rect.x, rect.y, rect.w, rect.h, {
+      fillTop: options.fillTop,
+      fillBottom: options.fillBottom,
+      borderColor: options.highlighted ? '#fff3a1' : options.borderColor,
+      borderWidth: options.highlighted ? 2.8 : 2,
+      rivets: options.rivets,
+      rivetRadius: 2.1,
+    });
+
+    // Верхний металлический блик
+    ctx.fillStyle = options.highlighted
+      ? 'rgba(255, 255, 255, 0.16)'
+      : 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(rect.x + 3, rect.y + 3, rect.w - 6, Math.max(4, Math.floor(rect.h * 0.34)));
+
+    if (options.hazardTrim) {
+      this.drawHazardStripe(ctx, rect.x + 3, rect.y + 3, rect.w - 6, 4, 6);
+      this.drawHazardStripe(ctx, rect.x + 3, rect.y + rect.h - 7, rect.w - 6, 4, 6);
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const fontSize = options.fontSize ?? 14;
+    ctx.font = `900 ${fontSize}px "Courier New", monospace`;
+
+    const centerX = rect.x + rect.w * 0.5;
+    const mainY = options.subLabel ? rect.y + rect.h * 0.42 : rect.y + rect.h * 0.5;
+
+    // Лёгкая тень текста для читаемости на металле
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.fillText(options.label, centerX + 1, mainY + 1.2);
+    ctx.fillStyle = options.textColor;
+    ctx.fillText(options.label, centerX, mainY);
+
+    if (options.subLabel) {
+      ctx.font = 'bold 11px "Courier New", monospace';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(options.subLabel, centerX, rect.y + rect.h * 0.74);
+    }
+
+    ctx.restore();
+  }
+
+  // ===========================================================================
+  // Секции экрана Гаража
+  // ===========================================================================
 
   private renderTopBar(ctx: CanvasRenderingContext2D, profile: PlayerProfile): void {
     const hero = getHeroDefinition(profile.heroId);
     const prog = profile.progress;
 
-    // Тёмная верхняя консоль
-    ctx.fillStyle = '#151218';
-    ctx.fillRect(20, 16, 920, 68);
-    ctx.strokeStyle = '#9f3430';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(20, 16, 920, 68);
+    // Основная тёмная металлическая консоль
+    this.drawBeveledPanel(ctx, 20, 16, 920, 68, {
+      fillTop: '#211c27',
+      fillBottom: '#120f16',
+      borderColor: '#b93832',
+      borderWidth: 2,
+      rivets: true,
+      rivetRadius: 2.2,
+    });
 
-    // Мини-портрет пилота
-    renderHeroPortrait(ctx, profile.heroId, 26, 21, 58, 58, this.elapsedTime);
-    ctx.strokeStyle = hero.accentColor;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(26, 21, 58, 58);
+    // Декоративная полоса безопасности по верхней кромке консоли
+    this.drawHazardStripe(ctx, 24, 18, 912, 3, 7);
+
+    // Мини-портрет пилота в металлической оправе
+    renderHeroPortrait(ctx, profile.heroId, 28, 23, 56, 56, this.elapsedTime);
+    this.drawMetalFrame(ctx, 28, 23, 56, 56, hero.accentColor, 2);
 
     // Имя и планета героя
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 16px "Courier New", monospace';
     ctx.fillStyle = '#fff3a1';
-    ctx.fillText(hero.name, 96, 38);
+    ctx.fillText(hero.name, 94, 40);
 
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText(`HOME: ${hero.homeworld}`, 96, 60);
+    ctx.fillText(`HOME: ${hero.homeworld}`, 94, 61);
 
-    // MONEY
-    ctx.fillStyle = '#1f1b24';
-    ctx.fillRect(270, 24, 174, 52);
-    ctx.strokeStyle = '#3f3848';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(270, 24, 174, 52);
+    // Блок MONEY (вдавленный металлический дисплей)
+    this.drawBeveledPanel(ctx, 268, 24, 176, 52, {
+      fillTop: '#16141d',
+      fillBottom: '#231f2c',
+      borderColor: '#4b4459',
+      borderWidth: 1.5,
+      inset: true,
+    });
 
-    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('MONEY', 280, 38);
-    ctx.font = 'bold 21px "Courier New", monospace';
+    ctx.fillText('CASH BALANCE', 278, 37);
+    ctx.font = '900 21px "Courier New", monospace';
     ctx.fillStyle = '#4ade80';
-    ctx.fillText(formatMoney(profile.money), 280, 60);
+    ctx.fillText(formatMoney(profile.money), 278, 59);
 
-    // PLANET / DIVISION / RACES RUN
-    ctx.fillStyle = '#1f1b24';
-    ctx.fillRect(454, 24, 198, 52);
-    ctx.strokeStyle = '#3f3848';
-    ctx.strokeRect(454, 24, 198, 52);
+    // Блок PLANET / DIVISION / RACES RUN + LED-индикаторы серии
+    this.drawBeveledPanel(ctx, 452, 24, 200, 52, {
+      fillTop: '#16141d',
+      fillBottom: '#231f2c',
+      borderColor: '#4b4459',
+      borderWidth: 1.5,
+      inset: true,
+    });
+
+    const safeRacesTotal = Math.max(1, prog.racesTotal);
+    const clampedRacesRun = Math.min(safeRacesTotal, Math.max(0, prog.racesRun));
 
     ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#ffd13b';
-    ctx.fillText(`${prog.planetName} — DIV ${prog.division}`, 464, 40);
-    ctx.font = 'bold 12px "Courier New", monospace';
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillText(`RACES RUN: ${prog.racesRun}/${prog.racesTotal}`, 464, 60);
-
-    // SCORE HAVE / NEEDED
-    ctx.fillStyle = '#1f1b24';
-    ctx.fillRect(662, 24, 184, 52);
-    ctx.strokeStyle = '#3f3848';
-    ctx.strokeRect(662, 24, 184, 52);
+    ctx.fillText(`${prog.planetName} — DIV ${prog.division}`, 462, 38);
 
     ctx.font = 'bold 11px "Courier New", monospace';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText('SCORE HAVE / NEEDED', 672, 37);
-    ctx.font = 'bold 15px "Courier New", monospace';
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillText(`${prog.score} / ${prog.scoreNeeded}`, 672, 55);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(`RACES RUN: ${clampedRacesRun}/${safeRacesTotal}`, 462, 57);
+
+    // Компактные LED-индикаторы пройденных гонок серии
+    const ledCount = safeRacesTotal;
+    const ledGap = 4;
+    const ledW = ledCount > 5 ? 8 : 11;
+    const ledH = 8;
+    const totalLedsW = ledCount * ledW + (ledCount - 1) * ledGap;
+    const ledStartX = 644 - totalLedsW;
+    const ledY = 53;
+
+    for (let i = 0; i < ledCount; i += 1) {
+      const lx = ledStartX + i * (ledW + ledGap);
+      const isLit = i < clampedRacesRun;
+      if (isLit) {
+        const ledGrad = ctx.createLinearGradient(lx, ledY, lx, ledY + ledH);
+        ledGrad.addColorStop(0, '#fef08a');
+        ledGrad.addColorStop(0.55, '#f59e0b');
+        ledGrad.addColorStop(1, '#b45309');
+        ctx.fillStyle = ledGrad;
+      } else {
+        ctx.fillStyle = '#1e2433';
+      }
+      ctx.fillRect(lx, ledY, ledW, ledH);
+      ctx.strokeStyle = isLit ? '#fde047' : '#3b4256';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx, ledY, ledW, ledH);
+    }
+
+    // Блок SCORE HAVE / NEEDED с делениями и свечением при приближении к цели
+    this.drawBeveledPanel(ctx, 660, 24, 186, 52, {
+      fillTop: '#16141d',
+      fillBottom: '#231f2c',
+      borderColor: '#4b4459',
+      borderWidth: 1.5,
+      inset: true,
+    });
 
     const scoreRatio = Math.max(0, Math.min(1, prog.score / Math.max(1, prog.scoreNeeded)));
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(672, 66, 164, 6);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(672, 66, Math.round(164 * scoreRatio), 6);
+    const nearTarget = scoreRatio >= 0.75;
+
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('SCORE HAVE / NEEDED', 670, 36);
+    ctx.font = 'bold 15px "Courier New", monospace';
+    ctx.fillStyle = nearTarget ? '#4ade80' : '#38bdf8';
+    ctx.fillText(`${prog.score} / ${prog.scoreNeeded}`, 670, 52);
+
+    const barX = 670;
+    const barY = 63;
+    const barW = 166;
+    const barH = 8;
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(barX, barY, barW, barH);
+
+    const fillW = Math.round((barW - 2) * scoreRatio);
+    if (fillW > 0) {
+      const scoreGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
+      scoreGrad.addColorStop(0, '#0284c7');
+      scoreGrad.addColorStop(0.7, '#38bdf8');
+      scoreGrad.addColorStop(1, '#4ade80');
+      ctx.fillStyle = scoreGrad;
+      ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+
+      // Верхний блик полосы очков
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.fillRect(barX + 1, barY + 1, fillW, 2);
+    }
+
+    // Деления на шкале SCORE
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+    for (let t = 1; t < 4; t += 1) {
+      const tx = barX + Math.round((barW * t) / 4);
+      ctx.fillRect(tx, barY + 1, 1, barH - 2);
+    }
+
+    ctx.strokeStyle = nearTarget ? '#4ade80' : '#3b4256';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX, barY, barW, barH);
 
     // Кнопка MENU
     const menuHovered = this.hoveredKey === 'menu';
-    ctx.fillStyle = menuHovered ? '#475569' : '#262936';
-    ctx.fillRect(this.menuBtnRect.x, this.menuBtnRect.y, this.menuBtnRect.w, this.menuBtnRect.h);
-    ctx.strokeStyle = menuHovered ? '#ffd633' : '#64748b';
-    ctx.lineWidth = 1.8;
-    ctx.strokeRect(this.menuBtnRect.x, this.menuBtnRect.y, this.menuBtnRect.w, this.menuBtnRect.h);
-
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 11px "Courier New", monospace';
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(
-      'MENU',
-      this.menuBtnRect.x + this.menuBtnRect.w * 0.5,
-      this.menuBtnRect.y + this.menuBtnRect.h * 0.5,
-    );
+    this.drawMetallicButton(ctx, this.menuBtnRect, {
+      label: 'MENU',
+      fillTop: menuHovered ? '#475569' : '#33394a',
+      fillBottom: menuHovered ? '#1e293b' : '#1b1f2a',
+      borderColor: '#64748b',
+      textColor: '#f8fafc',
+      highlighted: menuHovered,
+      fontSize: 11,
+    });
 
     // Кнопка MUTE (SFX ON / OFF)
     const isMuted = this.callbacks.isMuted?.() ?? profile.soundMuted;
     const muteHovered = this.hoveredKey === 'mute';
-    ctx.fillStyle = isMuted
-      ? muteHovered
-        ? '#991b1b'
-        : '#7f1d1d'
-      : muteHovered
-        ? '#1d4ed8'
-        : '#1e293b';
-    ctx.fillRect(this.muteBtnRect.x, this.muteBtnRect.y, this.muteBtnRect.w, this.muteBtnRect.h);
-    ctx.strokeStyle = muteHovered ? '#ffd633' : isMuted ? '#f87171' : '#38bdf8';
-    ctx.lineWidth = 1.8;
-    ctx.strokeRect(this.muteBtnRect.x, this.muteBtnRect.y, this.muteBtnRect.w, this.muteBtnRect.h);
-
-    ctx.font = 'bold 10px "Courier New", monospace';
-    ctx.fillStyle = isMuted ? '#fecaca' : '#ffe066';
-    ctx.fillText(
-      isMuted ? 'SFX: OFF' : 'SFX: ON',
-      this.muteBtnRect.x + this.muteBtnRect.w * 0.5,
-      this.muteBtnRect.y + this.muteBtnRect.h * 0.5,
-    );
+    this.drawMetallicButton(ctx, this.muteBtnRect, {
+      label: isMuted ? 'SFX: OFF' : 'SFX: ON',
+      fillTop: isMuted
+        ? muteHovered
+          ? '#b91c1c'
+          : '#7f1d1d'
+        : muteHovered
+          ? '#2563eb'
+          : '#1e3a5f',
+      fillBottom: isMuted ? '#450a0a' : '#0f172a',
+      borderColor: isMuted ? '#f87171' : '#38bdf8',
+      textColor: isMuted ? '#fecaca' : '#ffe066',
+      highlighted: muteHovered,
+      fontSize: 10,
+    });
   }
 
   private renderShowcase(
@@ -540,69 +875,199 @@ export class GarageScreen {
     const isActive = profile.activeCar === entry.id;
     const canAfford = profile.money >= entry.price;
 
-    // Ниша шоурума
-    ctx.fillStyle = '#141219';
-    ctx.fillRect(20, 94, 592, 214);
-    ctx.strokeStyle = '#9f3430';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(20, 94, 592, 214);
+    // Главная ниша шоурума
+    this.drawBeveledPanel(ctx, 20, 94, 592, 214, {
+      fillTop: '#1b1722',
+      fillBottom: '#100d14',
+      borderColor: '#b93832',
+      borderWidth: 2,
+      rivets: true,
+      rivetRadius: 2.4,
+    });
 
     // Заголовок секции
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 12px "Courier New", monospace';
-    ctx.fillStyle = '#f87171';
-    ctx.fillText(`VEHICLE SHOWROOM (${this.showcaseIndex + 1}/${CAR_CATALOG.length})`, 32, 112);
+    ctx.fillStyle = '#fca5a5';
+    ctx.fillText(`VEHICLE SHOWROOM (${this.showcaseIndex + 1}/${CAR_CATALOG.length})`, 34, 111);
 
-    // Подиум для вращающейся 3D-машины
+    // Внутренний отсек подиума с индустриальной решёткой на задней стенке
+    const bayX = 74;
+    const bayY = 122;
+    const bayW = 248;
+    const bayH = 176;
+    this.drawBeveledPanel(ctx, bayX, bayY, bayW, bayH, {
+      fillTop: '#11141f',
+      fillBottom: '#08090f',
+      borderColor: '#3a3f52',
+      borderWidth: 1.5,
+      inset: true,
+    });
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bayX + 2, bayY + 2, bayW - 4, bayH - 4);
+    ctx.clip();
+
+    // Индустриальная металлическая решётка на задней стенке
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.lineWidth = 1;
+    for (let gx = bayX + 16; gx < bayX + bayW; gx += 16) {
+      ctx.beginPath();
+      ctx.moveTo(gx, bayY + 14);
+      ctx.lineTo(gx, bayY + bayH);
+      ctx.stroke();
+    }
+    for (let gy = bayY + 24; gy < bayY + bayH; gy += 16) {
+      ctx.beginPath();
+      ctx.moveTo(bayX, gy);
+      ctx.lineTo(bayX + bayW, gy);
+      ctx.stroke();
+    }
+
+    // Верхняя балка прожекторов и 3 направленных конуса света
     const podiumX = 198;
     const podiumY = 216;
-    const spotlight = ctx.createRadialGradient(podiumX, podiumY - 12, 12, podiumX, podiumY, 128);
-    spotlight.addColorStop(0, 'rgba(255, 196, 61, 0.24)');
-    spotlight.addColorStop(1, 'rgba(20, 18, 25, 0)');
-    ctx.fillStyle = spotlight;
-    ctx.fillRect(74, 124, 248, 172);
+    const lampXs = [bayX + 52, podiumX, bayX + bayW - 52];
 
-    // Эллипс металлического подиума
-    ctx.fillStyle = '#272a36';
+    for (let i = 0; i < lampXs.length; i += 1) {
+      const lx = lampXs[i];
+      const isCenter = i === 1;
+      const coneGrad = ctx.createLinearGradient(lx, bayY + 8, podiumX, podiumY + 46);
+      if (isCenter) {
+        coneGrad.addColorStop(0, 'rgba(255, 224, 102, 0.30)');
+        coneGrad.addColorStop(0.55, 'rgba(255, 196, 61, 0.13)');
+        coneGrad.addColorStop(1, 'rgba(255, 196, 61, 0)');
+      } else {
+        coneGrad.addColorStop(0, 'rgba(186, 230, 253, 0.18)');
+        coneGrad.addColorStop(0.6, 'rgba(125, 211, 252, 0.06)');
+        coneGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      }
+
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.moveTo(lx - 6, bayY + 10);
+      ctx.lineTo(lx + 6, bayY + 10);
+      ctx.lineTo(podiumX + (isCenter ? 78 : (i === 0 ? 40 : 108)), podiumY + 52);
+      ctx.lineTo(podiumX - (isCenter ? 78 : (i === 0 ? 108 : 40)), podiumY + 52);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Металлическая балка со светильниками сверху
+    ctx.fillStyle = '#252a38';
+    ctx.fillRect(bayX + 2, bayY + 2, bayW - 4, 10);
+    for (let i = 0; i < lampXs.length; i += 1) {
+      const lx = lampXs[i];
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(lx - 8, bayY + 4, 16, 6);
+      ctx.fillStyle = i === 1 ? '#fef08a' : '#e0f2fe';
+      ctx.fillRect(lx - 5, bayY + 9, 10, 3);
+    }
+
+    // Объёмный многоступенчатый металлический подиум-турнтейбл
+    const statusRingColor = isActive ? '#ffd633' : isOwned ? '#38bdf8' : '#94a3b8';
+    const podiumCy = podiumY + 22;
+    const rx = 94;
+    const ry = 34;
+    const skirtH = 11;
+
+    // Тень под подиумом
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
     ctx.beginPath();
-    ctx.ellipse(podiumX, podiumY + 18, 92, 36, 0, 0, Math.PI * 2);
+    ctx.ellipse(podiumX, podiumCy + skirtH + 3, rx + 8, ry + 4, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = isActive ? '#ffd633' : '#64748b';
-    ctx.lineWidth = 2.5;
+
+    // Боковая цилиндрическая толщина платформы
+    const skirtGrad = ctx.createLinearGradient(podiumX - rx, podiumCy, podiumX + rx, podiumCy);
+    skirtGrad.addColorStop(0, '#1e2433');
+    skirtGrad.addColorStop(0.35, '#475569');
+    skirtGrad.addColorStop(0.7, '#1f2937');
+    skirtGrad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = skirtGrad;
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy + skirtH, rx, ry, 0, 0, Math.PI);
+    ctx.lineTo(podiumX - rx, podiumCy);
+    ctx.ellipse(podiumX, podiumCy, rx, ry, 0, Math.PI, 0, true);
+    ctx.closePath();
+    ctx.fill();
+
+    // Верхняя поверхность металлического диска
+    const deckGrad = ctx.createRadialGradient(podiumX, podiumCy - 8, 8, podiumX, podiumCy, rx);
+    deckGrad.addColorStop(0, '#475569');
+    deckGrad.addColorStop(0.6, '#272c3a');
+    deckGrad.addColorStop(1, '#141722');
+    ctx.fillStyle = deckGrad;
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Вращающиеся радиальные сегментные метки (синхронно с углом машины)
+    const turntableAngle = this.elapsedTime * 0.75 + 0.55;
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
+    ctx.lineWidth = 1.4;
+    for (let s = 0; s < 8; s += 1) {
+      const a = turntableAngle + (s * Math.PI) / 4;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      ctx.beginPath();
+      ctx.moveTo(podiumX + cos * (rx * 0.42), podiumCy + sin * (ry * 0.42));
+      ctx.lineTo(podiumX + cos * (rx * 0.92), podiumCy + sin * (ry * 0.92));
+      ctx.stroke();
+    }
+
+    // Внутреннее ступенчатое кольцо подиума
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy, rx * 0.68, ry * 0.68, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Вращающийся 3D-превью автомобиль через реальный renderCar
+    // Светящееся кольцо подсветки края подиума по статусу машины
+    ctx.strokeStyle = statusRingColor;
+    ctx.lineWidth = isActive ? 2.6 : 2;
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Крупный детализированный 2.5D-рендер выбранной машины (масштаб 2.0 из task-07)
     const previewCar = this.buildPreviewCar(entry.id, profile.carColor, profile.heroId);
     ctx.save();
-    ctx.translate(podiumX, podiumY);
-    ctx.scale(1.65, 1.65);
+    ctx.translate(podiumX, podiumY - 2);
+    ctx.scale(2.0, 2.0);
     renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime);
     ctx.restore();
 
+    ctx.restore(); // конец clip отсека подиума
+
     // Стрелки переключения машин < и >
-    this.renderSmallButton(
-      ctx,
-      this.carPrevRect,
-      '<',
-      focus.kind === 'car_prev' || this.hoveredKey === 'car_prev',
-      true,
-      26,
-    );
-    this.renderSmallButton(
-      ctx,
-      this.carNextRect,
-      '>',
-      focus.kind === 'car_next' || this.hoveredKey === 'car_next',
-      true,
-      26,
-    );
+    this.drawMetallicButton(ctx, this.carPrevRect, {
+      label: '<',
+      fillTop: focus.kind === 'car_prev' || this.hoveredKey === 'car_prev' ? '#b91c1c' : '#352536',
+      fillBottom: focus.kind === 'car_prev' || this.hoveredKey === 'car_prev' ? '#7f1d1d' : '#1b141f',
+      borderColor: '#7f2d2d',
+      textColor: '#fff3a1',
+      highlighted: focus.kind === 'car_prev' || this.hoveredKey === 'car_prev',
+      fontSize: 26,
+      rivets: true,
+    });
+    this.drawMetallicButton(ctx, this.carNextRect, {
+      label: '>',
+      fillTop: focus.kind === 'car_next' || this.hoveredKey === 'car_next' ? '#b91c1c' : '#352536',
+      fillBottom: focus.kind === 'car_next' || this.hoveredKey === 'car_next' ? '#7f1d1d' : '#1b141f',
+      borderColor: '#7f2d2d',
+      textColor: '#fff3a1',
+      highlighted: focus.kind === 'car_next' || this.hoveredKey === 'car_next',
+      fontSize: 26,
+      rivets: true,
+    });
 
     // Правая половина шоурума: информация о машине, кнопка покупки/выбора и 5 цветов
     const infoX = 384;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 23px "Courier New", monospace';
+    ctx.font = '900 23px "Courier New", monospace';
     ctx.fillStyle = '#fff3a1';
     ctx.fillText(entry.name, infoX, 134);
 
@@ -610,17 +1075,25 @@ export class GarageScreen {
     ctx.fillStyle = '#94a3b8';
     ctx.fillText(entry.tagline, infoX, 156);
 
-    // Статус или цена
-    ctx.font = 'bold 15px "Courier New", monospace';
+    // Статус или цена в компактной утопленной плашке
+    this.drawBeveledPanel(ctx, infoX, 171, 212, 28, {
+      fillTop: '#121018',
+      fillBottom: '#1c1824',
+      borderColor: isActive ? '#22c55e' : isOwned ? '#38bdf8' : canAfford ? '#d97706' : '#7f1d1d',
+      borderWidth: 1.4,
+      inset: true,
+    });
+
+    ctx.font = 'bold 14px "Courier New", monospace';
     if (isActive) {
       ctx.fillStyle = '#4ade80';
-      ctx.fillText('STATUS: EQUIPPED', infoX, 184);
+      ctx.fillText('STATUS: EQUIPPED', infoX + 10, 185);
     } else if (isOwned) {
       ctx.fillStyle = '#38bdf8';
-      ctx.fillText('STATUS: OWNED', infoX, 184);
+      ctx.fillText('STATUS: OWNED', infoX + 10, 185);
     } else {
       ctx.fillStyle = canAfford ? '#fbbf24' : '#f87171';
-      ctx.fillText(`PRICE: ${formatMoney(entry.price)}`, infoX, 184);
+      ctx.fillText(`PRICE: ${formatMoney(entry.price)}`, infoX + 10, 185);
     }
 
     // Кнопка BUY / SELECT / EQUIPPED
@@ -632,45 +1105,19 @@ export class GarageScreen {
         ? 'SELECT CAR'
         : `BUY ${formatMoney(entry.price)}`;
 
-    ctx.save();
-    if (!actionEnabled) {
-      ctx.globalAlpha = 0.45;
-    }
-    ctx.fillStyle = isActive
-      ? '#14532d'
-      : actionSelected
-        ? '#b91c1c'
-        : '#2b2230';
-    ctx.fillRect(
-      this.carActionRect.x,
-      this.carActionRect.y,
-      this.carActionRect.w,
-      this.carActionRect.h,
-    );
-    ctx.strokeStyle = actionSelected
-      ? '#ffd633'
-      : isActive
-        ? '#4ade80'
-        : '#7f1d1d';
-    ctx.lineWidth = actionSelected ? 2.8 : 2;
-    ctx.strokeRect(
-      this.carActionRect.x,
-      this.carActionRect.y,
-      this.carActionRect.w,
-      this.carActionRect.h,
-    );
+    this.drawMetallicButton(ctx, this.carActionRect, {
+      label: actionLabel,
+      fillTop: isActive ? '#166534' : actionSelected ? '#dc2626' : '#3a2433',
+      fillBottom: isActive ? '#14532d' : actionSelected ? '#7f1d1d' : '#20151f',
+      borderColor: isActive ? '#4ade80' : '#b91c1c',
+      textColor: isActive ? '#bbf7d0' : '#fff3a1',
+      highlighted: actionSelected,
+      enabled: actionEnabled,
+      fontSize: 15,
+      rivets: true,
+    });
 
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 15px "Courier New", monospace';
-    ctx.fillStyle = isActive ? '#bbf7d0' : '#fff3a1';
-    ctx.fillText(
-      actionLabel,
-      this.carActionRect.x + this.carActionRect.w * 0.5,
-      this.carActionRect.y + this.carActionRect.h * 0.5,
-    );
-    ctx.restore();
-
-    // 5 кнопок выбора цвета окраски
+    // 5 кнопок выбора цвета окраски с металлической фаской
     const colorRects = this.getColorRects();
     for (const item of colorRects) {
       const palette = CAR_COLOR_PALETTES[item.color];
@@ -679,7 +1126,15 @@ export class GarageScreen {
         (focus.kind === 'color' && focus.color === item.color) ||
         this.hoveredKey === `color:${item.color}`;
 
-      ctx.fillStyle = palette.bodyTop;
+      const swGrad = ctx.createLinearGradient(
+        item.rect.x,
+        item.rect.y,
+        item.rect.x,
+        item.rect.y + item.rect.h,
+      );
+      swGrad.addColorStop(0, palette.bodyTop);
+      swGrad.addColorStop(1, palette.bodySide);
+      ctx.fillStyle = swGrad;
       ctx.fillRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
 
       // Диагональный акцентный уголок
@@ -691,8 +1146,12 @@ export class GarageScreen {
       ctx.closePath();
       ctx.fill();
 
+      // Блик краски сверху
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.fillRect(item.rect.x + 2, item.rect.y + 2, item.rect.w - 4, 4);
+
       ctx.strokeStyle = isFocused ? '#ffffff' : isCurrentColor ? '#ffd633' : '#1f2937';
-      ctx.lineWidth = isFocused || isCurrentColor ? 3 : 1.5;
+      ctx.lineWidth = isFocused || isCurrentColor ? 2.8 : 1.5;
       ctx.strokeRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
     }
   }
@@ -707,11 +1166,14 @@ export class GarageScreen {
     const pw = 310;
     const ph = 138;
 
-    ctx.fillStyle = '#141219';
-    ctx.fillRect(px, py, pw, ph);
-    ctx.strokeStyle = '#9f3430';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(px, py, pw, ph);
+    this.drawBeveledPanel(ctx, px, py, pw, ph, {
+      fillTop: '#1c1824',
+      fillBottom: '#100d15',
+      borderColor: '#b93832',
+      borderWidth: 2,
+      rivets: true,
+      rivetRadius: 2.2,
+    });
 
     const activeEntry = getCarCatalogEntry(profile.activeCar);
     const computedStats = calculatePlayerCarStats(profile);
@@ -720,88 +1182,121 @@ export class GarageScreen {
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#ffd13b';
-    ctx.fillText(`ACTIVE: ${activeEntry.name}`, px + 12, py + 16);
+    ctx.fillText(`ACTIVE: ${activeEntry.name}`, px + 14, py + 17);
 
-    // 5 полосок итоговых физических характеристик (с учётом машины + апгрейдов + героя)
-    const rows: Array<{ label: string; value: number; min: number; max: number; color: string }> = [
-      { label: 'SPEED', value: computedStats.maxSpeed, min: 390, max: 560, color: '#f97316' },
-      { label: 'ACCEL', value: computedStats.acceleration, min: 480, max: 820, color: '#eab308' },
-      { label: 'GRIP', value: computedStats.lateralGrip, min: 2.8, max: 6.5, color: '#22c55e' },
-      { label: 'JUMP', value: computedStats.jumpImpulse, min: 250, max: 470, color: '#38bdf8' },
-      { label: 'ARMOR', value: computedStats.maxHp, min: 80, max: 260, color: '#a855f7' },
+    const rows: Array<{
+      label: string;
+      value: number;
+      min: number;
+      max: number;
+      colorStart: string;
+      colorEnd: string;
+    }> = [
+      {
+        label: 'SPEED',
+        value: computedStats.maxSpeed,
+        min: 390,
+        max: 560,
+        colorStart: '#c2410c',
+        colorEnd: '#fb923c',
+      },
+      {
+        label: 'ACCEL',
+        value: computedStats.acceleration,
+        min: 480,
+        max: 820,
+        colorStart: '#ca8a04',
+        colorEnd: '#facc15',
+      },
+      {
+        label: 'GRIP',
+        value: computedStats.lateralGrip,
+        min: 2.8,
+        max: 6.5,
+        colorStart: '#15803d',
+        colorEnd: '#4ade80',
+      },
+      {
+        label: 'JUMP',
+        value: computedStats.jumpImpulse,
+        min: 250,
+        max: 470,
+        colorStart: '#0369a1',
+        colorEnd: '#38bdf8',
+      },
+      {
+        label: 'ARMOR',
+        value: computedStats.maxHp,
+        min: 80,
+        max: 260,
+        colorStart: '#7e22ce',
+        colorEnd: '#c084fc',
+      },
     ];
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
-      const ry = py + 36 + i * 20;
+      const ry = py + 37 + i * 20;
       const ratio = Math.max(0.08, Math.min(1, (row.value - row.min) / (row.max - row.min)));
 
       ctx.font = 'bold 11px "Courier New", monospace';
       ctx.fillStyle = '#cbd5e1';
       ctx.textAlign = 'left';
-      ctx.fillText(row.label, px + 12, ry);
+      ctx.fillText(row.label, px + 14, ry);
 
       const barX = px + 68;
       const barW = 176;
-      const barH = 10;
-      ctx.fillStyle = '#1f2433';
-      ctx.fillRect(barX, ry - barH * 0.5, barW, barH);
-      ctx.fillStyle = row.color;
-      ctx.fillRect(barX + 1, ry - barH * 0.5 + 1, Math.round((barW - 2) * ratio), barH - 2);
+      const barH = 11;
+      const barY = ry - barH * 0.5;
+
+      // Утопленный канал полосы
+      ctx.fillStyle = '#0c101a';
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(barX, barY, barW, barH);
+
+      // Градиентное заполнение с верхним бликом
+      const fillW = Math.round((barW - 2) * ratio);
+      const barGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
+      barGrad.addColorStop(0, row.colorStart);
+      barGrad.addColorStop(1, row.colorEnd);
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.fillRect(barX + 1, barY + 1, fillW, 2.5);
+
+      // Мелкие риски шкалы
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      for (let t = 1; t < 5; t += 1) {
+        ctx.fillRect(barX + Math.round((barW * t) / 5), barY + 1, 1, barH - 2);
+      }
 
       ctx.textAlign = 'right';
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#f1f5f9';
       const displayVal = row.label === 'GRIP' ? row.value.toFixed(1) : String(Math.round(row.value));
-      ctx.fillText(displayVal, px + pw - 12, ry);
+      ctx.fillText(displayVal, px + pw - 14, ry);
     }
 
-    // Заметная кнопка START RACE
+    // Заметная индустриальная кнопка START RACE >> с hazard stripe
     const startSelected = focus.kind === 'start_race' || this.hoveredKey === 'start_race';
     const pulse = 0.5 + Math.sin(this.elapsedTime * 5) * 0.5;
-    const grad = ctx.createLinearGradient(
-      this.startRaceRect.x,
-      this.startRaceRect.y,
-      this.startRaceRect.x,
-      this.startRaceRect.y + this.startRaceRect.h,
-    );
-    grad.addColorStop(0, startSelected ? '#ea580c' : '#c2410c');
-    grad.addColorStop(1, startSelected ? '#991b1b' : '#7f1d1d');
+    const nextTrackLabel =
+      this.callbacks.getNextTrackLabel?.() ?? `${profile.progress.planetName} CIRCUIT`;
 
-    ctx.fillStyle = grad;
-    ctx.fillRect(
-      this.startRaceRect.x,
-      this.startRaceRect.y,
-      this.startRaceRect.w,
-      this.startRaceRect.h,
-    );
-    ctx.strokeStyle = startSelected
-      ? '#fff3a1'
-      : `rgba(255, 209, 59, ${(0.72 + pulse * 0.28).toFixed(2)})`;
-    ctx.lineWidth = startSelected ? 3.5 : 2.5;
-    ctx.strokeRect(
-      this.startRaceRect.x,
-      this.startRaceRect.y,
-      this.startRaceRect.w,
-      this.startRaceRect.h,
-    );
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '900 24px "Courier New", monospace';
-    ctx.fillStyle = '#fff3a1';
-    ctx.fillText(
-      'START RACE >>',
-      this.startRaceRect.x + this.startRaceRect.w * 0.5,
-      this.startRaceRect.y + 24,
-    );
-    ctx.font = 'bold 11px "Courier New", monospace';
-    ctx.fillStyle = '#fde68a';
-    const nextTrackLabel = this.callbacks.getNextTrackLabel?.() ?? `${profile.progress.planetName} CIRCUIT`;
-    ctx.fillText(
-      `4 LAPS  |  ${nextTrackLabel}`,
-      this.startRaceRect.x + this.startRaceRect.w * 0.5,
-      this.startRaceRect.y + 46,
-    );
+    this.drawMetallicButton(ctx, this.startRaceRect, {
+      label: 'START RACE >>',
+      subLabel: `4 LAPS  |  ${nextTrackLabel}`,
+      fillTop: startSelected ? '#ea580c' : '#c2410c',
+      fillBottom: startSelected ? '#991b1b' : '#7f1d1d',
+      borderColor: `rgba(255, 209, 59, ${(0.75 + pulse * 0.25).toFixed(2)})`,
+      textColor: '#fff3a1',
+      highlighted: startSelected,
+      fontSize: 22,
+      rivets: true,
+      hazardTrim: true,
+    });
   }
 
   private renderUpgradesRow(
@@ -824,60 +1319,130 @@ export class GarageScreen {
 
       ctx.save();
       if (!isMax && !canAfford) {
-        ctx.globalAlpha = 0.58;
+        ctx.globalAlpha = 0.62;
       }
 
-      ctx.fillStyle = isSelected ? '#2c181d' : '#17131a';
-      ctx.fillRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
-      ctx.strokeStyle = isSelected
-        ? '#ffd633'
-        : isMax
-          ? '#22c55e'
-          : canAfford
-            ? '#b91c1c'
-            : '#475569';
-      ctx.lineWidth = isSelected ? 2.8 : 1.8;
-      ctx.strokeRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
+      this.drawBeveledPanel(ctx, item.rect.x, item.rect.y, item.rect.w, item.rect.h, {
+        fillTop: isSelected ? '#361c24' : '#201926',
+        fillBottom: isSelected ? '#1f1016' : '#120f17',
+        borderColor: isSelected
+          ? '#ffd633'
+          : isMax
+            ? '#22c55e'
+            : canAfford
+              ? '#b93832'
+              : '#475569',
+        borderWidth: isSelected ? 2.6 : 1.8,
+        rivets: true,
+        rivetRadius: 2.0,
+      });
+
+      // Утопленный металлический слот с иконкой узла апгрейда
+      const iconBoxX = item.rect.x + 11;
+      const iconBoxY = item.rect.y + 8;
+      const iconBoxSize = 22;
+      this.drawBeveledPanel(ctx, iconBoxX, iconBoxY, iconBoxSize, iconBoxSize, {
+        fillTop: '#0d1018',
+        fillBottom: '#1c2233',
+        borderColor: isMax ? '#22c55e' : '#64748b',
+        borderWidth: 1.2,
+        inset: true,
+      });
+      drawUpgradeIcon(
+        ctx,
+        item.key,
+        iconBoxX + iconBoxSize * 0.5,
+        iconBoxY + iconBoxSize * 0.5,
+        0.82,
+      );
 
       // Заголовок и уровень
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.font = 'bold 15px "Courier New", monospace';
+      ctx.font = 'bold 14px "Courier New", monospace';
       ctx.fillStyle = '#fff3a1';
-      ctx.fillText(cfg.label, item.rect.x + 12, item.rect.y + 18);
+      ctx.fillText(cfg.label, item.rect.x + 39, item.rect.y + 19);
 
       ctx.textAlign = 'right';
       ctx.font = 'bold 12px "Courier New", monospace';
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText(`LV ${level}/${UPGRADE_MAX_LEVEL}`, item.rect.x + item.rect.w - 12, item.rect.y + 18);
+      ctx.fillStyle = isMax ? '#4ade80' : '#cbd5e1';
+      ctx.fillText(
+        `LV ${level}/${UPGRADE_MAX_LEVEL}`,
+        item.rect.x + item.rect.w - 11,
+        item.rect.y + 19,
+      );
 
-      // Сегментированная 5-уровневая шкала
+      // 5 глубоко утопленных слотов с высококонтрастными объёмными сегментами
       const segCount = UPGRADE_MAX_LEVEL;
       const segGap = 5;
-      const barPad = 12;
+      const barPad = 11;
       const segW = Math.floor((item.rect.w - barPad * 2 - segGap * (segCount - 1)) / segCount);
-      const segY = item.rect.y + 34;
-      const segH = 16;
+      const segY = item.rect.y + 35;
+      const segH = 18;
 
       for (let s = 0; s < segCount; s += 1) {
         const sx = item.rect.x + barPad + s * (segW + segGap);
         const filled = s < level;
-        ctx.fillStyle = filled ? '#ff9d1c' : '#262936';
+
+        // Глубокая тень слота
+        ctx.fillStyle = '#0a0d14';
         ctx.fillRect(sx, segY, segW, segH);
-        ctx.strokeStyle = filled ? '#fde047' : '#3f4556';
-        ctx.lineWidth = 1;
+
+        if (filled) {
+          const segGrad = ctx.createLinearGradient(sx, segY, sx, segY + segH);
+          if (isMax) {
+            segGrad.addColorStop(0, '#4ade80');
+            segGrad.addColorStop(0.55, '#16a34a');
+            segGrad.addColorStop(1, '#14532d');
+          } else {
+            // Градация от янтарно-оранжевого к ярко-золотому по мере роста уровня
+            const ratio = s / Math.max(1, segCount - 1);
+            segGrad.addColorStop(0, ratio > 0.5 ? '#fef08a' : '#fdba74');
+            segGrad.addColorStop(0.5, ratio > 0.5 ? '#f59e0b' : '#f97316');
+            segGrad.addColorStop(1, '#9a3412');
+          }
+          ctx.fillStyle = segGrad;
+          ctx.fillRect(sx + 1, segY + 1, segW - 2, segH - 2);
+
+          // Объёмный верхний блик сегмента
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+          ctx.fillRect(sx + 2, segY + 2, segW - 4, 3);
+        } else {
+          // Внутренняя фаска пустого слота
+          ctx.fillStyle = '#191e2b';
+          ctx.fillRect(sx + 1, segY + 2, segW - 2, segH - 3);
+        }
+
+        ctx.strokeStyle = filled ? (isMax ? '#86efac' : '#fde047') : '#334155';
+        ctx.lineWidth = 1.1;
         ctx.strokeRect(sx, segY, segW, segH);
       }
 
-      // Цена или MAXED
+      // Нижняя плашка цены / MAXED OUT
+      const priceX = item.rect.x + 11;
+      const priceY = item.rect.y + 59;
+      const priceW = item.rect.w - 22;
+      const priceH = 21;
+      this.drawBeveledPanel(ctx, priceX, priceY, priceW, priceH, {
+        fillTop: isMax ? '#14532d' : canAfford ? '#1c2433' : '#18141d',
+        fillBottom: isMax ? '#0b2e19' : '#0f131c',
+        borderColor: isMax ? '#22c55e' : canAfford ? '#475569' : '#3f2a30',
+        borderWidth: 1.1,
+        inset: true,
+      });
+
       ctx.textAlign = 'center';
-      ctx.font = 'bold 14px "Courier New", monospace';
+      ctx.font = 'bold 13px "Courier New", monospace';
       if (isMax) {
-        ctx.fillStyle = '#4ade80';
-        ctx.fillText('MAXED OUT', item.rect.x + item.rect.w * 0.5, item.rect.y + 68);
+        ctx.fillStyle = '#86efac';
+        ctx.fillText('MAXED OUT', item.rect.x + item.rect.w * 0.5, priceY + priceH * 0.5 + 0.5);
       } else {
         ctx.fillStyle = canAfford ? '#4ade80' : '#f87171';
-        ctx.fillText(`UPGRADE  ${formatMoney(cost)}`, item.rect.x + item.rect.w * 0.5, item.rect.y + 68);
+        ctx.fillText(
+          `UPGRADE  ${formatMoney(cost)}`,
+          item.rect.x + item.rect.w * 0.5,
+          priceY + priceH * 0.5 + 0.5,
+        );
       }
 
       ctx.restore();
@@ -893,6 +1458,7 @@ export class GarageScreen {
 
     for (const item of rects) {
       const cfg = AMMO_SHOP_CONFIG[item.key];
+      const palette = AMMO_VISUAL_PALETTES[item.key];
       const count = profile.ammoStock[item.key];
       const isFull = count >= cfg.maxLimit;
       const canAfford = !isFull && profile.money >= cfg.cost;
@@ -902,60 +1468,118 @@ export class GarageScreen {
 
       ctx.save();
       if (!isFull && !canAfford) {
-        ctx.globalAlpha = 0.58;
+        ctx.globalAlpha = 0.62;
       }
 
-      ctx.fillStyle = isSelected ? '#1d2233' : '#15141c';
-      ctx.fillRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
-      ctx.strokeStyle = isSelected
-        ? '#ffd633'
-        : isFull
-          ? '#38bdf8'
-          : canAfford
-            ? '#ca8a04'
-            : '#475569';
-      ctx.lineWidth = isSelected ? 2.8 : 1.8;
-      ctx.strokeRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
+      this.drawBeveledPanel(ctx, item.rect.x, item.rect.y, item.rect.w, item.rect.h, {
+        fillTop: isSelected ? '#23283d' : '#1a1b26',
+        fillBottom: isSelected ? '#131724' : '#101118',
+        borderColor: isSelected
+          ? '#ffd633'
+          : isFull
+            ? palette.border
+            : canAfford
+              ? '#ca8a04'
+              : '#475569',
+        borderWidth: isSelected ? 2.6 : 1.8,
+        rivets: true,
+        rivetRadius: 1.9,
+      });
 
-      // Название и счётчик зарядов
+      // Металлический медальон с процедурной иконкой боеприпаса слева
+      const medalX = item.rect.x + 10;
+      const medalY = item.rect.y + 11;
+      const medalW = 36;
+      const medalH = 38;
+      this.drawBeveledPanel(ctx, medalX, medalY, medalW, medalH, {
+        fillTop: '#0d1018',
+        fillBottom: '#1e2436',
+        borderColor: palette.border,
+        borderWidth: 1.4,
+        inset: true,
+      });
+      drawAmmoIcon(
+        ctx,
+        item.key,
+        medalX + medalW * 0.5,
+        medalY + medalH * 0.5,
+        1.05,
+      );
+
+      // Правая область карточки (заголовок + 7 ячеек зарядов)
+      const contentX = medalX + medalW + 9;
+      const contentRight = item.rect.x + item.rect.w - 10;
+      const contentW = contentRight - contentX;
+
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.font = 'bold 14px "Courier New", monospace';
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillText(cfg.label, item.rect.x + 12, item.rect.y + 18);
+      ctx.font = 'bold 13px "Courier New", monospace';
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillText(cfg.label, contentX, item.rect.y + 18);
 
       ctx.textAlign = 'right';
-      ctx.font = 'bold 14px "Courier New", monospace';
-      ctx.fillStyle = '#ffe066';
-      ctx.fillText(`${count}/${cfg.maxLimit}`, item.rect.x + item.rect.w - 12, item.rect.y + 18);
+      ctx.font = 'bold 13px "Courier New", monospace';
+      ctx.fillStyle = palette.highlight;
+      ctx.fillText(`${count}/${cfg.maxLimit}`, contentRight, item.rect.y + 18);
 
-      // 7 ячеек зарядов
+      // 7 объёмных контрастных ячеек зарядов в уникальном цвете типа боеприпаса
       const segCount = cfg.maxLimit;
-      const segGap = 4;
-      const barPad = 12;
-      const segW = Math.floor((item.rect.w - barPad * 2 - segGap * (segCount - 1)) / segCount);
-      const segY = item.rect.y + 33;
-      const segH = 14;
+      const segGap = 3;
+      const segW = Math.floor((contentW - segGap * (segCount - 1)) / segCount);
+      const segY = item.rect.y + 30;
+      const segH = 18;
 
       for (let s = 0; s < segCount; s += 1) {
-        const sx = item.rect.x + barPad + s * (segW + segGap);
+        const sx = contentX + s * (segW + segGap);
         const filled = s < count;
-        ctx.fillStyle = filled ? '#38bdf8' : '#232836';
+
+        ctx.fillStyle = '#090d16';
         ctx.fillRect(sx, segY, segW, segH);
+
+        if (filled) {
+          const cellGrad = ctx.createLinearGradient(sx, segY, sx, segY + segH);
+          cellGrad.addColorStop(0, palette.fillEnd);
+          cellGrad.addColorStop(1, palette.fillStart);
+          ctx.fillStyle = cellGrad;
+          ctx.fillRect(sx + 1, segY + 1, segW - 2, segH - 2);
+
+          // Верхний блик заряда
+          ctx.fillStyle = palette.highlight;
+          ctx.fillRect(sx + 2, segY + 2, segW - 4, 2.5);
+        } else {
+          ctx.fillStyle = '#181e2c';
+          ctx.fillRect(sx + 1, segY + 2, segW - 2, segH - 3);
+        }
+
+        ctx.strokeStyle = filled ? palette.border : '#2d3748';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx, segY, segW, segH);
       }
 
-      // Цена пополнения
+      // Нижняя плашка пополнения
+      const btnX = item.rect.x + 10;
+      const btnY = item.rect.y + 56;
+      const btnW = item.rect.w - 20;
+      const btnH = 20;
+      this.drawBeveledPanel(ctx, btnX, btnY, btnW, btnH, {
+        fillTop: isFull ? '#12263a' : canAfford ? '#1c2433' : '#18141d',
+        fillBottom: '#0d111a',
+        borderColor: isFull ? palette.border : canAfford ? '#475569' : '#3f2a30',
+        borderWidth: 1.1,
+        inset: true,
+      });
+
       ctx.textAlign = 'center';
-      ctx.font = 'bold 13px "Courier New", monospace';
+      ctx.font = 'bold 12px "Courier New", monospace';
       if (isFull) {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillText('STOCK FULL', item.rect.x + item.rect.w * 0.5, item.rect.y + 66);
+        ctx.fillStyle = palette.highlight;
+        ctx.fillText('STOCK FULL', item.rect.x + item.rect.w * 0.5, btnY + btnH * 0.5 + 0.5);
       } else {
         ctx.fillStyle = canAfford ? '#4ade80' : '#f87171';
         ctx.fillText(
           `BUY +${cfg.packSize}  ${formatMoney(cfg.cost)}`,
           item.rect.x + item.rect.w * 0.5,
-          item.rect.y + 66,
+          btnY + btnH * 0.5 + 0.5,
         );
       }
 
@@ -964,46 +1588,28 @@ export class GarageScreen {
   }
 
   private renderFooterBar(ctx: CanvasRenderingContext2D): void {
+    this.drawBeveledPanel(ctx, 20, 512, 920, 21, {
+      fillTop: '#14111a',
+      fillBottom: '#0c0a10',
+      borderColor: '#4c262a',
+      borderWidth: 1.2,
+      inset: true,
+    });
+
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 12px "Courier New", monospace';
+    ctx.font = 'bold 11px "Courier New", monospace';
     if (this.statusTimer > 0 && this.statusMessage) {
       ctx.fillStyle = this.statusIsError ? '#fca5a5' : '#fde047';
-      ctx.fillText(this.statusMessage, 24, 524);
+      ctx.fillText(`> ${this.statusMessage}`, 30, 523);
     } else {
       ctx.fillStyle = '#cbd5e1';
-      ctx.fillText('GARAGE: CLICK ITEMS OR USE ARROWS + ENTER', 24, 524);
+      ctx.fillText('> GARAGE: CLICK ITEMS OR USE ARROWS + ENTER', 30, 523);
     }
 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('ESC: MAIN MENU', this.canvasWidth - 24, 524);
-  }
-
-  private renderSmallButton(
-    ctx: CanvasRenderingContext2D,
-    rect: Rect,
-    label: string,
-    highlighted: boolean,
-    enabled: boolean,
-    fontSize: number,
-  ): void {
-    ctx.save();
-    if (!enabled) {
-      ctx.globalAlpha = 0.4;
-    }
-    ctx.fillStyle = highlighted ? '#991b1b' : '#261d28';
-    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-    ctx.strokeStyle = highlighted ? '#ffd633' : '#64748b';
-    ctx.lineWidth = highlighted ? 2.5 : 1.5;
-    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `900 ${fontSize}px "Courier New", monospace`;
-    ctx.fillStyle = highlighted ? '#fff3a1' : '#e2e8f0';
-    ctx.fillText(label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-    ctx.restore();
+    ctx.fillText('ESC: MAIN MENU', this.canvasWidth - 30, 523);
   }
 
   private buildPreviewCar(

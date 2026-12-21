@@ -124,12 +124,15 @@ function sanitizeProgress(raw: unknown): DivisionProgress {
       ? raw.planetName.trim().slice(0, 24)
       : fallback.planetName;
 
+  const racesTotal = clampInt(raw.racesTotal, 1, 20, fallback.racesTotal);
+  const racesRun = clampInt(raw.racesRun, 0, racesTotal, fallback.racesRun);
+
   return {
     planetIndex: clampInt(raw.planetIndex, 0, 10, fallback.planetIndex),
     planetName,
     division,
-    racesRun: clampInt(raw.racesRun, 0, 999, fallback.racesRun),
-    racesTotal: clampInt(raw.racesTotal, 1, 20, fallback.racesTotal),
+    racesRun,
+    racesTotal,
     score: clampInt(raw.score, 0, 999999, fallback.score),
     scoreNeeded: clampInt(raw.scoreNeeded, 100, 999999, fallback.scoreNeeded),
   };

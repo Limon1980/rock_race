@@ -373,8 +373,9 @@ export class RaceResultsScreen {
 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#e2e8f0';
+    const displayRacesRun = Math.min(snap.racesTotal, Math.max(0, snap.racesRun));
     ctx.fillText(
-      `RACES RUN: ${snap.racesRun} / ${snap.racesTotal}    |    SCORE: ${snap.score} / ${snap.scoreNeeded}`,
+      `RACES RUN: ${displayRacesRun} / ${snap.racesTotal}    |    SCORE: ${snap.score} / ${snap.scoreNeeded}`,
       progX + progW - 16,
       progY + 22,
     );
