@@ -24,6 +24,50 @@ import {
 
 export type { LocalPoint3 };
 
+export type CarRenderDetail = 'race' | 'showcase';
+
+export interface CarRenderOptions {
+  detail?: CarRenderDetail;
+}
+
+const RACE_WHEEL_SEGMENTS = 10;
+const SHOWCASE_WHEEL_SEGMENTS = 14;
+
+let airBladeGlowSprite: HTMLCanvasElement | null = null;
+
+/**
+ * Лениво создаёт offscreen-спрайт антиграв-свечения Air Blade (96×96),
+ * заменяя createRadialGradient на каждом кадре.
+ */
+function getAirBladeGlowSprite(): HTMLCanvasElement | null {
+  if (airBladeGlowSprite) {
+    return airBladeGlowSprite;
+  }
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const size = 96;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const gCtx = canvas.getContext('2d');
+  if (!gCtx) {
+    return null;
+  }
+  const half = size * 0.5;
+  const grad = gCtx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0, 'rgba(0, 245, 212, 0.52)');
+  grad.addColorStop(0.55, 'rgba(0, 195, 255, 0.25)');
+  grad.addColorStop(1, 'rgba(0, 180, 255, 0)');
+  gCtx.fillStyle = grad;
+  gCtx.beginPath();
+  gCtx.arc(half, half, half, 0, Math.PI * 2);
+  gCtx.fill();
+
+  airBladeGlowSprite = canvas;
+  return canvas;
+}
+
 const VISUAL_PITCH_BOOST = 1.15;
 const VISUAL_PITCH_MIN = -0.46;
 const VISUAL_PITCH_MAX = 0.54;
@@ -414,30 +458,27 @@ function renderGroundShadows(ctx: CanvasRenderingContext2D, t: CarTransform): vo
   ];
   fillPoly(ctx, shadowPts, `rgba(0, 0, 0, ${shadowAlpha.toFixed(2)})`);
 
-  // 2. Антиграв-свечение для Air Blade (1 radialGradient + 2 пульсирующих кольца)
+  // 2. Антиграв-свечение для Air Blade (кэшированный offscreen-спрайт + 2 пульсирующих кольца)
   if (t.car.classId === 'air_blade') {
     const pulse = 0.72 + Math.sin(t.timeSec * 8.5) * 0.28;
     const hoverCenter = projectGround(t, -2, 0, 1.2);
     const glowRx = 25 * shadowScale;
     const glowRy = 13 * shadowScale;
 
-    const grad = ctx.createRadialGradient(
-      hoverCenter.x,
-      hoverCenter.y,
-      2,
-      hoverCenter.x,
-      hoverCenter.y,
-      glowRx * 1.15,
-    );
-    grad.addColorStop(0, `rgba(0, 245, 212, ${(0.44 * pulse * shadowScale).toFixed(2)})`);
-    grad.addColorStop(0.55, `rgba(0, 195, 255, ${(0.22 * pulse * shadowScale).toFixed(2)})`);
-    grad.addColorStop(1, 'rgba(0, 180, 255, 0)');
-
-    ctx.save();
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(hoverCenter.x, hoverCenter.y, glowRx * 1.15, glowRy * 1.15, 0, 0, Math.PI * 2);
-    ctx.fill();
+    const prevAlpha = ctx.globalAlpha;
+    const sprite = getAirBladeGlowSprite();
+    if (sprite) {
+      const rx = glowRx * 1.15;
+      const ry = glowRy * 1.15;
+      ctx.globalAlpha = prevAlpha * Math.max(0, Math.min(1, pulse * shadowScale));
+      ctx.drawImage(sprite, hoverCenter.x - rx, hoverCenter.y - ry, rx * 2, ry * 2);
+      ctx.globalAlpha = prevAlpha;
+    } else {
+      ctx.fillStyle = `rgba(0, 220, 230, ${(0.24 * pulse * shadowScale).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(hoverCenter.x, hoverCenter.y, glowRx * 1.1, glowRy * 1.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.strokeStyle = `rgba(114, 239, 221, ${(0.68 * pulse * shadowScale).toFixed(2)})`;
     ctx.lineWidth = 1.6;
@@ -450,7 +491,6 @@ function renderGroundShadows(ctx: CanvasRenderingContext2D, t: CarTransform): vo
     ctx.beginPath();
     ctx.ellipse(hoverCenter.x, hoverCenter.y, glowRx * 0.42, glowRy * 0.42, 0, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.restore();
     return;
   }
 
@@ -2497,11 +2537,20 @@ export function renderCar(
   camera: Vec2,
   viewportCenter: Vec2,
   timeSec = 0,
+  options?: CarRenderOptions,
 ): void {
-  if (car.isDestroyed) {
+  if (
+    car.isDestroyed ||
+    !Number.isFinite(car.pos.x) ||
+    !Number.isFinite(car.pos.y) ||
+    !Number.isFinite(car.pos.z) ||
+    !Number.isFinite(car.angle)
+  ) {
     return;
   }
 
+  const isShowcase = options?.detail === 'showcase';
+  const wheelSegments = isShowcase ? SHOWCASE_WHEEL_SEGMENTS : RACE_WHEEL_SEGMENTS;
   const palette = CAR_COLOR_PALETTES[car.color];
   const bodyColors = BODY_PRISM_COLORS[car.color];
   const cosA = Math.cos(car.angle);
@@ -2529,6 +2578,8 @@ export function renderCar(
     camera,
     viewportCenter,
     timeSec,
+    wheelSegments,
+    isShowcase,
   };
 
   // 1. Общая тень и контактные тени колёс / гусениц или антиграв-свечение строго на полотне
@@ -2544,6 +2595,9 @@ export function renderCar(
   drawHeadlightBeamsOnGround(ctx, transform, beamFrontX, beamYOffset, 34, beamColor);
 
   ctx.save();
+  // Выставляем round один раз на всю машину, чтобы drawLocalTube не делал лишние save/restore
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
   if (car.invulnerableTimer > 0) {
     const blinkLow = Math.floor(car.invulnerableTimer * 16) % 2 === 0;
     ctx.globalAlpha = blinkLow ? 0.35 : 0.95;

@@ -417,7 +417,9 @@ export class VictoryScreen {
     ctx.save();
     ctx.translate(carCx, ovalCy - 3);
     ctx.scale(1.5, 1.5);
-    renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime);
+    renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime, {
+      detail: 'showcase',
+    });
     ctx.restore();
   }
 

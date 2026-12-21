@@ -125,6 +125,12 @@ export class GarageScreen {
   private focusCol = 3; // По умолчанию фокус на START RACE
   private hoveredKey: string | null = null;
 
+  // Offscreen-кэши статического фона, спрайта заклёпки и вертикальных градиентов панелей
+  private staticBgCanvas: HTMLCanvasElement | null = null;
+  private rivetSprite: HTMLCanvasElement | null = null;
+  private gradCache = new Map<string, CanvasGradient>();
+  private gradCacheCtx: CanvasRenderingContext2D | null = null;
+
   // Фиксированные прямоугольники интерактивных элементов в логической сетке 960×540
   private readonly menuBtnRect: Rect = { x: 856, y: 22, w: 78, h: 25 };
   private readonly muteBtnRect: Rect = { x: 856, y: 51, w: 78, h: 25 };
@@ -158,6 +164,16 @@ export class GarageScreen {
 
   public onExit(): void {
     this.input.setPointerCursor(false);
+  }
+
+  /**
+   * Сбрасывает кэши offscreen-буферов и градиентов (например, после contextrestored).
+   */
+  public invalidateCache(): void {
+    this.staticBgCanvas = null;
+    this.rivetSprite = null;
+    this.gradCache.clear();
+    this.gradCacheCtx = null;
   }
 
   private getColorRects(): Array<{ color: CarColorId; rect: Rect }> {
@@ -385,16 +401,21 @@ export class GarageScreen {
     const profile = state.profile;
     const focus = this.getCurrentFocusItem();
 
-    // 1. Многослойный индустриальный металлический фон с фактурой, швами и заклёпками
-    this.renderIndustrialBackground(ctx, w, h);
+    // 1. Предрендеренный статический слой (индустриальный фон, рамки, решётка, прожекторы, подиум)
+    const staticBg = this.ensureStaticBgCanvas();
+    if (staticBg) {
+      ctx.drawImage(staticBg, 0, 0);
+    } else {
+      this.renderStaticLayer(ctx, w, h);
+    }
 
-    // 2. Верхняя консоль: портрет, MONEY, PLANET/DIVISION + RACES RUN LEDs, SCORE
+    // 2. Верхняя консоль: динамические данные пилота, MONEY, PLANET/DIVISION + LEDs, SCORE
     this.renderTopBar(ctx, profile);
 
-    // 3. Шоурум с прожекторами, объёмным вращающимся подиумом и 5 цветами
+    // 3. Шоурум: вращающиеся метки подиума, 3D-машина (showcase), кнопки и 5 цветов
     this.renderShowcase(ctx, profile, focus);
 
-    // 4. Правая панель статов активной машины и кнопка START RACE >>
+    // 4. Правая панель: полосы статов активной машины и кнопка START RACE >>
     this.renderStatsAndStartPanel(ctx, profile, focus);
 
     // 5. Карточки апгрейдов и боеприпасов
@@ -403,6 +424,296 @@ export class GarageScreen {
 
     // 6. Нижняя строка статуса
     this.renderFooterBar(ctx);
+  }
+
+  /**
+   * Лениво создаёт offscreen-спрайт металлической заклёпки (24×24),
+   * исключая ~60+ вызовов createRadialGradient каждый кадр.
+   */
+  private ensureRivetSprite(): HTMLCanvasElement | null {
+    if (this.rivetSprite) {
+      return this.rivetSprite;
+    }
+    if (typeof document === 'undefined') {
+      return null;
+    }
+
+    const size = 24;
+    const sprite = document.createElement('canvas');
+    sprite.width = size;
+    sprite.height = size;
+    const sCtx = sprite.getContext('2d');
+    if (!sCtx) {
+      return null;
+    }
+
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const radius = 8.5;
+
+    // Тёмная лунка под заклёпкой
+    sCtx.beginPath();
+    sCtx.arc(cx + 1.2, cy + 1.5, radius + 1.2, 0, Math.PI * 2);
+    sCtx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+    sCtx.fill();
+
+    // Металлическая шляпка с радиальным градиентом (создаётся 1 раз за сессию)
+    const grad = sCtx.createRadialGradient(
+      cx - radius * 0.35,
+      cy - radius * 0.35,
+      radius * 0.15,
+      cx,
+      cy,
+      radius,
+    );
+    grad.addColorStop(0, '#f1f5f9');
+    grad.addColorStop(0.45, '#94a3b8');
+    grad.addColorStop(1, '#334155');
+    sCtx.beginPath();
+    sCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+    sCtx.fillStyle = grad;
+    sCtx.fill();
+
+    sCtx.strokeStyle = '#0f172a';
+    sCtx.lineWidth = 1.8;
+    sCtx.stroke();
+
+    this.rivetSprite = sprite;
+    return sprite;
+  }
+
+  /**
+   * Возвращает кэшированный вертикальный градиент для указанного контекста и диапазона Y.
+   */
+  private getVerticalGradient(
+    ctx: CanvasRenderingContext2D,
+    y: number,
+    h: number,
+    fillTop: string,
+    fillBottom: string,
+  ): CanvasGradient {
+    if (this.gradCacheCtx !== ctx) {
+      this.gradCache.clear();
+      this.gradCacheCtx = ctx;
+    }
+    const key = `${y}|${h}|${fillTop}|${fillBottom}`;
+    let grad = this.gradCache.get(key);
+    if (!grad) {
+      if (this.gradCache.size > 128) {
+        this.gradCache.clear();
+      }
+      grad = ctx.createLinearGradient(0, y, 0, y + h);
+      grad.addColorStop(0, fillTop);
+      grad.addColorStop(1, fillBottom);
+      this.gradCache.set(key, grad);
+    }
+    return grad;
+  }
+
+  /**
+   * Лениво строит offscreen-кэш всего статического оформления Гаража (960×540).
+   */
+  private ensureStaticBgCanvas(): HTMLCanvasElement | null {
+    if (this.staticBgCanvas) {
+      return this.staticBgCanvas;
+    }
+    if (typeof document === 'undefined') {
+      return null;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = this.canvasWidth;
+    canvas.height = this.canvasHeight;
+    const bgCtx = canvas.getContext('2d');
+    if (!bgCtx) {
+      return null;
+    }
+
+    this.renderStaticLayer(bgCtx, this.canvasWidth, this.canvasHeight);
+    this.staticBgCanvas = canvas;
+    return canvas;
+  }
+
+  /**
+   * Отрисовывает все статические элементы Гаража (вызывается 1 раз при прогреве offscreen-кэша).
+   */
+  private renderStaticLayer(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    // 1. Индустриальный металлический фон, швы и периметральные заклёпки
+    this.renderIndustrialBackground(ctx, w, h);
+
+    // 2. Статическая рама верхней консоли, hazard stripe и 3 вдавленных дисплея
+    this.drawBeveledPanel(ctx, 20, 16, 920, 68, {
+      fillTop: '#211c27',
+      fillBottom: '#120f16',
+      borderColor: '#b93832',
+      borderWidth: 2,
+      rivets: true,
+      rivetRadius: 2.2,
+    });
+    this.drawHazardStripe(ctx, 24, 18, 912, 3, 7);
+
+    this.drawBeveledPanel(ctx, 268, 24, 176, 52, {
+      fillTop: '#16141d',
+      fillBottom: '#231f2c',
+      borderColor: '#4b4459',
+      borderWidth: 1.5,
+      inset: true,
+    });
+    this.drawBeveledPanel(ctx, 452, 24, 200, 52, {
+      fillTop: '#16141d',
+      fillBottom: '#231f2c',
+      borderColor: '#4b4459',
+      borderWidth: 1.5,
+      inset: true,
+    });
+    this.drawBeveledPanel(ctx, 660, 24, 186, 52, {
+      fillTop: '#16141d',
+      fillBottom: '#231f2c',
+      borderColor: '#4b4459',
+      borderWidth: 1.5,
+      inset: true,
+    });
+
+    // 3. Главная ниша шоурума, отсек подиума, решётка, 3 конуса прожекторов и статическая основа подиума
+    this.drawBeveledPanel(ctx, 20, 94, 592, 214, {
+      fillTop: '#1b1722',
+      fillBottom: '#100d14',
+      borderColor: '#b93832',
+      borderWidth: 2,
+      rivets: true,
+      rivetRadius: 2.4,
+    });
+
+    const bayX = 74;
+    const bayY = 122;
+    const bayW = 248;
+    const bayH = 176;
+    this.drawBeveledPanel(ctx, bayX, bayY, bayW, bayH, {
+      fillTop: '#11141f',
+      fillBottom: '#08090f',
+      borderColor: '#3a3f52',
+      borderWidth: 1.5,
+      inset: true,
+    });
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bayX + 2, bayY + 2, bayW - 4, bayH - 4);
+    ctx.clip();
+
+    // Индустриальная металлическая решётка на задней стенке
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let gx = bayX + 16; gx < bayX + bayW; gx += 16) {
+      ctx.moveTo(gx, bayY + 14);
+      ctx.lineTo(gx, bayY + bayH);
+    }
+    for (let gy = bayY + 24; gy < bayY + bayH; gy += 16) {
+      ctx.moveTo(bayX, gy);
+      ctx.lineTo(bayX + bayW, gy);
+    }
+    ctx.stroke();
+
+    // Верхняя балка прожекторов и 3 направленных конуса света
+    const podiumX = 198;
+    const podiumY = 216;
+    const lampXs = [bayX + 52, podiumX, bayX + bayW - 52];
+
+    for (let i = 0; i < lampXs.length; i += 1) {
+      const lx = lampXs[i];
+      const isCenter = i === 1;
+      const coneGrad = ctx.createLinearGradient(lx, bayY + 8, podiumX, podiumY + 46);
+      if (isCenter) {
+        coneGrad.addColorStop(0, 'rgba(255, 224, 102, 0.30)');
+        coneGrad.addColorStop(0.55, 'rgba(255, 196, 61, 0.13)');
+        coneGrad.addColorStop(1, 'rgba(255, 196, 61, 0)');
+      } else {
+        coneGrad.addColorStop(0, 'rgba(186, 230, 253, 0.18)');
+        coneGrad.addColorStop(0.6, 'rgba(125, 211, 252, 0.06)');
+        coneGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      }
+
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.moveTo(lx - 6, bayY + 10);
+      ctx.lineTo(lx + 6, bayY + 10);
+      ctx.lineTo(podiumX + (isCenter ? 78 : (i === 0 ? 40 : 108)), podiumY + 52);
+      ctx.lineTo(podiumX - (isCenter ? 78 : (i === 0 ? 108 : 40)), podiumY + 52);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Металлическая балка со светильниками сверху
+    ctx.fillStyle = '#252a38';
+    ctx.fillRect(bayX + 2, bayY + 2, bayW - 4, 10);
+    for (let i = 0; i < lampXs.length; i += 1) {
+      const lx = lampXs[i];
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(lx - 8, bayY + 4, 16, 6);
+      ctx.fillStyle = i === 1 ? '#fef08a' : '#e0f2fe';
+      ctx.fillRect(lx - 5, bayY + 9, 10, 3);
+    }
+
+    // Статическая часть подиума-турнтейбла (тень, боковина, верхний диск и внутреннее кольцо)
+    const podiumCy = podiumY + 22;
+    const rx = 94;
+    const ry = 34;
+    const skirtH = 11;
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy + skirtH + 3, rx + 8, ry + 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const skirtGrad = ctx.createLinearGradient(podiumX - rx, podiumCy, podiumX + rx, podiumCy);
+    skirtGrad.addColorStop(0, '#1e2433');
+    skirtGrad.addColorStop(0.35, '#475569');
+    skirtGrad.addColorStop(0.7, '#1f2937');
+    skirtGrad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = skirtGrad;
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy + skirtH, rx, ry, 0, 0, Math.PI);
+    ctx.lineTo(podiumX - rx, podiumCy);
+    ctx.ellipse(podiumX, podiumCy, rx, ry, 0, Math.PI, 0, true);
+    ctx.closePath();
+    ctx.fill();
+
+    const deckGrad = ctx.createRadialGradient(podiumX, podiumCy - 8, 8, podiumX, podiumCy, rx);
+    deckGrad.addColorStop(0, '#475569');
+    deckGrad.addColorStop(0.6, '#272c3a');
+    deckGrad.addColorStop(1, '#141722');
+    ctx.fillStyle = deckGrad;
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(podiumX, podiumCy, rx * 0.68, ry * 0.68, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+
+    // 4. Статическая правая панель статов
+    this.drawBeveledPanel(ctx, 626, 94, 310, 138, {
+      fillTop: '#1c1824',
+      fillBottom: '#100d15',
+      borderColor: '#b93832',
+      borderWidth: 2,
+      rivets: true,
+      rivetRadius: 2.2,
+    });
+
+    // 5. Статическая нижняя панель статуса
+    this.drawBeveledPanel(ctx, 20, 512, 920, 21, {
+      fillTop: '#14111a',
+      fillBottom: '#0c0a10',
+      borderColor: '#4c262a',
+      borderWidth: 1.2,
+      inset: true,
+    });
   }
 
   // ===========================================================================
@@ -522,10 +833,7 @@ export class GarageScreen {
     h: number,
     options: BeveledPanelOptions,
   ): void {
-    const grad = ctx.createLinearGradient(x, y, x, y + h);
-    grad.addColorStop(0, options.fillTop);
-    grad.addColorStop(1, options.fillBottom);
-    ctx.fillStyle = grad;
+    ctx.fillStyle = this.getVerticalGradient(ctx, y, h, options.fillTop, options.fillBottom);
     ctx.fillRect(x, y, w, h);
 
     // Внутренний 3D-кант (выпуклый или вдавленный)
@@ -572,29 +880,25 @@ export class GarageScreen {
     cy: number,
     radius: number,
   ): void {
-    // Тёмная лунка под заклёпкой
+    const sprite = this.ensureRivetSprite();
+    if (sprite) {
+      // Масштабируем предрендеренный спрайт 24×24 (радиус шляпки в спрайте = 8.5)
+      const scale = radius / 8.5;
+      const drawSize = sprite.width * scale;
+      ctx.drawImage(sprite, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
+      return;
+    }
+
+    // Безопасный fallback без градиента, если offscreen-контекст недоступен
     ctx.beginPath();
     ctx.arc(cx + 0.6, cy + 0.8, radius + 0.6, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
     ctx.fill();
 
-    // Металлическая шляпка с радиальным градиентом
-    const grad = ctx.createRadialGradient(
-      cx - radius * 0.35,
-      cy - radius * 0.35,
-      radius * 0.15,
-      cx,
-      cy,
-      radius,
-    );
-    grad.addColorStop(0, '#f1f5f9');
-    grad.addColorStop(0.45, '#94a3b8');
-    grad.addColorStop(1, '#334155');
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = grad;
+    ctx.fillStyle = '#94a3b8';
     ctx.fill();
-
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 0.9;
     ctx.stroke();
@@ -691,20 +995,7 @@ export class GarageScreen {
     const hero = getHeroDefinition(profile.heroId);
     const prog = profile.progress;
 
-    // Основная тёмная металлическая консоль
-    this.drawBeveledPanel(ctx, 20, 16, 920, 68, {
-      fillTop: '#211c27',
-      fillBottom: '#120f16',
-      borderColor: '#b93832',
-      borderWidth: 2,
-      rivets: true,
-      rivetRadius: 2.2,
-    });
-
-    // Декоративная полоса безопасности по верхней кромке консоли
-    this.drawHazardStripe(ctx, 24, 18, 912, 3, 7);
-
-    // Мини-портрет пилота в металлической оправе
+    // Мини-портрет пилота в металлической оправе (рама консоли и дисплеи уже в staticBgCanvas)
     renderHeroPortrait(ctx, profile.heroId, 28, 23, 56, 56, this.elapsedTime);
     this.drawMetalFrame(ctx, 28, 23, 56, 56, hero.accentColor, 2);
 
@@ -719,15 +1010,7 @@ export class GarageScreen {
     ctx.fillStyle = '#94a3b8';
     ctx.fillText(`HOME: ${hero.homeworld}`, 94, 61);
 
-    // Блок MONEY (вдавленный металлический дисплей)
-    this.drawBeveledPanel(ctx, 268, 24, 176, 52, {
-      fillTop: '#16141d',
-      fillBottom: '#231f2c',
-      borderColor: '#4b4459',
-      borderWidth: 1.5,
-      inset: true,
-    });
-
+    // Блок MONEY (текст поверх кэшированного дисплея)
     ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
     ctx.fillText('CASH BALANCE', 278, 37);
@@ -736,14 +1019,6 @@ export class GarageScreen {
     ctx.fillText(formatMoney(profile.money), 278, 59);
 
     // Блок PLANET / DIVISION / RACES RUN + LED-индикаторы серии
-    this.drawBeveledPanel(ctx, 452, 24, 200, 52, {
-      fillTop: '#16141d',
-      fillBottom: '#231f2c',
-      borderColor: '#4b4459',
-      borderWidth: 1.5,
-      inset: true,
-    });
-
     const safeRacesTotal = Math.max(1, prog.racesTotal);
     const clampedRacesRun = Math.min(safeRacesTotal, Math.max(0, prog.racesRun));
     const nextTrackNum = Math.min(safeRacesTotal, clampedRacesRun + 1);
@@ -757,7 +1032,7 @@ export class GarageScreen {
     ctx.fillStyle = '#e2e8f0';
     ctx.fillText(`PLANET ${displayPlanetNum}/4`, 462, 57);
 
-    // Компактные LED-индикаторы пройденных гонок серии
+    // Компактные LED-индикаторы пройденных гонок серии (плоская многослойная заливка без градиентов)
     const ledCount = safeRacesTotal;
     const ledGap = 4;
     const ledW = ledCount > 5 ? 8 : 11;
@@ -770,29 +1045,22 @@ export class GarageScreen {
       const lx = ledStartX + i * (ledW + ledGap);
       const isLit = i < clampedRacesRun;
       if (isLit) {
-        const ledGrad = ctx.createLinearGradient(lx, ledY, lx, ledY + ledH);
-        ledGrad.addColorStop(0, '#fef08a');
-        ledGrad.addColorStop(0.55, '#f59e0b');
-        ledGrad.addColorStop(1, '#b45309');
-        ctx.fillStyle = ledGrad;
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(lx, ledY, ledW, ledH);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(lx + 1, ledY + 1, ledW - 2, 2);
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(lx + 1, ledY + ledH - 2, ledW - 2, 1.5);
       } else {
         ctx.fillStyle = '#1e2433';
+        ctx.fillRect(lx, ledY, ledW, ledH);
       }
-      ctx.fillRect(lx, ledY, ledW, ledH);
       ctx.strokeStyle = isLit ? '#fde047' : '#3b4256';
       ctx.lineWidth = 1;
       ctx.strokeRect(lx, ledY, ledW, ledH);
     }
 
     // Блок SCORE HAVE / NEEDED с делениями и свечением при приближении к цели
-    this.drawBeveledPanel(ctx, 660, 24, 186, 52, {
-      fillTop: '#16141d',
-      fillBottom: '#231f2c',
-      borderColor: '#4b4459',
-      borderWidth: 1.5,
-      inset: true,
-    });
-
     const scoreRatio = Math.max(0, Math.min(1, prog.score / Math.max(1, prog.scoreNeeded)));
     const nearTarget = scoreRatio >= 0.75;
 
@@ -812,12 +1080,13 @@ export class GarageScreen {
 
     const fillW = Math.round((barW - 2) * scoreRatio);
     if (fillW > 0) {
-      const scoreGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
-      scoreGrad.addColorStop(0, '#0284c7');
-      scoreGrad.addColorStop(0.7, '#38bdf8');
-      scoreGrad.addColorStop(1, '#4ade80');
-      ctx.fillStyle = scoreGrad;
+      ctx.fillStyle = nearTarget ? '#38bdf8' : '#0ea5e9';
       ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+      if (nearTarget) {
+        const greenW = Math.max(2, Math.round(fillW * 0.35));
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(barX + 1 + fillW - greenW, barY + 1, greenW, barH - 2);
+      }
 
       // Верхний блик полосы очков
       ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
@@ -877,153 +1146,41 @@ export class GarageScreen {
     const isActive = profile.activeCar === entry.id;
     const canAfford = profile.money >= entry.price;
 
-    // Главная ниша шоурума
-    this.drawBeveledPanel(ctx, 20, 94, 592, 214, {
-      fillTop: '#1b1722',
-      fillBottom: '#100d14',
-      borderColor: '#b93832',
-      borderWidth: 2,
-      rivets: true,
-      rivetRadius: 2.4,
-    });
-
-    // Заголовок секции
+    // Заголовок секции (ниша, отсек, решётка, 3 конуса прожекторов и статический подиум уже в staticBgCanvas)
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#fca5a5';
     ctx.fillText(`VEHICLE SHOWROOM (${this.showcaseIndex + 1}/${CAR_CATALOG.length})`, 34, 111);
 
-    // Внутренний отсек подиума с индустриальной решёткой на задней стенке
     const bayX = 74;
     const bayY = 122;
     const bayW = 248;
     const bayH = 176;
-    this.drawBeveledPanel(ctx, bayX, bayY, bayW, bayH, {
-      fillTop: '#11141f',
-      fillBottom: '#08090f',
-      borderColor: '#3a3f52',
-      borderWidth: 1.5,
-      inset: true,
-    });
+    const podiumX = 198;
+    const podiumY = 216;
+    const podiumCy = podiumY + 22;
+    const rx = 94;
+    const ry = 34;
+    const statusRingColor = isActive ? '#ffd633' : isOwned ? '#38bdf8' : '#94a3b8';
 
     ctx.save();
     ctx.beginPath();
     ctx.rect(bayX + 2, bayY + 2, bayW - 4, bayH - 4);
     ctx.clip();
 
-    // Индустриальная металлическая решётка на задней стенке
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
-    ctx.lineWidth = 1;
-    for (let gx = bayX + 16; gx < bayX + bayW; gx += 16) {
-      ctx.beginPath();
-      ctx.moveTo(gx, bayY + 14);
-      ctx.lineTo(gx, bayY + bayH);
-      ctx.stroke();
-    }
-    for (let gy = bayY + 24; gy < bayY + bayH; gy += 16) {
-      ctx.beginPath();
-      ctx.moveTo(bayX, gy);
-      ctx.lineTo(bayX + bayW, gy);
-      ctx.stroke();
-    }
-
-    // Верхняя балка прожекторов и 3 направленных конуса света
-    const podiumX = 198;
-    const podiumY = 216;
-    const lampXs = [bayX + 52, podiumX, bayX + bayW - 52];
-
-    for (let i = 0; i < lampXs.length; i += 1) {
-      const lx = lampXs[i];
-      const isCenter = i === 1;
-      const coneGrad = ctx.createLinearGradient(lx, bayY + 8, podiumX, podiumY + 46);
-      if (isCenter) {
-        coneGrad.addColorStop(0, 'rgba(255, 224, 102, 0.30)');
-        coneGrad.addColorStop(0.55, 'rgba(255, 196, 61, 0.13)');
-        coneGrad.addColorStop(1, 'rgba(255, 196, 61, 0)');
-      } else {
-        coneGrad.addColorStop(0, 'rgba(186, 230, 253, 0.18)');
-        coneGrad.addColorStop(0.6, 'rgba(125, 211, 252, 0.06)');
-        coneGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      }
-
-      ctx.fillStyle = coneGrad;
-      ctx.beginPath();
-      ctx.moveTo(lx - 6, bayY + 10);
-      ctx.lineTo(lx + 6, bayY + 10);
-      ctx.lineTo(podiumX + (isCenter ? 78 : (i === 0 ? 40 : 108)), podiumY + 52);
-      ctx.lineTo(podiumX - (isCenter ? 78 : (i === 0 ? 108 : 40)), podiumY + 52);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Металлическая балка со светильниками сверху
-    ctx.fillStyle = '#252a38';
-    ctx.fillRect(bayX + 2, bayY + 2, bayW - 4, 10);
-    for (let i = 0; i < lampXs.length; i += 1) {
-      const lx = lampXs[i];
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(lx - 8, bayY + 4, 16, 6);
-      ctx.fillStyle = i === 1 ? '#fef08a' : '#e0f2fe';
-      ctx.fillRect(lx - 5, bayY + 9, 10, 3);
-    }
-
-    // Объёмный многоступенчатый металлический подиум-турнтейбл
-    const statusRingColor = isActive ? '#ffd633' : isOwned ? '#38bdf8' : '#94a3b8';
-    const podiumCy = podiumY + 22;
-    const rx = 94;
-    const ry = 34;
-    const skirtH = 11;
-
-    // Тень под подиумом
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
-    ctx.beginPath();
-    ctx.ellipse(podiumX, podiumCy + skirtH + 3, rx + 8, ry + 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Боковая цилиндрическая толщина платформы
-    const skirtGrad = ctx.createLinearGradient(podiumX - rx, podiumCy, podiumX + rx, podiumCy);
-    skirtGrad.addColorStop(0, '#1e2433');
-    skirtGrad.addColorStop(0.35, '#475569');
-    skirtGrad.addColorStop(0.7, '#1f2937');
-    skirtGrad.addColorStop(1, '#0f172a');
-    ctx.fillStyle = skirtGrad;
-    ctx.beginPath();
-    ctx.ellipse(podiumX, podiumCy + skirtH, rx, ry, 0, 0, Math.PI);
-    ctx.lineTo(podiumX - rx, podiumCy);
-    ctx.ellipse(podiumX, podiumCy, rx, ry, 0, Math.PI, 0, true);
-    ctx.closePath();
-    ctx.fill();
-
-    // Верхняя поверхность металлического диска
-    const deckGrad = ctx.createRadialGradient(podiumX, podiumCy - 8, 8, podiumX, podiumCy, rx);
-    deckGrad.addColorStop(0, '#475569');
-    deckGrad.addColorStop(0.6, '#272c3a');
-    deckGrad.addColorStop(1, '#141722');
-    ctx.fillStyle = deckGrad;
-    ctx.beginPath();
-    ctx.ellipse(podiumX, podiumCy, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-
     // Вращающиеся радиальные сегментные метки (синхронно с углом машины)
     const turntableAngle = this.elapsedTime * 0.75 + 0.55;
     ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
     ctx.lineWidth = 1.4;
+    ctx.beginPath();
     for (let s = 0; s < 8; s += 1) {
       const a = turntableAngle + (s * Math.PI) / 4;
       const cos = Math.cos(a);
       const sin = Math.sin(a);
-      ctx.beginPath();
       ctx.moveTo(podiumX + cos * (rx * 0.42), podiumCy + sin * (ry * 0.42));
       ctx.lineTo(podiumX + cos * (rx * 0.92), podiumCy + sin * (ry * 0.92));
-      ctx.stroke();
     }
-
-    // Внутреннее ступенчатое кольцо подиума
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.ellipse(podiumX, podiumCy, rx * 0.68, ry * 0.68, 0, 0, Math.PI * 2);
     ctx.stroke();
 
     // Светящееся кольцо подсветки края подиума по статусу машины
@@ -1038,7 +1195,9 @@ export class GarageScreen {
     ctx.save();
     ctx.translate(podiumX, podiumCy - 4);
     ctx.scale(1.94, 1.94);
-    renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime);
+    renderCar(ctx, previewCar, { x: 0, y: 0 }, { x: 0, y: 0 }, this.elapsedTime, {
+      detail: 'showcase',
+    });
     ctx.restore();
 
     ctx.restore(); // конец clip отсека подиума
@@ -1128,15 +1287,13 @@ export class GarageScreen {
         (focus.kind === 'color' && focus.color === item.color) ||
         this.hoveredKey === `color:${item.color}`;
 
-      const swGrad = ctx.createLinearGradient(
-        item.rect.x,
+      ctx.fillStyle = this.getVerticalGradient(
+        ctx,
         item.rect.y,
-        item.rect.x,
-        item.rect.y + item.rect.h,
+        item.rect.h,
+        palette.bodyTop,
+        palette.bodySide,
       );
-      swGrad.addColorStop(0, palette.bodyTop);
-      swGrad.addColorStop(1, palette.bodySide);
-      ctx.fillStyle = swGrad;
       ctx.fillRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
 
       // Диагональный акцентный уголок
@@ -1166,17 +1323,8 @@ export class GarageScreen {
     const px = 626;
     const py = 94;
     const pw = 310;
-    const ph = 138;
 
-    this.drawBeveledPanel(ctx, px, py, pw, ph, {
-      fillTop: '#1c1824',
-      fillBottom: '#100d15',
-      borderColor: '#b93832',
-      borderWidth: 2,
-      rivets: true,
-      rivetRadius: 2.2,
-    });
-
+    // Рама панели статов уже в staticBgCanvas
     const activeEntry = getCarCatalogEntry(profile.activeCar);
     const computedStats = calculatePlayerCarStats(profile);
 
@@ -1258,13 +1406,12 @@ export class GarageScreen {
       ctx.lineWidth = 1;
       ctx.strokeRect(barX, barY, barW, barH);
 
-      // Градиентное заполнение с верхним бликом
+      // Двухслойное заполнение с верхним бликом и нижней тенью (0 аллокаций CanvasGradient)
       const fillW = Math.round((barW - 2) * ratio);
-      const barGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
-      barGrad.addColorStop(0, row.colorStart);
-      barGrad.addColorStop(1, row.colorEnd);
-      ctx.fillStyle = barGrad;
+      ctx.fillStyle = row.colorEnd;
       ctx.fillRect(barX + 1, barY + 1, fillW, barH - 2);
+      ctx.fillStyle = row.colorStart;
+      ctx.fillRect(barX + 1, barY + barH - 4, fillW, 3);
 
       ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
       ctx.fillRect(barX + 1, barY + 1, fillW, 2.5);
@@ -1391,24 +1538,30 @@ export class GarageScreen {
         ctx.fillRect(sx, segY, segW, segH);
 
         if (filled) {
-          const segGrad = ctx.createLinearGradient(sx, segY, sx, segY + segH);
-          if (isMax) {
-            segGrad.addColorStop(0, '#4ade80');
-            segGrad.addColorStop(0.55, '#16a34a');
-            segGrad.addColorStop(1, '#14532d');
-          } else {
-            // Градация от янтарно-оранжевого к ярко-золотому по мере роста уровня
-            const ratio = s / Math.max(1, segCount - 1);
-            segGrad.addColorStop(0, ratio > 0.5 ? '#fef08a' : '#fdba74');
-            segGrad.addColorStop(0.5, ratio > 0.5 ? '#f59e0b' : '#f97316');
-            segGrad.addColorStop(1, '#9a3412');
-          }
-          ctx.fillStyle = segGrad;
+          // Многослойная объёмная заливка (основной тон + нижняя тень + верхний блик, 0 градиентов)
+          const ratio = s / Math.max(1, segCount - 1);
+          const baseColor = isMax
+            ? '#16a34a'
+            : ratio > 0.5
+              ? '#f59e0b'
+              : '#f97316';
+          const topColor = isMax
+            ? '#4ade80'
+            : ratio > 0.5
+              ? '#fef08a'
+              : '#fdba74';
+          const bottomColor = isMax ? '#14532d' : '#9a3412';
+
+          ctx.fillStyle = baseColor;
           ctx.fillRect(sx + 1, segY + 1, segW - 2, segH - 2);
+          ctx.fillStyle = topColor;
+          ctx.fillRect(sx + 1, segY + 1, segW - 2, 5);
+          ctx.fillStyle = bottomColor;
+          ctx.fillRect(sx + 1, segY + segH - 5, segW - 2, 4);
 
           // Объёмный верхний блик сегмента
           ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-          ctx.fillRect(sx + 2, segY + 2, segW - 4, 3);
+          ctx.fillRect(sx + 2, segY + 2, segW - 4, 2.5);
         } else {
           // Внутренняя фаска пустого слота
           ctx.fillStyle = '#191e2b';
@@ -1539,11 +1692,11 @@ export class GarageScreen {
         ctx.fillRect(sx, segY, segW, segH);
 
         if (filled) {
-          const cellGrad = ctx.createLinearGradient(sx, segY, sx, segY + segH);
-          cellGrad.addColorStop(0, palette.fillEnd);
-          cellGrad.addColorStop(1, palette.fillStart);
-          ctx.fillStyle = cellGrad;
+          // Многослойная объёмная заливка (основной цвет + нижняя тень + верхний блик, 0 градиентов)
+          ctx.fillStyle = palette.fillEnd;
           ctx.fillRect(sx + 1, segY + 1, segW - 2, segH - 2);
+          ctx.fillStyle = palette.fillStart;
+          ctx.fillRect(sx + 1, segY + segH - 6, segW - 2, 5);
 
           // Верхний блик заряда
           ctx.fillStyle = palette.highlight;
@@ -1590,14 +1743,7 @@ export class GarageScreen {
   }
 
   private renderFooterBar(ctx: CanvasRenderingContext2D): void {
-    this.drawBeveledPanel(ctx, 20, 512, 920, 21, {
-      fillTop: '#14111a',
-      fillBottom: '#0c0a10',
-      borderColor: '#4c262a',
-      borderWidth: 1.2,
-      inset: true,
-    });
-
+    // Нижняя панель уже предрендерена в staticBgCanvas
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 11px "Courier New", monospace';

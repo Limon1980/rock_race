@@ -5,6 +5,7 @@
 
 export const FIXED_DT = 1 / 60;
 export const MAX_FRAME_DELTA = 0.05;
+const ERROR_LOG_THROTTLE_MS = 1000;
 
 export interface GameLoopCallbacks {
   update: (dt: number) => void;
@@ -17,6 +18,7 @@ export class GameLoop {
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private accumulator = 0;
+  private lastErrorLogTime = -Infinity;
 
   constructor(callbacks: GameLoopCallbacks) {
     this.callbacks = callbacks;
@@ -62,14 +64,25 @@ export class GameLoop {
 
     this.accumulator += safeDelta;
 
-    while (this.accumulator >= FIXED_DT) {
-      this.callbacks.update(FIXED_DT);
-      this.accumulator -= FIXED_DT;
+    try {
+      while (this.accumulator >= FIXED_DT) {
+        this.callbacks.update(FIXED_DT);
+        this.accumulator -= FIXED_DT;
+      }
+
+      const interpolationAlpha = this.accumulator / FIXED_DT;
+      this.callbacks.render(interpolationAlpha);
+    } catch (err: unknown) {
+      // Сбрасываем накопитель, чтобы единичный сбой не вызывал «спираль смерти»
+      this.accumulator = 0;
+      if (timestamp - this.lastErrorLogTime >= ERROR_LOG_THROTTLE_MS) {
+        this.lastErrorLogTime = timestamp;
+        console.error('[GameLoop Error]', err);
+      }
+    } finally {
+      if (this.running) {
+        this.rafId = window.requestAnimationFrame(this.tick);
+      }
     }
-
-    const interpolationAlpha = this.accumulator / FIXED_DT;
-    this.callbacks.render(interpolationAlpha);
-
-    this.rafId = window.requestAnimationFrame(this.tick);
   };
 }

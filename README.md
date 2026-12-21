@@ -78,8 +78,8 @@ npm run preview
 По умолчанию игра работает полностью автономно на процедурном 16-битном рок-секвенсоре и Web Audio SFX. Папка `public/audio/*` исключена из Git (`.gitignore`), чтобы не хранить лицензионные медиафайлы в репозитории.
 
 При желании локально можно положить собственные файлы:
-- `public/audio/music/` — MP3-треки гоночного плейлиста (`bad-to-the-bone.mp3`, `born-to-be-wild.mp3`, `paranoid.mp3`, `peter-gunn.mp3`, `highway-star.mp3`, `radar-love.mp3`);
-- `public/audio/voice/` — реплики комментатора Ларри (`carnage.*`, `lights-up.*`, `mines.*`, `last-lap.*`, `ouch.*`, `finish.*`).
+- `public/audio/music/` — MP3-треки гоночного плейлиста (`01 - Bad to the Bone.mp3`, `02 - Born to be Wild.mp3`, `03 - Paranoid.mp3`, `04 - Peter Gunn.mp3`, `05 - Highway Star.mp3`, `06 - Radar Love.mp3`);
+- `public/audio/voice/` — реплики комментатора Ларри (`carnage.mp3`, `green-flag.mp3`, `lights-up.mp3`, `hot-fury.mp3`, `time-zone.mp3`, `mines.mp3`, `last-lap.mp3`, `ouch.mp3`, `hammered.mp3`, `wipe-out.mp3`, `whoa.mp3`, `knockout.mp3`, `dominating.mp3`).
 
 Если файлы отсутствуют, аудиодвижок автоматически и без ошибок переключается на встроенный синтезатор.
 

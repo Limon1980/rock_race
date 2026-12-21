@@ -480,7 +480,7 @@ export function renderGroundSkids(
 ): void {
   ctx.save();
   for (const p of particles) {
-    if (p.kind !== 'skid') {
+    if (p.kind !== 'skid' || p.size <= 0.1 || !Number.isFinite(p.size)) {
       continue;
     }
     const screen = worldToIso(p.pos, camera, viewportCenter);
@@ -495,6 +495,7 @@ export function renderGroundSkids(
 
 /**
  * Рисует одну воздушную частицу (дым, пламя, взрыв, искра) в изометрической проекции.
+ * Работает без ctx.save()/restore() для экономии до 360 переключений стека контекста за кадр.
  */
 export function renderParticle(
   ctx: CanvasRenderingContext2D,
@@ -507,7 +508,7 @@ export function renderParticle(
   }
 
   const screen = worldToIso(particle.pos, camera, viewportCenter);
-  ctx.save();
+  const prevAlpha = ctx.globalAlpha;
   ctx.globalAlpha = Math.max(0, Math.min(1, particle.alpha));
   ctx.fillStyle = particle.color;
 
@@ -524,5 +525,5 @@ export function renderParticle(
     ctx.fill();
   }
 
-  ctx.restore();
+  ctx.globalAlpha = prevAlpha;
 }

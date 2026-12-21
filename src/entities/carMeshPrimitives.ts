@@ -25,6 +25,8 @@ export interface CarTransform {
   camera: Vec2;
   viewportCenter: Vec2;
   timeSec: number;
+  wheelSegments: number;
+  isShowcase: boolean;
 }
 
 export interface PrismColors {
@@ -62,7 +64,6 @@ export const LIGHT_DIR: Readonly<LocalPoint3> = {
   z: RAW_LIGHT_Z / RAW_LIGHT_LEN,
 };
 
-const WHEEL_SEGMENTS = 14;
 const DEFAULT_DISC_SEGMENTS = 12;
 
 /**
@@ -415,10 +416,7 @@ export function drawLocalTube(
   const pa = projectLocal(t, a);
   const pb = projectLocal(t, b);
 
-  ctx.save();
-  ctx.lineCap = 'round';
-
-  // Тёмная внешняя обводка
+  // Тёмная внешняя обводка (lineCap = 'round' выставляется один раз в renderCar)
   ctx.strokeStyle = BODY_OUTLINE;
   ctx.lineWidth = thickness + 2.2;
   ctx.beginPath();
@@ -443,8 +441,6 @@ export function drawLocalTube(
     ctx.lineTo(pb.x, pb.y - 0.75);
     ctx.stroke();
   }
-
-  ctx.restore();
 }
 
 /**
@@ -544,13 +540,14 @@ export function draw3DWheel(
   }
 
   // Строим два 3D-кольца вершин (внутреннее и внешнее) в локальной плоскости X-Z
-  const innerWorld: LocalPoint3[] = new Array(WHEEL_SEGMENTS);
-  const outerWorld: LocalPoint3[] = new Array(WHEEL_SEGMENTS);
-  const innerScreen: Vec2[] = new Array(WHEEL_SEGMENTS);
-  const outerScreen: Vec2[] = new Array(WHEEL_SEGMENTS);
+  const segments = t.wheelSegments;
+  const innerWorld: LocalPoint3[] = new Array(segments);
+  const outerWorld: LocalPoint3[] = new Array(segments);
+  const innerScreen: Vec2[] = new Array(segments);
+  const outerScreen: Vec2[] = new Array(segments);
 
-  for (let k = 0; k < WHEEL_SEGMENTS; k += 1) {
-    const theta = spinPhase + (k / WHEEL_SEGMENTS) * Math.PI * 2;
+  for (let k = 0; k < segments; k += 1) {
+    const theta = spinPhase + (k / segments) * Math.PI * 2;
     const cx = lx + radius * Math.cos(theta);
     const cz = radius + radius * Math.sin(theta);
 
@@ -572,9 +569,9 @@ export function draw3DWheel(
     light: number;
   }> = [];
 
-  for (let k = 0; k < WHEEL_SEGMENTS; k += 1) {
-    const next = (k + 1) % WHEEL_SEGMENTS;
-    const thetaMid = spinPhase + ((k + 0.5) / WHEEL_SEGMENTS) * Math.PI * 2;
+  for (let k = 0; k < segments; k += 1) {
+    const next = (k + 1) % segments;
+    const thetaMid = spinPhase + ((k + 0.5) / segments) * Math.PI * 2;
     const wNorm = localNormalToWorld(t, {
       x: Math.cos(thetaMid),
       y: 0,
@@ -616,7 +613,8 @@ export function draw3DWheel(
     const o1 = outerScreen[seg.next];
     const o0 = outerScreen[seg.k];
 
-    fillPoly(ctx, [i0, i1, o1, o0], seg.color, BODY_OUTLINE, 0.85);
+    // Заливка сегмента без индивидуального stroke по каждому внутреннему стыку
+    fillPoly(ctx, [i0, i1, o1, o0], seg.color);
 
     // Поперечная контрастная риска/фаска на выступающем грунтозацепе
     if (seg.isLug) {
@@ -656,8 +654,8 @@ export function draw3DWheel(
   // Тонкий серо-графитовый кант боковины шины
   const sidewallR = radius * 0.84;
   ctx.beginPath();
-  for (let k = 0; k < WHEEL_SEGMENTS; k += 1) {
-    const theta = spinPhase + (k / WHEEL_SEGMENTS) * Math.PI * 2;
+  for (let k = 0; k < segments; k += 1) {
+    const theta = spinPhase + (k / segments) * Math.PI * 2;
     const pt = projectLocal(t, {
       x: lx + sidewallR * Math.cos(theta),
       y: capY,
@@ -681,10 +679,10 @@ export function draw3DWheel(
     const yRimDeep = yOuter - sideSign * (width * 0.14);
 
     // Внешнее кольцо полки обода на yOuter
-    const rimOuterPts: Vec2[] = new Array(WHEEL_SEGMENTS);
-    const rimDeepPts: Vec2[] = new Array(WHEEL_SEGMENTS);
-    for (let k = 0; k < WHEEL_SEGMENTS; k += 1) {
-      const theta = spinPhase + (k / WHEEL_SEGMENTS) * Math.PI * 2;
+    const rimOuterPts: Vec2[] = new Array(segments);
+    const rimDeepPts: Vec2[] = new Array(segments);
+    for (let k = 0; k < segments; k += 1) {
+      const theta = spinPhase + (k / segments) * Math.PI * 2;
       const cosT = Math.cos(theta);
       const sinT = Math.sin(theta);
       rimOuterPts[k] = projectLocal(t, {

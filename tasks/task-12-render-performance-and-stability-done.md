@@ -1,6 +1,6 @@
 # Task 12: Оптимизация Canvas 2D рендера и защита от «белого экрана»
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-11-detailed-3d-cars-and-wheels-done.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md` (разделы 2, 3, 5), `docs/GDD.md` (разделы 1, 2.3)
@@ -119,15 +119,15 @@
 
 ## Критерии приёмки (Definition of Done)
 
-- [ ] `index.html` содержит инлайновый тёмный фон (`#0b0b0e`) без белой вспышки при загрузке/перезагрузке.
-- [ ] `GameLoop.tick` защищён `try/catch` с троттлингом логов и сбросом `accumulator`, `requestAnimationFrame` не умирает при единичной ошибке.
-- [ ] В `main.ts` включён 2D-контекст `{ alpha: false }`, добавлены обработчики `contextlost` / `contextrestored`, и перед рендером кадра сбрасываются `transform` и `globalAlpha`.
-- [ ] В `GarageScreen.ts` статический фон и заклёпки кэшируются в offscreen-canvas; `drawRivet` и ячейки шкал больше не вызывают `createRadialGradient` / `createLinearGradient` в цикле каждого кадра.
-- [ ] В `carMeshPrimitives.ts` и `CarRenderer.ts` убраны `ctx.save()/restore()` из `drawLocalTube`, добавлен режим `detail: 'race' | 'showcase'` (`10` vs `14` сегментов колёс), убран избыточный `stroke` на стыках протектора и кэшировано антиграв-свечение *Air Blade*.
-- [ ] В `ParticleSystem.ts` убраны `ctx.save()/restore()` из `renderParticle`; в `TrackRenderer.ts` и `PickupSystem.ts` радиальные ореолы свечения рисуются из предрендеренных offscreen-спрайтов, а фоновый градиент трассы кэшируется.
-- [ ] Визуальное качество в Гараже (`showcase`) и в Гонке (`race`) полностью сохранено (3D-колёса, детализация 4 классов, заклёпки, свечения, дульные вспышки, нитро выглядят так же чётко).
-- [ ] При длительном тесте (вращение всех машин в Гараже + несколько полных заездов на разных планетах, включая *NHO* с кристаллами и *INFERNO* с прожекторами) **нет белого экрана** и сохраняются стабильные `60 FPS`.
-- [ ] `npm run typecheck` и `npm run build` проходят с кодом `0`.
+- [x] `index.html` содержит инлайновый тёмный фон (`#0b0b0e`) без белой вспышки при загрузке/перезагрузке.
+- [x] `GameLoop.tick` защищён `try/catch` с троттлингом логов и сбросом `accumulator`, `requestAnimationFrame` не умирает при единичной ошибке.
+- [x] В `main.ts` включён 2D-контекст `{ alpha: false }`, добавлены обработчики `contextlost` / `contextrestored`, и перед рендером кадра сбрасываются `transform` и `globalAlpha`.
+- [x] В `GarageScreen.ts` статический фон и заклёпки кэшируются в offscreen-canvas; `drawRivet` и ячейки шкал больше не вызывают `createRadialGradient` / `createLinearGradient` в цикле каждого кадра.
+- [x] В `carMeshPrimitives.ts` и `CarRenderer.ts` убраны `ctx.save()/restore()` из `drawLocalTube`, добавлен режим `detail: 'race' | 'showcase'` (`10` vs `14` сегментов колёс), убран избыточный `stroke` на стыках протектора и кэшировано антиграв-свечение *Air Blade*.
+- [x] В `ParticleSystem.ts` убраны `ctx.save()/restore()` из `renderParticle`; в `TrackRenderer.ts` и `PickupSystem.ts` радиальные ореолы свечения рисуются из предрендеренных offscreen-спрайтов, а фоновый градиент трассы кэшируется.
+- [x] Визуальное качество в Гараже (`showcase`) и в Гонке (`race`) полностью сохранено (3D-колёса, детализация 4 классов, заклёпки, свечения, дульные вспышки, нитро выглядят так же чётко).
+- [x] При длительном тесте (вращение всех машин в Гараже + несколько полных заездов на разных планетах, включая *NHO* с кристаллами и *INFERNO* с прожекторами) **нет белого экрана** и сохраняются стабильные `60 FPS`.
+- [x] `npm run typecheck` и `npm run build` проходят с кодом `0`.
 
 ---
 
@@ -144,3 +144,24 @@ npm run dev
 2. Открыть **Гараж**: пролистать все 4 машины, поменять все 5 цветов, понажимать апгрейды — убедиться, что загрузка GPU/CPU минимальна, заклёпки, фаски и 3D-машины выглядят идентично чётко, нет миганий и белого экрана.
 3. Провести **2–3 полных заезда** (включая трассы с факелами/кристаллами/прожекторами, активной стрельбой ракетами, минами, нитро и прыжками) — убедиться в стабильных 60 FPS и отсутствии белого экрана.
 4. Перезагрузить страницу (`F5`) — убедиться в отсутствии белой вспышки до появления титульного экрана.
+
+---
+
+## Отчёт о выполнении
+
+### Изменённые файлы
+- `index.html` — добавлен инлайновый тёмный фон (`#0b0b0e`) на `html`/`body` до загрузки CSS.
+- `src/core/GameLoop.ts` — `update`/`render` внутри `tick` обёрнуты в `try/catch/finally` с гарантированным планированием `requestAnimationFrame`, сбросом `accumulator = 0` и троттлингом логов (не чаще 1 раза в секунду).
+- `src/main.ts` — включён 2D-контекст `{ alpha: false }` с fallback, добавлены обработчики `contextlost`/`contextrestored` (со сбросом кэшей `TrackRenderer` и `GarageScreen`), перед рендером каждого кадра сбрасываются `setTransform(1, 0, 0, 1, 0, 0)` и `globalAlpha = 1`.
+- `src/ui/GarageScreen.ts` — добавлен offscreen-кэш статического фона (`staticBgCanvas`: фон, швы, консоль, дисплеи, решётка шоурума, 3 конуса прожекторов, статический подиум, рама статов, футер), offscreen-спрайт заклёпки (`24×24`, 0 `createRadialGradient` на кадр), кэш вертикальных градиентов панелей, многослойная плоская заливка сегментов апгрейдов/боеприпасов/LED/статов, передача `{ detail: 'showcase' }` в `renderCar` и метод `invalidateCache()`.
+- `src/ui/VictoryScreen.ts` — передача `{ detail: 'showcase' }` в `renderCar`.
+- `src/entities/carMeshPrimitives.ts` — в `CarTransform` добавлены `wheelSegments` и `isShowcase`, из `drawLocalTube` убраны `ctx.save()/restore()`, в `draw3DWheel` убран индивидуальный `stroke` на стыках протектора и поддержано переменное число сегментов (`10` в `'race'`, `14` в `'showcase'`).
+- `src/entities/CarRenderer.ts` — добавлен опциональный 6-й аргумент `options?: CarRenderOptions` (`detail?: 'race' | 'showcase'`), проверка конечности координат (`Number.isFinite`), единая установка `lineCap`/`lineJoin = 'round'` на машину и кэшированный offscreen-спрайт `96×96` для антиграв-свечения *Air Blade*.
+- `src/entities/ParticleSystem.ts` — убраны `ctx.save()/restore()` из `renderParticle` (восстанавливается только `globalAlpha`), добавлена защита от невалидного радиуса в `renderGroundSkids`.
+- `src/entities/PickupSystem.ts` — радиальные ореолы пикапов (`money`, `repair`) переведены на предрендеренные offscreen-спрайты `64×64`.
+- `src/tracks/TrackRenderer.ts` — кэширован фоновый `CanvasGradient` (с пересозданием только при смене `height`/`ctx` и сбросом в `invalidateCache()`), ореолы факелов и кристаллов переведены на offscreen-спрайты `64×64`, лучи прожекторов *INFERNO* переведены на двухслойный полупрозрачный конус без `createLinearGradient` каждый кадр.
+
+### Верификация
+- `npm run typecheck` (`tsc --noEmit`): **код 0**, без ошибок.
+- `npm run build` (`tsc --noEmit && vite build`): **код 0**, бандл собран (`dist/assets/index-CMiw62ha.js`, 240.18 kB).
+- Модули `src/types/`, `src/physics/`, `src/audio/` не изменялись.

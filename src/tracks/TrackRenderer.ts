@@ -26,6 +26,49 @@ const BARRIER_THICKNESS = 11;
 const CURB_WIDTH = 14;
 const VIEWPORT_MARGIN = 170;
 
+type PropGlowKind = 'torch' | 'crystal';
+const propGlowCache = new Map<PropGlowKind, HTMLCanvasElement>();
+
+/**
+ * Лениво создаёт кэшированный offscreen-спрайт 64×64 для радиального свечения факела или кристалла.
+ */
+function getPropGlowSprite(kind: PropGlowKind): HTMLCanvasElement | null {
+  const cached = propGlowCache.get(kind);
+  if (cached) {
+    return cached;
+  }
+  if (typeof document === 'undefined') {
+    return null;
+  }
+
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const gCtx = canvas.getContext('2d');
+  if (!gCtx) {
+    return null;
+  }
+
+  const half = size * 0.5;
+  const grad = gCtx.createRadialGradient(half, half, 2, half, half, half);
+  if (kind === 'torch') {
+    grad.addColorStop(0, 'rgba(255, 160, 30, 0.45)');
+    grad.addColorStop(1, 'rgba(255, 90, 0, 0)');
+  } else {
+    grad.addColorStop(0, 'rgba(125, 211, 252, 0.38)');
+    grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  }
+
+  gCtx.fillStyle = grad;
+  gCtx.beginPath();
+  gCtx.arc(half, half, half, 0, Math.PI * 2);
+  gCtx.fill();
+
+  propGlowCache.set(kind, canvas);
+  return canvas;
+}
+
 /**
  * Проверяет, попадает ли экранная точка в расширенную область видимости Canvas.
  */
@@ -79,11 +122,23 @@ export class TrackRenderer {
   private readonly track: Track;
   private readonly ribbon: TrackRibbonNode[];
   private readonly theme: PlanetVisualTheme;
+  private bgGradient: CanvasGradient | null = null;
+  private bgGradientHeight = -1;
+  private bgGradientCtx: CanvasRenderingContext2D | null = null;
 
   constructor(track: Track, theme?: PlanetVisualTheme) {
     this.track = track;
     this.ribbon = buildTrackRibbon(track.centerline);
     this.theme = theme ?? getPlanetById(track.planetId).theme;
+  }
+
+  /**
+   * Сбрасывает кэшированный градиент фона (например, после события contextrestored).
+   */
+  public invalidateCache(): void {
+    this.bgGradient = null;
+    this.bgGradientHeight = -1;
+    this.bgGradientCtx = null;
   }
 
   /**
@@ -155,11 +210,20 @@ export class TrackRenderer {
     width: number,
     height: number,
   ): void {
-    const gradient = ctx.createLinearGradient(0, 0, 0, height);
-    gradient.addColorStop(0, this.theme.bgTop);
-    gradient.addColorStop(0.5, this.theme.bgMid);
-    gradient.addColorStop(1, this.theme.bgBottom);
-    ctx.fillStyle = gradient;
+    if (
+      !this.bgGradient ||
+      this.bgGradientHeight !== height ||
+      this.bgGradientCtx !== ctx
+    ) {
+      const gradient = ctx.createLinearGradient(0, 0, 0, height);
+      gradient.addColorStop(0, this.theme.bgTop);
+      gradient.addColorStop(0.5, this.theme.bgMid);
+      gradient.addColorStop(1, this.theme.bgBottom);
+      this.bgGradient = gradient;
+      this.bgGradientHeight = height;
+      this.bgGradientCtx = ctx;
+    }
+    ctx.fillStyle = this.bgGradient;
     ctx.fillRect(0, 0, width, height);
 
     // Изометрическая сетка металлоконструкций в мировых координатах
@@ -668,21 +732,23 @@ export class TrackRenderer {
       const sway = Math.cos(phase * 0.7) * 2.2 * s;
       const flameBaseY = screen.y - 42 * s;
 
-      // Ореол свечения
-      const glow = ctx.createRadialGradient(
-        screen.x + sway,
-        flameBaseY - 12 * s,
-        2,
-        screen.x + sway,
-        flameBaseY - 12 * s,
-        28 * s,
-      );
-      glow.addColorStop(0, 'rgba(255, 160, 30, 0.42)');
-      glow.addColorStop(1, 'rgba(255, 90, 0, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(screen.x + sway, flameBaseY - 12 * s, 28 * s, 0, Math.PI * 2);
-      ctx.fill();
+      // Ореол свечения из кэшированного спрайта (0 createRadialGradient на кадр)
+      const glowRadius = 28 * s;
+      const glowSprite = getPropGlowSprite('torch');
+      if (glowSprite) {
+        ctx.drawImage(
+          glowSprite,
+          screen.x + sway - glowRadius,
+          flameBaseY - 12 * s - glowRadius,
+          glowRadius * 2,
+          glowRadius * 2,
+        );
+      } else {
+        ctx.fillStyle = 'rgba(255, 140, 20, 0.24)';
+        ctx.beginPath();
+        ctx.arc(screen.x + sway, flameBaseY - 12 * s, glowRadius * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       // Внешний язык пламени
       drawPolygon(
@@ -756,21 +822,26 @@ export class TrackRenderer {
       ctx.ellipse(screen.x, screen.y + 2, 16 * s, 8 * s, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Мягкое холодное свечение
-      const glow = ctx.createRadialGradient(
-        screen.x,
-        screen.y - 22 * s,
-        2,
-        screen.x,
-        screen.y - 22 * s,
-        34 * s,
-      );
-      glow.addColorStop(0, `rgba(125, 211, 252, ${(0.34 * pulse).toFixed(2)})`);
-      glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(screen.x, screen.y - 22 * s, 34 * s, 0, Math.PI * 2);
-      ctx.fill();
+      // Мягкое холодное свечение из кэшированного спрайта с пульсацией через globalAlpha
+      const glowRadius = 34 * s;
+      const glowSprite = getPropGlowSprite('crystal');
+      if (glowSprite) {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = prevAlpha * pulse;
+        ctx.drawImage(
+          glowSprite,
+          screen.x - glowRadius,
+          screen.y - 22 * s - glowRadius,
+          glowRadius * 2,
+          glowRadius * 2,
+        );
+        ctx.globalAlpha = prevAlpha;
+      } else {
+        ctx.fillStyle = `rgba(125, 211, 252, ${(0.22 * pulse).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(screen.x, screen.y - 22 * s, glowRadius * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       // Левый малый кристалл
       drawPolygon(
@@ -855,10 +926,10 @@ export class TrackRenderer {
       const perpX = -dirY;
       const perpY = dirX;
 
-      const beamGrad = ctx.createLinearGradient(headX, headY, tipX, tipY);
-      beamGrad.addColorStop(0, `rgba(${beamRgb}, 0.52)`);
-      beamGrad.addColorStop(0.55, `rgba(${beamRgb}, 0.18)`);
-      beamGrad.addColorStop(1, `rgba(${beamRgb}, 0)`);
+      // Двухслойный полупрозрачный конус луча без создания CanvasGradient каждый кадр
+      const midX = headX + dirX * (beamLen * 0.52);
+      const midY = headY + dirY * (beamLen * 0.52);
+      const midHalfSpread = beamHalfSpread * 0.56;
 
       ctx.beginPath();
       ctx.moveTo(headX - perpX * 4 * s, headY - perpY * 4 * s);
@@ -866,7 +937,16 @@ export class TrackRenderer {
       ctx.lineTo(tipX + perpX * beamHalfSpread, tipY + perpY * beamHalfSpread);
       ctx.lineTo(headX + perpX * 4 * s, headY + perpY * 4 * s);
       ctx.closePath();
-      ctx.fillStyle = beamGrad;
+      ctx.fillStyle = `rgba(${beamRgb}, 0.16)`;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(headX - perpX * 4 * s, headY - perpY * 4 * s);
+      ctx.lineTo(midX - perpX * midHalfSpread, midY - perpY * midHalfSpread);
+      ctx.lineTo(midX + perpX * midHalfSpread, midY + perpY * midHalfSpread);
+      ctx.lineTo(headX + perpX * 4 * s, headY + perpY * 4 * s);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(${beamRgb}, 0.28)`;
       ctx.fill();
 
       // Опора мачты

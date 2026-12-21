@@ -263,10 +263,12 @@ function bootstrap(): void {
   canvas.width = CANVAS_WIDTH;
   canvas.height = CANVAS_HEIGHT;
 
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Браузер не поддерживает 2D-контекст HTML5 Canvas');
   }
+
+  let isContextLost = false;
 
   const input = new InputManager(window);
   input.attachCanvas(canvas, CANVAS_WIDTH, CANVAS_HEIGHT);
@@ -949,6 +951,19 @@ function bootstrap(): void {
     },
   });
 
+  // Защита от потери GPU-контекста Canvas (contextlost / contextrestored)
+  canvas.addEventListener('contextlost', (event) => {
+    event.preventDefault();
+    isContextLost = true;
+    console.warn('[Canvas] GPU context lost — pausing render');
+  });
+  canvas.addEventListener('contextrestored', () => {
+    isContextLost = false;
+    trackRenderer?.invalidateCache();
+    garageScreen.invalidateCache();
+    console.info('[Canvas] GPU context restored — resuming render');
+  });
+
   // Запуск с титульного экрана: Title -> SelectHero -> Garage -> Race -> RaceResults -> Garage
   stateMachine.start('Title');
 
@@ -961,6 +976,12 @@ function bootstrap(): void {
       input.flushJustPressed();
     },
     render: () => {
+      if (isContextLost) {
+        return;
+      }
+      // Сбрасываем базовое состояние контекста, чтобы исключить утечку transform/alpha после сбоя
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
       stateMachine.render(ctx);
     },
   });

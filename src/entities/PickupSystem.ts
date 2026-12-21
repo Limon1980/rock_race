@@ -10,6 +10,48 @@ const PICKUP_RADIUS = 20;
 const CAR_PICKUP_RADIUS = 20;
 const PICKUP_MAX_ALTITUDE_Z = 34;
 
+const pickupGlowCache = new Map<PickupKind, HTMLCanvasElement>();
+
+/**
+ * Лениво создаёт кэшированный offscreen-спрайт 64×64 для ореола свечения пикапа.
+ */
+function getPickupGlowSprite(kind: PickupKind): HTMLCanvasElement | null {
+  const cached = pickupGlowCache.get(kind);
+  if (cached) {
+    return cached;
+  }
+  if (typeof document === 'undefined') {
+    return null;
+  }
+
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const gCtx = canvas.getContext('2d');
+  if (!gCtx) {
+    return null;
+  }
+
+  const half = size * 0.5;
+  const grad = gCtx.createRadialGradient(half, half, 3, half, half, half);
+  if (kind === 'money') {
+    grad.addColorStop(0, 'rgba(255, 215, 64, 0.52)');
+    grad.addColorStop(1, 'rgba(255, 215, 64, 0)');
+  } else {
+    grad.addColorStop(0, 'rgba(64, 240, 180, 0.50)');
+    grad.addColorStop(1, 'rgba(64, 240, 180, 0)');
+  }
+
+  gCtx.fillStyle = grad;
+  gCtx.beginPath();
+  gCtx.arc(half, half, half, 0, Math.PI * 2);
+  gCtx.fill();
+
+  pickupGlowCache.set(kind, canvas);
+  return canvas;
+}
+
 export interface PickupCollectedEvent {
   carId: string;
   kind: PickupKind;
@@ -137,14 +179,16 @@ export function renderPickup(
   ctx.fill();
 
   if (pickup.kind === 'money') {
-    // Золотой ореол свечения
-    const glow = ctx.createRadialGradient(center.x, center.y, 2, center.x, center.y, 20);
-    glow.addColorStop(0, 'rgba(255, 215, 64, 0.5)');
-    glow.addColorStop(1, 'rgba(255, 215, 64, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(center.x, center.y, 20, 0, Math.PI * 2);
-    ctx.fill();
+    // Золотой ореол свечения из кэшированного спрайта (0 createRadialGradient на кадр)
+    const glowSprite = getPickupGlowSprite('money');
+    if (glowSprite) {
+      ctx.drawImage(glowSprite, center.x - 20, center.y - 20, 40, 40);
+    } else {
+      ctx.fillStyle = 'rgba(255, 215, 64, 0.28)';
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Мешок денег ($)
     ctx.fillStyle = '#e9b930';
@@ -167,14 +211,16 @@ export function renderPickup(
     ctx.textBaseline = 'middle';
     ctx.fillText('$', center.x, center.y + 2);
   } else {
-    // Бирюзово-зелёный ореол ремкомплекта
-    const glow = ctx.createRadialGradient(center.x, center.y, 2, center.x, center.y, 20);
-    glow.addColorStop(0, 'rgba(64, 240, 180, 0.48)');
-    glow.addColorStop(1, 'rgba(64, 240, 180, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(center.x, center.y, 20, 0, Math.PI * 2);
-    ctx.fill();
+    // Бирюзово-зелёный ореол ремкомплекта из кэшированного спрайта
+    const glowSprite = getPickupGlowSprite('repair');
+    if (glowSprite) {
+      ctx.drawImage(glowSprite, center.x - 20, center.y - 20, 40, 40);
+    } else {
+      ctx.fillStyle = 'rgba(64, 240, 180, 0.28)';
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Подложка-эмблема ремкомплекта
     ctx.fillStyle = '#183638';
