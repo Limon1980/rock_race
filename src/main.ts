@@ -4,18 +4,25 @@ import type {
   GameState,
   PlayerProfile,
   RaceSessionState,
-  Track,
   Vec2,
 } from './types/index.ts';
 import { GameLoop } from './core/GameLoop.ts';
 import { InputManager } from './core/InputManager.ts';
 import { StateMachine } from './core/StateMachine.ts';
+import { Announcer } from './core/Announcer.ts';
+import {
+  buildRaceResults,
+  initRaceProgress,
+  updateRaceProgress,
+} from './core/RaceProgress.ts';
 import { createChemViCircuit1 } from './tracks/chemViTracks.ts';
 import { isoDepth } from './tracks/isoProjection.ts';
 import { TrackRenderer, type DepthRenderable } from './tracks/TrackRenderer.ts';
 import { stepCarPhysics } from './physics/carPhysics.ts';
-import { createPlayerCar } from './entities/CarFactory.ts';
+import { resolveCarCollisions } from './physics/carCollisions.ts';
+import { createRaceCars } from './entities/CarFactory.ts';
 import { renderCar } from './entities/CarRenderer.ts';
+import { BotAIController } from './entities/botAI.ts';
 import {
   applyWallSpikeDamage,
   updateCarTimersAndRespawn,
@@ -40,6 +47,7 @@ import {
   respawnPickupsForLap,
   updatePickups,
 } from './entities/PickupSystem.ts';
+import { RaceHudRenderer } from './ui/RaceHudRenderer.ts';
 
 /**
  * Базовое логическое разрешение игрового холста (16:9).
@@ -50,6 +58,8 @@ export const CANVAS_HEIGHT = 540;
 const CAMERA_SMOOTHING = 6.5;
 const CAMERA_LOOKAHEAD_SEC = 0.24;
 const WALL_SHAKE_THRESHOLD = 110;
+const START_COUNTDOWN_SEC = 3.0;
+const GO_BANNER_DURATION = 0.75;
 
 /**
  * Создаёт дефолтный профиль игрока (полноценное сохранение добавится в task-04/05).
@@ -89,75 +99,24 @@ function createDefaultProfile(): PlayerProfile {
 }
 
 /**
- * Выводит короткое сообщение комментатора с учётом приоритета.
+ * Создаёт полноценную сессию заезда на 4 машины (1 игрок + 3 ИИ-бота) на CHEM VI — Circuit 1.
  */
-function pushAnnouncer(
-  race: RaceSessionState,
-  text: string,
-  ttl = 2.0,
-  priority = 1,
-  subtext?: string,
-): void {
-  if (race.announcer && race.announcer.priority > priority && race.announcer.ttl > 0.4) {
-    return;
-  }
-  race.announcer = { text, subtext, ttl, priority };
-}
-
-/**
- * Отслеживает прохождение чекпоинтов и смену круга для респавна машины и пикапов.
- * Возвращает true, если машина только что завершила круг.
- */
-function updateCarCheckpoints(car: Car, track: Track): boolean {
-  const checkpoints = track.checkpoints;
-  if (checkpoints.length === 0 || car.isDestroyed) {
-    return false;
-  }
-
-  const nextCp = checkpoints[car.nextCheckpointIndex % checkpoints.length];
-  const dx = car.pos.x - nextCp.pos.x;
-  const dy = car.pos.y - nextCp.pos.y;
-  const triggerRadius = Math.max(90, nextCp.width * 0.65);
-
-  if (dx * dx + dy * dy <= triggerRadius * triggerRadius) {
-    const passedIndex = car.nextCheckpointIndex;
-    car.nextCheckpointIndex = (car.nextCheckpointIndex + 1) % checkpoints.length;
-
-    // Пересечение финишного чекпоинта 0 завершает круг
-    if (passedIndex === 0) {
-      car.lap += 1;
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * Создаёт сессию заезда на трассе CHEM VI — Circuit 1 с пикапами и боевой системой.
- */
-function createMvpRaceSession(profile: PlayerProfile): RaceSessionState {
+function createRaceSession(profile: PlayerProfile): RaceSessionState {
   const track = createChemViCircuit1();
-  const playerCar = createPlayerCar(track, {
-    heroId: profile.heroId,
-    classId: profile.activeCar,
-    color: profile.carColor,
-    gridIndex: 0,
-  });
+  const cars = createRaceCars(track, profile);
+  initRaceProgress(cars, track);
+
+  const playerCar = cars[0];
 
   return {
     track,
-    cars: [playerCar],
+    cars,
     projectiles: [],
     pickups: createPickupsForTrack(track),
     particles: [],
     elapsedTime: 0,
-    countdownTimer: 0,
-    announcer: {
-      text: 'LET THE CARNAGE BEGIN!',
-      ttl: 2.2,
-      priority: 2,
-    },
+    countdownTimer: START_COUNTDOWN_SEC,
+    announcer: null,
     cameraPos: { x: playerCar.pos.x, y: playerCar.pos.y },
     screenShake: 0,
     isPaused: false,
@@ -191,7 +150,10 @@ function bootstrap(): void {
   };
 
   let trackRenderer: TrackRenderer | null = null;
-  let lastDriftIntensity = 0;
+  let hudRenderer: RaceHudRenderer | null = null;
+  let botAI: BotAIController = new BotAIController();
+  const announcer = new Announcer();
+  let goBannerTimer = 0;
 
   const viewportCenter: Vec2 = {
     x: CANVAS_WIDTH * 0.5,
@@ -221,16 +183,30 @@ function bootstrap(): void {
     },
   });
 
-  // Основной экран заезда (физика 2.5D + боёвка + пикапы + частицы)
+  // Основной экран заезда (4 машины, ИИ, столкновения, круги/позиции, ретро-HUD)
   stateMachine.register('Race', {
     onEnter: (gameState) => {
-      gameState.race = createMvpRaceSession(gameState.profile);
-      trackRenderer = new TrackRenderer(gameState.race.track);
-      lastDriftIntensity = 0;
+      const race = createRaceSession(gameState.profile);
+      gameState.race = race;
+      trackRenderer = new TrackRenderer(race.track);
+      hudRenderer = new RaceHudRenderer(race.track);
+      botAI = new BotAIController({
+        difficulty: gameState.profile.progress.division === 'A' ? 1.08 : 0.94,
+      });
+      announcer.reset();
+      goBannerTimer = 0;
     },
     update: (gameState, dt) => {
       const race = gameState.race;
       if (!race) {
+        return;
+      }
+
+      // Рестарт заезда по Enter или R после финиша
+      if (race.results !== null) {
+        if (input.wasAnyJustPressed(['Enter', 'KeyR'])) {
+          stateMachine.transitionTo('Race');
+        }
         return;
       }
 
@@ -242,60 +218,70 @@ function bootstrap(): void {
         return;
       }
 
-      race.elapsedTime += dt;
-
-      if (race.announcer) {
-        race.announcer.ttl -= dt;
-        if (race.announcer.ttl <= 0) {
-          race.announcer = null;
-        }
-      }
-
-      const playerCar = race.cars[0];
+      const playerCar = race.cars.find((c) => c.isPlayer) ?? race.cars[0];
       if (!playerCar) {
         return;
       }
 
-      // Тестовая клавиша R: принудительный респавн пикапов на трассе для проверки механики
-      if (input.wasJustPressed('KeyR')) {
-        respawnPickupsForLap(race.pickups, playerCar.lap, true);
-        pushAnnouncer(race, 'PICKUPS RESPAWNED', 1.6, 1);
+      // Стартовый отсчёт 3 — 2 — 1 — GO! перед разблокировкой управления
+      if (race.countdownTimer > 0) {
+        race.countdownTimer = Math.max(0, race.countdownTimer - dt);
+        race.elapsedTime += dt;
+        if (race.countdownTimer <= 0) {
+          goBannerTimer = GO_BANNER_DURATION;
+          announcer.announceStart();
+        }
+        race.announcer = announcer.update(dt);
+        updateCamera(race, playerCar, dt);
+        return;
       }
 
-      // Таймеры кулдаунов, неуязвимости и респавн после взрыва
-      const respawned = updateCarTimersAndRespawn(playerCar, race, dt);
-      if (respawned) {
-        pushAnnouncer(race, `${playerCar.name} BACK IN ACTION!`, 1.6, 2);
+      if (goBannerTimer > 0) {
+        goBannerTimer = Math.max(0, goBannerTimer - dt);
       }
 
-      if (!playerCar.isDestroyed) {
-        const controls = input.getControlState();
-        const physicsEvents = stepCarPhysics(playerCar, controls, race.track, dt);
-        lastDriftIntensity = physicsEvents.driftIntensity;
+      race.elapsedTime += dt;
 
-        if (physicsEvents.outOfJumpCharges || physicsEvents.outOfNitroCharges) {
-          pushAnnouncer(race, 'OUT OF CHARGES', 1.6, 1);
+      // 1. Обновление всех 4 машин (таймеры, ввод игрока/ИИ, физика 2.5D, оружие, частицы)
+      for (const car of race.cars) {
+        const respawned = updateCarTimersAndRespawn(car, race, dt);
+        if (respawned && car.isPlayer) {
+          announcer.announce(`${car.name} BACK IN ACTION!`, { ttl: 1.8, priority: 2 });
+        }
+
+        if (car.isDestroyed) {
+          continue;
+        }
+
+        const controls = car.isPlayer
+          ? input.getControlState()
+          : botAI.computeControls(car, race, dt);
+
+        const physicsEvents = stepCarPhysics(car, controls, race.track, dt);
+
+        if (car.isPlayer && (physicsEvents.outOfJumpCharges || physicsEvents.outOfNitroCharges)) {
+          announcer.announceOutOfCharges();
         }
 
         // Выстрел ракетой вперёд
         if (controls.fireMissile) {
-          const missileRes = tryFireMissile(playerCar, race);
-          if (missileRes === 'out_of_charges') {
-            pushAnnouncer(race, 'OUT OF CHARGES', 1.6, 1);
+          const missileRes = tryFireMissile(car, race);
+          if (car.isPlayer && missileRes === 'out_of_charges') {
+            announcer.announceOutOfCharges();
           }
         }
 
         // Сброс мины назад
         if (controls.dropMine) {
-          const mineRes = tryDropMine(playerCar, race);
-          if (mineRes === 'out_of_charges') {
-            pushAnnouncer(race, 'OUT OF CHARGES', 1.6, 1);
+          const mineRes = tryDropMine(car, race);
+          if (car.isPlayer && mineRes === 'out_of_charges') {
+            announcer.announceOutOfCharges();
           }
         }
 
         // Эффекты дрифта и нитро
-        spawnDriftParticles(race.particles, playerCar, physicsEvents.driftIntensity);
-        spawnNitroFlame(race.particles, playerCar);
+        spawnDriftParticles(race.particles, car, physicsEvents.driftIntensity);
+        spawnNitroFlame(race.particles, car);
 
         // Искры, тряска камеры и микро-урон при сильном ударе о шипастый отбойник
         if (physicsEvents.wallHit) {
@@ -307,70 +293,100 @@ function bootstrap(): void {
               physicsEvents.wallHitSpeed / 160,
             );
           }
-          if (physicsEvents.wallHitSpeed > WALL_SHAKE_THRESHOLD) {
+          if (car.isPlayer && physicsEvents.wallHitSpeed > WALL_SHAKE_THRESHOLD) {
             race.screenShake = Math.max(
               race.screenShake,
               Math.min(8, physicsEvents.wallHitSpeed * 0.025),
             );
           }
-          const spikeDmg = applyWallSpikeDamage(playerCar, physicsEvents.wallHitSpeed, race);
-          if (spikeDmg.destroyed) {
-            pushAnnouncer(race, `${playerCar.name} WRECKED!`, 2.0, 3);
+          const spikeDmg = applyWallSpikeDamage(car, physicsEvents.wallHitSpeed, race);
+          if (spikeDmg.destroyed && car.isPlayer) {
+            announcer.announceWrecked(car.name);
           }
         }
-
-        // Прогресс чекпоинтов и респавн пикапов на новом круге
-        const completedLap = updateCarCheckpoints(playerCar, race.track);
-        if (completedLap) {
-          respawnPickupsForLap(race.pickups, playerCar.lap);
-          const lapText = playerCar.lap >= race.track.totalLaps
-            ? 'FINAL LAP!'
-            : `LAP ${playerCar.lap}/${race.track.totalLaps}`;
-          pushAnnouncer(race, lapText, 2.0, 2);
-        }
-      } else {
-        lastDriftIntensity = 0;
       }
 
-      // Обновление снарядов (ракеты и мины)
+      // 2. Столкновения машина-с-машиной с обменом импульсом по массе и искрами
+      const carCollisions = resolveCarCollisions(race.cars);
+      for (const col of carCollisions) {
+        if (col.impactSpeed > 55) {
+          spawnSparks(
+            race.particles,
+            col.contactPos,
+            col.normal,
+            Math.min(1.6, col.impactSpeed / 150),
+          );
+          if (col.carAId === playerCar.id || col.carBId === playerCar.id) {
+            race.screenShake = Math.max(
+              race.screenShake,
+              Math.min(6, col.impactSpeed * 0.022),
+            );
+          }
+        }
+      }
+
+      // 3. Обновление снарядов (ракеты и мины) и реакции комментатора
       const hitEvents = updateProjectiles(race, dt);
       for (const hit of hitEvents) {
-        if (hit.targetDestroyed && hit.targetCarId === playerCar.id) {
-          pushAnnouncer(race, `${playerCar.name} WRECKED!`, 2.0, 3);
+        if (!hit.targetCarId) {
+          continue;
+        }
+        const attacker = race.cars.find((c) => c.id === hit.attackerCarId);
+        const target = race.cars.find((c) => c.id === hit.targetCarId);
+
+        if (hit.targetDestroyed && target) {
+          if (attacker && attacker.id !== target.id) {
+            announcer.announceLightsHimUp(attacker.name, true);
+          } else {
+            announcer.announceWrecked(target.name);
+          }
+        } else if (attacker && attacker.isPlayer && target && !target.isPlayer) {
+          announcer.announceLightsHimUp(attacker.name, false);
         }
       }
 
-      // Подбор пикапов ($ и ремкомплекты)
+      // 4. Подбор пикапов ($ и ремкомплекты)
       const pickedEvents = updatePickups(race);
       for (const ev of pickedEvents) {
         if (ev.carId === playerCar.id) {
-          pushAnnouncer(
-            race,
-            ev.kind === 'money' ? 'MONEY POWERUP' : 'ARMOR POWERUP',
-            1.8,
-            2,
-          );
+          announcer.announcePickup(ev.kind);
         }
       }
 
-      // Обновление всех частиц
+      // 5. Трекинг чекпоинтов, кругов, позиций 1ST..4TH и респавн пикапов на новом круге
+      const progressEvents = updateRaceProgress(race);
+
+      if (progressEvents.lapCompleted.length > 0) {
+        respawnPickupsForLap(race.pickups, progressEvents.highestLapReached);
+
+        for (const lapEv of progressEvents.lapCompleted) {
+          if (lapEv.car.isPlayer && lapEv.isFinalLap) {
+            announcer.announceFinalLap();
+          }
+        }
+      }
+
+      if (progressEvents.newLeader) {
+        announcer.announceLeadChange(progressEvents.newLeader.name);
+      }
+
+      if (progressEvents.playerFinished) {
+        race.results = buildRaceResults(race);
+      }
+
+      // 6. Обновление частиц, комментатора, тряски и камеры
       updateParticles(race.particles, dt);
+      race.announcer = announcer.update(dt);
 
       if (race.screenShake > 0) {
         race.screenShake = Math.max(0, race.screenShake - dt * 24);
       }
 
-      // Плавное слежение камеры с лёгким упреждением по вектору скорости
-      const targetCamX = playerCar.pos.x + playerCar.vel.x * CAMERA_LOOKAHEAD_SEC;
-      const targetCamY = playerCar.pos.y + playerCar.vel.y * CAMERA_LOOKAHEAD_SEC;
-      const lerpAlpha = 1 - Math.exp(-CAMERA_SMOOTHING * dt);
-
-      race.cameraPos.x += (targetCamX - race.cameraPos.x) * lerpAlpha;
-      race.cameraPos.y += (targetCamY - race.cameraPos.y) * lerpAlpha;
+      updateCamera(race, playerCar, dt);
     },
     render: (gameState, context) => {
       const race = gameState.race;
-      if (!race || !trackRenderer) {
+      if (!race || !trackRenderer || !hudRenderer) {
         return;
       }
 
@@ -430,11 +446,18 @@ function bootstrap(): void {
         },
       );
 
-      renderMvpOverlay(context, race, lastDriftIntensity);
+      hudRenderer.render(
+        context,
+        race,
+        CANVAS_WIDTH,
+        CANVAS_HEIGHT,
+        renderCenter,
+        goBannerTimer,
+      );
     },
   });
 
-  // Прямой старт в Race для мгновенного тестирования заезда
+  // Прямой старт в Race для тестирования полноценного 4-кругового заезда
   stateMachine.start('Race');
 
   const gameLoop = new GameLoop({
@@ -451,113 +474,15 @@ function bootstrap(): void {
 }
 
 /**
- * Компактная диагностическая панель этапа task-02 (полноценный HUD добавится в task-03).
+ * Плавное слежение камеры за машиной игрока с лёгким упреждением по вектору скорости.
  */
-function renderMvpOverlay(
-  ctx: CanvasRenderingContext2D,
-  race: RaceSessionState,
-  driftIntensity: number,
-): void {
-  const playerCar = race.cars[0];
-  const speed = playerCar ? Math.round(Math.hypot(playerCar.vel.x, playerCar.vel.y)) : 0;
-  const altitude = playerCar ? Math.round(Math.max(0, playerCar.pos.z - playerCar.groundZ)) : 0;
+function updateCamera(race: RaceSessionState, playerCar: Car, dt: number): void {
+  const targetCamX = playerCar.pos.x + playerCar.vel.x * CAMERA_LOOKAHEAD_SEC;
+  const targetCamY = playerCar.pos.y + playerCar.vel.y * CAMERA_LOOKAHEAD_SEC;
+  const lerpAlpha = 1 - Math.exp(-CAMERA_SMOOTHING * dt);
 
-  ctx.save();
-  ctx.fillStyle = 'rgba(12, 11, 16, 0.78)';
-  ctx.fillRect(14, 12, 344, 92);
-  ctx.strokeStyle = 'rgba(255, 168, 38, 0.5)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(14, 12, 344, 92);
-
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.font = 'bold 13px "Courier New", monospace';
-  ctx.fillStyle = '#ffae19';
-  const lapStr = playerCar ? `LAP ${playerCar.lap}/${race.track.totalLaps}` : '';
-  ctx.fillText(`${race.track.name}  |  ${lapStr}`, 24, 19);
-
-  if (playerCar) {
-    const hpRatio = Math.max(0, Math.min(1, playerCar.hp / Math.max(1, playerCar.maxHp)));
-    const hpColor = hpRatio > 0.5 ? '#38d39f' : hpRatio > 0.25 ? '#ffbe0b' : '#ff4d4d';
-
-    // Полоска HP
-    ctx.fillStyle = '#262730';
-    ctx.fillRect(24, 38, 120, 10);
-    ctx.fillStyle = hpColor;
-    ctx.fillRect(24, 38, Math.round(120 * hpRatio), 10);
-    ctx.strokeStyle = '#111116';
-    ctx.strokeRect(24, 38, 120, 10);
-
-    ctx.font = 'bold 12px "Courier New", monospace';
-    ctx.fillStyle = '#f1f2f6';
-    ctx.fillText(
-      `HP:${playerCar.hp}/${playerCar.maxHp}  $${playerCar.moneyCollected}  Z:${altitude}`,
-      152,
-      37,
-    );
-
-    ctx.font = '12px "Courier New", monospace';
-    ctx.fillStyle = '#ffd166';
-    ctx.fillText(
-      `MSL:${playerCar.ammo.missiles}  MINE:${playerCar.ammo.mines}  NTR:${playerCar.ammo.nitro}  JMP:${playerCar.ammo.jumps}`,
-      24,
-      56,
-    );
-
-    const flags: string[] = [];
-    if (playerCar.isDestroyed) {
-      flags.push(`RESPAWN ${playerCar.respawnTimer.toFixed(1)}s`);
-    } else {
-      if (playerCar.nitroTimer > 0) flags.push('NITRO');
-      if (playerCar.isAirborne) flags.push('AIR');
-      if (playerCar.invulnerableTimer > 0) flags.push('INVULN');
-      if (driftIntensity > 0.15) flags.push('DRIFT');
-    }
-
-    ctx.fillStyle = '#c8cdd8';
-    ctx.fillText(
-      `SPD:${speed} ${flags.length > 0 ? `[${flags.join(' ')}]` : ''}`,
-      24,
-      74,
-    );
-  }
-
-  // Компактная подсказка по клавишам внизу экрана
-  ctx.fillStyle = 'rgba(12, 11, 16, 0.72)';
-  ctx.fillRect(14, CANVAS_HEIGHT - 32, 540, 22);
-  ctx.font = '11px "Courier New", monospace';
-  ctx.fillStyle = '#cbd5e1';
-  ctx.fillText(
-    'SPACE/J: MISSILE | SHIFT/K: MINE | E/L: NITRO | Q/C: JUMP | R: RESPAWN PICKUPS',
-    22,
-    CANVAS_HEIGHT - 26,
-  );
-
-  // Временная строка комментатора по центру сверху
-  if (race.announcer) {
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.font = 'bold 22px "Courier New", monospace';
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#0e0c10';
-    ctx.strokeText(race.announcer.text, CANVAS_WIDTH * 0.5, 22);
-    ctx.fillStyle = '#ffcb3d';
-    ctx.fillText(race.announcer.text, CANVAS_WIDTH * 0.5, 22);
-  }
-
-  if (race.isPaused) {
-    ctx.fillStyle = 'rgba(10, 10, 14, 0.62)';
-    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffae19';
-    ctx.font = 'bold 36px "Courier New", monospace';
-    ctx.fillText('PAUSED', CANVAS_WIDTH * 0.5, CANVAS_HEIGHT * 0.48);
-    ctx.fillStyle = '#e5e7eb';
-    ctx.font = '15px "Courier New", monospace';
-    ctx.fillText('PRESS ESC OR P TO RESUME', CANVAS_WIDTH * 0.5, CANVAS_HEIGHT * 0.56);
-  }
-  ctx.restore();
+  race.cameraPos.x += (targetCamX - race.cameraPos.x) * lerpAlpha;
+  race.cameraPos.y += (targetCamY - race.cameraPos.y) * lerpAlpha;
 }
 
 try {

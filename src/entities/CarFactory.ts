@@ -5,6 +5,7 @@ import type {
   CarColorId,
   CarStats,
   HeroId,
+  PlayerProfile,
   Track,
 } from '../types/index.ts';
 
@@ -14,6 +15,7 @@ export interface CarColorPalette {
   bodyDark: string;
   accent: string;
   cabinGlass: string;
+  minimapDot: string;
 }
 
 /**
@@ -26,6 +28,7 @@ export const CAR_COLOR_PALETTES: Record<CarColorId, CarColorPalette> = {
     bodyDark: '#7a151d',
     accent: '#ffb703',
     cabinGlass: '#64d2ff',
+    minimapDot: '#ff4d5a',
   },
   blue: {
     bodyTop: '#2a7fff',
@@ -33,6 +36,7 @@ export const CAR_COLOR_PALETTES: Record<CarColorId, CarColorPalette> = {
     bodyDark: '#123675',
     accent: '#ffd166',
     cabinGlass: '#9ef0ff',
+    minimapDot: '#4ea1ff',
   },
   yellow: {
     bodyTop: '#f4c430',
@@ -40,6 +44,7 @@ export const CAR_COLOR_PALETTES: Record<CarColorId, CarColorPalette> = {
     bodyDark: '#876207',
     accent: '#ef476f',
     cabinGlass: '#72efdd',
+    minimapDot: '#ffd94a',
   },
   green: {
     bodyTop: '#38b000',
@@ -47,6 +52,7 @@ export const CAR_COLOR_PALETTES: Record<CarColorId, CarColorPalette> = {
     bodyDark: '#174f00',
     accent: '#ffbe0b',
     cabinGlass: '#90e0ef',
+    minimapDot: '#4ee635',
   },
   dark: {
     bodyTop: '#6c5ce7',
@@ -54,28 +60,92 @@ export const CAR_COLOR_PALETTES: Record<CarColorId, CarColorPalette> = {
     bodyDark: '#2e266b',
     accent: '#00f5d4',
     cabinGlass: '#ff70a6',
+    minimapDot: '#a78bfa',
   },
 };
 
 /**
- * Базовые характеристики стартовой машины Dirt Devil.
+ * Базовые характеристики для всех 4 классов машин из GDD (раздел 7.2).
  */
-export const DIRT_DEVIL_BASE_STATS: CarStats = {
-  maxSpeed: 410,
-  acceleration: 520,
-  turnRate: 2.75,
-  lateralGrip: 3.1,
-  jumpImpulse: 280,
-  maxHp: 100,
-  mass: 1.0,
+export const CAR_CLASS_STATS: Record<CarClassId, CarStats> = {
+  dirt_devil: {
+    maxSpeed: 410,
+    acceleration: 520,
+    turnRate: 2.75,
+    lateralGrip: 3.1,
+    jumpImpulse: 280,
+    maxHp: 100,
+    mass: 1.0,
+  },
+  marauder: {
+    maxSpeed: 432,
+    acceleration: 560,
+    turnRate: 3.05,
+    lateralGrip: 3.55,
+    jumpImpulse: 295,
+    maxHp: 115,
+    mass: 0.92,
+  },
+  battle_trak: {
+    maxSpeed: 418,
+    acceleration: 535,
+    turnRate: 2.65,
+    lateralGrip: 3.3,
+    jumpImpulse: 275,
+    maxHp: 160,
+    mass: 1.6,
+  },
+  air_blade: {
+    maxSpeed: 452,
+    acceleration: 585,
+    turnRate: 3.15,
+    lateralGrip: 3.8,
+    jumpImpulse: 315,
+    maxHp: 140,
+    mass: 1.15,
+  },
 };
 
-const BASE_RACE_AMMO: CarAmmo = {
+/**
+ * Базовые характеристики стартовой машины Dirt Devil (совместимость с предыдущими модулями).
+ */
+export const DIRT_DEVIL_BASE_STATS: CarStats = CAR_CLASS_STATS.dirt_devil;
+
+export const BASE_RACE_AMMO: CarAmmo = {
   missiles: 3,
   mines: 2,
   nitro: 2,
   jumps: 2,
 };
+
+const HERO_DISPLAY_NAMES: Record<HeroId, string> = {
+  jake: 'JAKE',
+  tarquin: 'TARQUIN',
+  katarina: 'KATARINA',
+  cyberhawk: 'CYBERHAWK',
+};
+
+const ALL_CAR_CLASSES: readonly CarClassId[] = [
+  'dirt_devil',
+  'marauder',
+  'battle_trak',
+  'air_blade',
+];
+
+const ALL_CAR_COLORS: readonly CarColorId[] = [
+  'red',
+  'blue',
+  'yellow',
+  'green',
+  'dark',
+];
+
+const ALL_HERO_IDS: readonly HeroId[] = [
+  'jake',
+  'tarquin',
+  'katarina',
+  'cyberhawk',
+];
 
 export interface CreateCarOptions {
   id?: string;
@@ -85,27 +155,50 @@ export interface CreateCarOptions {
   classId?: CarClassId;
   color?: CarColorId;
   gridIndex?: number;
+  ammo?: Partial<CarAmmo>;
+  statScale?: number;
 }
 
 /**
- * Создаёт стартовую машину игрока (Dirt Devil) на указанной позиции стартовой решётки.
+ * Создаёт машину любого из 4 классов и 5 цветов на заданной позиции стартовой решётки.
  */
-export function createPlayerCar(track: Track, options: CreateCarOptions = {}): Car {
+export function createCar(track: Track, options: CreateCarOptions = {}): Car {
   const gridIndex = options.gridIndex ?? 0;
   const spawn = track.startGrid[gridIndex % track.startGrid.length] ?? {
     pos: { x: 0, y: 0 },
     angle: 0,
   };
 
-  const stats: CarStats = { ...DIRT_DEVIL_BASE_STATS };
+  const heroId: HeroId = options.heroId ?? 'jake';
+  const classId: CarClassId = options.classId ?? 'dirt_devil';
+  const color: CarColorId = options.color ?? 'red';
+  const scale = options.statScale ?? 1;
+
+  const baseStats = CAR_CLASS_STATS[classId];
+  const stats: CarStats = {
+    maxSpeed: Math.round(baseStats.maxSpeed * scale),
+    acceleration: Math.round(baseStats.acceleration * scale),
+    turnRate: baseStats.turnRate,
+    lateralGrip: baseStats.lateralGrip,
+    jumpImpulse: baseStats.jumpImpulse,
+    maxHp: baseStats.maxHp,
+    mass: baseStats.mass,
+  };
+
+  const ammo: CarAmmo = {
+    missiles: Math.max(BASE_RACE_AMMO.missiles, options.ammo?.missiles ?? BASE_RACE_AMMO.missiles),
+    mines: Math.max(BASE_RACE_AMMO.mines, options.ammo?.mines ?? BASE_RACE_AMMO.mines),
+    nitro: Math.max(BASE_RACE_AMMO.nitro, options.ammo?.nitro ?? BASE_RACE_AMMO.nitro),
+    jumps: Math.max(BASE_RACE_AMMO.jumps, options.ammo?.jumps ?? BASE_RACE_AMMO.jumps),
+  };
 
   return {
-    id: options.id ?? 'player-1',
-    name: options.name ?? 'JAKE',
+    id: options.id ?? (options.isPlayer === false ? `bot-${gridIndex}` : 'player-1'),
+    name: options.name ?? HERO_DISPLAY_NAMES[heroId],
     isPlayer: options.isPlayer ?? true,
-    heroId: options.heroId ?? 'jake',
-    classId: options.classId ?? 'dirt_devil',
-    color: options.color ?? 'red',
+    heroId,
+    classId,
+    color,
 
     pos: { x: spawn.pos.x, y: spawn.pos.y, z: 0 },
     vel: { x: 0, y: 0, z: 0 },
@@ -114,7 +207,7 @@ export function createPlayerCar(track: Track, options: CreateCarOptions = {}): C
     isAirborne: false,
 
     stats,
-    ammo: { ...BASE_RACE_AMMO },
+    ammo,
     hp: stats.maxHp,
     maxHp: stats.maxHp,
 
@@ -128,11 +221,71 @@ export function createPlayerCar(track: Track, options: CreateCarOptions = {}): C
     lap: 1,
     nextCheckpointIndex: 1,
     raceProgress: 0,
-    rank: 1,
+    rank: Math.min(4, Math.max(1, gridIndex + 1)) as 1 | 2 | 3 | 4,
     finished: false,
     finishTime: null,
 
     moneyCollected: 0,
     kills: 0,
   };
+}
+
+/**
+ * Создаёт стартовую машину игрока (обратная совместимость с предыдущими задачами).
+ */
+export function createPlayerCar(track: Track, options: CreateCarOptions = {}): Car {
+  return createCar(track, { ...options, isPlayer: true });
+}
+
+/**
+ * Создаёт полный состав заезда из 4 машин (1 игрок + 3 ИИ-бота) на стартовой решётке.
+ * Все 4 участника имеют разные силуэты (классы машин), цвета и имена пилотов.
+ */
+export function createRaceCars(track: Track, profile: PlayerProfile): Car[] {
+  const playerClass = profile.activeCar;
+  const playerColor = profile.carColor;
+  const playerHero = profile.heroId;
+
+  const botClasses = ALL_CAR_CLASSES.filter((cls) => cls !== playerClass);
+  const botColors = ALL_CAR_COLORS.filter((clr) => clr !== playerColor);
+  const botHeroes = ALL_HERO_IDS.filter((hero) => hero !== playerHero);
+
+  // Случайно перемешиваем 4 позиции в стартовом ряду (алгоритм Фишера — Йетса),
+  // чтобы игрок и боты каждый заезд начинали со случайного места в шеренге
+  const shuffledGridIndices = [0, 1, 2, 3];
+  for (let i = shuffledGridIndices.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = shuffledGridIndices[i];
+    shuffledGridIndices[i] = shuffledGridIndices[j];
+    shuffledGridIndices[j] = tmp;
+  }
+
+  const playerCar = createCar(track, {
+    id: 'player-1',
+    isPlayer: true,
+    heroId: playerHero,
+    classId: playerClass,
+    color: playerColor,
+    gridIndex: shuffledGridIndices[0],
+    ammo: profile.ammoStock,
+  });
+
+  // Лёгкий баланс скорости ботов относительно дивизиона (чтобы стартовый Dirt Devil был конкурентоспособен)
+  const divisionSpeedScale = profile.progress.division === 'A' ? 0.99 : 0.91;
+  const botScales = [divisionSpeedScale + 0.02, divisionSpeedScale, divisionSpeedScale - 0.02];
+
+  const bots: Car[] = [0, 1, 2].map((idx) =>
+    createCar(track, {
+      id: `bot-${idx + 1}`,
+      isPlayer: false,
+      heroId: botHeroes[idx % botHeroes.length],
+      classId: botClasses[idx % botClasses.length],
+      color: botColors[idx % botColors.length],
+      gridIndex: shuffledGridIndices[idx + 1],
+      statScale: botScales[idx],
+    }),
+  );
+
+  // Игрок всегда первый в массиве для удобного доступа (cars[0])
+  return [playerCar, ...bots];
 }

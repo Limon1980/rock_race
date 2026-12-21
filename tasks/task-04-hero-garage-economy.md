@@ -1,7 +1,7 @@
 # Task 04: Выбор героя, гараж, экономика и сохранение в localStorage
 
 - **Статус:** `TODO`
-- **Зависимости:** `task-03-ai-and-hud.md` (`DONE`)
+- **Зависимости:** `task-03-ai-and-hud-done.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md`, `docs/GDD.md` (раздел 7)
 
@@ -18,7 +18,7 @@
   - `CAR_CATALOG` (4 класса: *Dirt Devil*, *Marauder*, *Battle Trak*, *Air Blade*, цены и базовые статы);
   - `UPGRADE_CONFIG` (формулы стоимости и прироста статов для `ENGINE`, `TIRES`, `SUSPENSION`, `ARMOR` уровней `1..5`);
   - `AMMO_SHOP_CONFIG` (цены и лимиты пополнения `missiles`, `mines`, `nitro`, `jumps`);
-  - `RACE_PRIZE_TABLE` (призовые и очки за 1–4 места, бонус за `$` пикапы и убийства).
+  - `RACE_PRIZE_TABLE` (призовые и очки за 1–4 места, бонус за `$` пикапы и убийства — консолидировать с `PRIZE_BY_RANK` / `SCORE_BY_RANK` в `src/core/RaceProgress.ts`, чтобы исключить дублирование констант).
 - `src/core/ProfileStorage.ts` — загрузка, валидация и сохранение `PlayerProfile` в `localStorage` (`rrr_web_profile_v1`):
   - безопасная обработка повреждённого JSON, отсутствующих полей и ограничений браузера (try/catch);
   - функции `createDefaultProfile(heroId)`, `loadProfile()`, `saveProfile(profile)`, `resetProfile()`.

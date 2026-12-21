@@ -419,27 +419,47 @@ export class TrackRenderer {
         viewportCenter,
       );
 
-    // Боковые металлические опоры рампы (треугольники подъёма)
-    const sideLeft = [
-      toIso(-halfL, -halfW, 0),
-      toIso(halfL, -halfW, 0),
-      toIso(halfL, -halfW, ramp.height),
-    ];
-    const sideRight = [
-      toIso(-halfL, halfW, 0),
-      toIso(halfL, halfW, 0),
-      toIso(halfL, halfW, ramp.height),
-    ];
-    const backWall = [
-      toIso(halfL, -halfW, 0),
-      toIso(halfL, halfW, 0),
-      toIso(halfL, halfW, ramp.height),
-      toIso(halfL, -halfW, ramp.height),
-    ];
+    // Боковые металлические опоры рампы (треугольники подъёма) и задняя стенка,
+    // отсортированные по изометрической глубине для корректного отображения при любом угле трамплина
+    const toWorld2D = (lx: number, ly: number): Vec2 => ({
+      x: ramp.pos.x + lx * cosA - ly * sinA,
+      y: ramp.pos.y + lx * sinA + ly * cosA,
+    });
 
-    drawPolygon(ctx, backWall, '#3b3d47', '#1a1b20', 1.2);
-    drawPolygon(ctx, sideLeft, '#4a4d59', '#1a1b20', 1.2);
-    drawPolygon(ctx, sideRight, '#565a68', '#1a1b20', 1.2);
+    const sideWalls = [
+      {
+        depth: isoDepth(toWorld2D(halfL, 0)),
+        points: [
+          toIso(halfL, -halfW, 0),
+          toIso(halfL, halfW, 0),
+          toIso(halfL, halfW, ramp.height),
+          toIso(halfL, -halfW, ramp.height),
+        ],
+        fill: '#3b3d47',
+      },
+      {
+        depth: isoDepth(toWorld2D(0, -halfW)),
+        points: [
+          toIso(-halfL, -halfW, 0),
+          toIso(halfL, -halfW, 0),
+          toIso(halfL, -halfW, ramp.height),
+        ],
+        fill: '#4a4d59',
+      },
+      {
+        depth: isoDepth(toWorld2D(0, halfW)),
+        points: [
+          toIso(-halfL, halfW, 0),
+          toIso(halfL, halfW, 0),
+          toIso(halfL, halfW, ramp.height),
+        ],
+        fill: '#565a68',
+      },
+    ];
+    sideWalls.sort((a, b) => a.depth - b.depth);
+    for (const wall of sideWalls) {
+      drawPolygon(ctx, wall.points, wall.fill, '#1a1b20', 1.2);
+    }
 
     // Наклонная металлическая решётка трамплина
     const deck = [
@@ -529,9 +549,23 @@ export class TrackRenderer {
             const ob0 = world2DToIso(outerA, camera, viewportCenter, a.elevation);
             const ob1 = world2DToIso(outerB, camera, viewportCenter, b.elevation);
 
-            // Внешняя и внутренняя стенки металлического отбойника
-            drawPolygon(ctx, [ob0, ob1, ot1, ot0], '#3e393f', '#1c181d', 1);
-            drawPolygon(ctx, [b0, b1, t1, t0], '#58535d', '#1c181d', 1);
+            // Внешняя и внутренняя стенки металлического отбойника в правильном порядке глубины
+            const innerDepth = isoDepth({
+              x: (innerA.x + innerB.x) * 0.5,
+              y: (innerA.y + innerB.y) * 0.5,
+            });
+            const outerDepth = isoDepth({
+              x: (outerA.x + outerB.x) * 0.5,
+              y: (outerA.y + outerB.y) * 0.5,
+            });
+
+            if (outerDepth <= innerDepth) {
+              drawPolygon(ctx, [ob0, ob1, ot1, ot0], '#3e393f', '#1c181d', 1);
+              drawPolygon(ctx, [b0, b1, t1, t0], '#58535d', '#1c181d', 1);
+            } else {
+              drawPolygon(ctx, [b0, b1, t1, t0], '#58535d', '#1c181d', 1);
+              drawPolygon(ctx, [ob0, ob1, ot1, ot0], '#3e393f', '#1c181d', 1);
+            }
             // Верхняя грань отбойника
             drawPolygon(ctx, [t0, t1, ot1, ot0], '#76707c', '#221e24', 1);
 

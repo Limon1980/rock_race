@@ -71,20 +71,20 @@ function sampleClosedSpline(
  * 2 металлических трамплина, 8 чекпоинтов, 4 стартовые позиции и индустриальные пропсы.
  */
 export function createChemViCircuit1(): Track {
-  // Контрольные точки кольца (обход по часовой стрелке в мировых координатах XY)
+  // Контрольные точки кольца: обход строго по часовой стрелке на экране (Y вниз, signedArea > 0)
   const waypoints: ControlWaypoint[] = [
-    { x: -380, y: 520, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 0: стартовая прямая (начало)
-    { x: 140, y: 520, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 1: стартовая прямая (середина)
-    { x: 620, y: 500, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 2: вход в правый вираж
-    { x: 960, y: 260, width: 256, elevation: 0 },                  // 3: широкий правый дрифт-поворот
-    { x: 940, y: -160, width: 252, elevation: 0 },                 // 4: выход на верхнюю дугу
-    { x: 640, y: -470, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 5: верхний правый поворот
-    { x: 240, y: -490, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 6: верхняя прямая (под трамплин)
-    { x: -80, y: -270, width: 252, elevation: 0 },                 // 7: внутренняя S-шикана
-    { x: -460, y: -480, width: 252, elevation: 0 },                // 8: левый верхний вираж
-    { x: -880, y: -320, width: 256, elevation: 0 },                // 9: затяжная левая дуга
-    { x: -980, y: 120, width: 256, elevation: 0 },                 // 10: левая шпилька
-    { x: -780, y: 450, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 11: выход на финишную прямую
+    { x: 140, y: 520, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 0: стартовая линия (середина нижней прямой)
+    { x: -380, y: 520, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 1: продолжение стартовой прямой (под трамплин 1)
+    { x: -780, y: 450, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 2: вход в левую шпильку
+    { x: -980, y: 120, width: 256, elevation: 0 },                 // 3: левая шпилька
+    { x: -880, y: -320, width: 256, elevation: 0 },                // 4: затяжная левая дуга
+    { x: -460, y: -480, width: 252, elevation: 0 },                // 5: верхний левый вираж
+    { x: -80, y: -270, width: 252, elevation: 0 },                 // 6: внутренняя S-шикана
+    { x: 240, y: -490, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 7: выход на верхнюю прямую (под трамплин 2)
+    { x: 640, y: -470, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 8: верхний правый поворот
+    { x: 940, y: -160, width: 252, elevation: 0 },                 // 9: правая скоростная дуга
+    { x: 960, y: 260, width: 256, elevation: 0 },                  // 10: широкий правый дрифт-поворот
+    { x: 620, y: 500, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 11: выход на финишную прямую (зона решётки)
   ];
 
   const centerline = sampleClosedSpline(waypoints, SPLINE_SUBDIVISIONS);
@@ -96,9 +96,9 @@ export function createChemViCircuit1(): Track {
     return Math.atan2(node.tangent.y, node.tangent.x);
   };
 
-  // Два металлических трамплина на скоростных участках
-  const ramp1Index = 13; // сразу после стартовой линии на нижней прямой
-  const ramp2Index = 58; // на верхней прямой перед S-шиканой
+  // Два металлических трамплина на скоростных прямых участках (по ходу движения CW)
+  const ramp1Index = 8;  // на стартовой прямой перед входом в левую шпильку
+  const ramp2Index = 75; // на верхней скоростной прямой после S-шиканы
   const rampNodes = [
     { id: 'chem1-ramp-1', index: ramp1Index, length: 130, width: 128, height: 28, launchBoost: 240 },
     { id: 'chem1-ramp-2', index: ramp2Index, length: 125, width: 120, height: 26, launchBoost: 225 },
@@ -131,13 +131,15 @@ export function createChemViCircuit1(): Track {
     });
   }
 
-  // 4 стартовые позиции в шахматном порядке 2x2 непосредственно за стартовой линией (узел 0)
+  // 4 стартовые позиции в один ряд (шеренгой) непосредственно за стартовой линией (узел 0)
+  // Ширина полотна 240 (halfWidth = 120), диаметр машины 40 -> шаг 50 даёт равный старт без касаний
   const startGrid: Array<{ pos: Vec2; angle: number }> = [];
+  const startBackIndex = totalNodes - 2;
   const gridSlots = [
-    { backIndex: totalNodes - 2, lateralOffset: -38 },
-    { backIndex: totalNodes - 3, lateralOffset: 38 },
-    { backIndex: totalNodes - 5, lateralOffset: -38 },
-    { backIndex: totalNodes - 6, lateralOffset: 38 },
+    { backIndex: startBackIndex, lateralOffset: -75 },
+    { backIndex: startBackIndex, lateralOffset: -25 },
+    { backIndex: startBackIndex, lateralOffset: 25 },
+    { backIndex: startBackIndex, lateralOffset: 75 },
   ];
 
   for (const slot of gridSlots) {
@@ -161,11 +163,11 @@ export function createChemViCircuit1(): Track {
   };
 
   const pickupSpawns: PickupSpawn[] = [
-    { id: 'chem1-money-1', kind: 'money', pos: makePickupPos(20, -28) },
-    { id: 'chem1-repair-1', kind: 'repair', pos: makePickupPos(36, 32) },
-    { id: 'chem1-money-2', kind: 'money', pos: makePickupPos(51, -24) },
-    { id: 'chem1-money-3', kind: 'money', pos: makePickupPos(73, 30) },
-    { id: 'chem1-repair-2', kind: 'repair', pos: makePickupPos(91, -30) },
+    { id: 'chem1-money-1', kind: 'money', pos: makePickupPos(22, -28) },
+    { id: 'chem1-repair-1', kind: 'repair', pos: makePickupPos(40, 32) },
+    { id: 'chem1-money-2', kind: 'money', pos: makePickupPos(58, -24) },
+    { id: 'chem1-money-3', kind: 'money', pos: makePickupPos(85, 30) },
+    { id: 'chem1-repair-2', kind: 'repair', pos: makePickupPos(97, -30) },
     { id: 'chem1-money-4', kind: 'money', pos: makePickupPos(108, 22) },
   ];
 

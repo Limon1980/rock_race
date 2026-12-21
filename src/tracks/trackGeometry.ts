@@ -37,6 +37,34 @@ function normalize2D(x: number, y: number): Vec2 {
 }
 
 /**
+ * Вычисляет ориентированную площадь замкнутого контура трассы по формуле шнурков (shoelace).
+ * В системе координат с осью Y вниз положительное значение соответствует обходу
+ * по часовой стрелке (CW) на экране.
+ */
+export function computeTrackSignedArea(centerline: readonly TrackPoint[]): number {
+  const count = centerline.length;
+  if (count < 3) {
+    return 0;
+  }
+
+  let twiceArea = 0;
+  for (let i = 0; i < count; i += 1) {
+    const curr = centerline[i];
+    const next = centerline[(i + 1) % count];
+    twiceArea += curr.x * next.y - next.x * curr.y;
+  }
+
+  return twiceArea * 0.5;
+}
+
+/**
+ * Проверяет, ориентирована ли замкнутая трасса по часовой стрелке (CW) на экране.
+ */
+export function isTrackClockwise(centerline: readonly TrackPoint[]): boolean {
+  return computeTrackSignedArea(centerline) > 0;
+}
+
+/**
  * Проецирует произвольную точку (x, y) на замкнутый полигон осевой линии трассы.
  * Возвращает ближайшую точку, расстояние до края, нормаль возврата внутрь трассы,
  * высоту полотна groundZ и прогресс вдоль круга.
