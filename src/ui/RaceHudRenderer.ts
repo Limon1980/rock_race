@@ -719,7 +719,7 @@ export class RaceHudRenderer {
 
     ctx.textAlign = 'center';
     ctx.font = 'bold 15px "Courier New", monospace';
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText('PRESS ENTER OR R TO RESTART RACE', canvasWidth * 0.5, by + boxH - 26);
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('PRESS ENTER OR CLICK TO CONTINUE TO GARAGE', canvasWidth * 0.5, by + boxH - 26);
   }
 }

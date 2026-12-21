@@ -157,6 +157,7 @@ export interface CreateCarOptions {
   gridIndex?: number;
   ammo?: Partial<CarAmmo>;
   statScale?: number;
+  statsOverride?: CarStats;
 }
 
 /**
@@ -174,16 +175,18 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
   const color: CarColorId = options.color ?? 'red';
   const scale = options.statScale ?? 1;
 
-  const baseStats = CAR_CLASS_STATS[classId];
-  const stats: CarStats = {
-    maxSpeed: Math.round(baseStats.maxSpeed * scale),
-    acceleration: Math.round(baseStats.acceleration * scale),
-    turnRate: baseStats.turnRate,
-    lateralGrip: baseStats.lateralGrip,
-    jumpImpulse: baseStats.jumpImpulse,
-    maxHp: baseStats.maxHp,
-    mass: baseStats.mass,
-  };
+  const baseStats = options.statsOverride ?? CAR_CLASS_STATS[classId];
+  const stats: CarStats = options.statsOverride
+    ? { ...options.statsOverride }
+    : {
+        maxSpeed: Math.round(baseStats.maxSpeed * scale),
+        acceleration: Math.round(baseStats.acceleration * scale),
+        turnRate: baseStats.turnRate,
+        lateralGrip: baseStats.lateralGrip,
+        jumpImpulse: baseStats.jumpImpulse,
+        maxHp: baseStats.maxHp,
+        mass: baseStats.mass,
+      };
 
   const ammo: CarAmmo = {
     missiles: Math.max(BASE_RACE_AMMO.missiles, options.ammo?.missiles ?? BASE_RACE_AMMO.missiles),
@@ -241,7 +244,12 @@ export function createPlayerCar(track: Track, options: CreateCarOptions = {}): C
  * Создаёт полный состав заезда из 4 машин (1 игрок + 3 ИИ-бота) на стартовой решётке.
  * Все 4 участника имеют разные силуэты (классы машин), цвета и имена пилотов.
  */
-export function createRaceCars(track: Track, profile: PlayerProfile): Car[] {
+export function createRaceCars(
+  track: Track,
+  profile: PlayerProfile,
+  playerStatsOverride?: CarStats,
+  playerAmmoOverride?: CarAmmo,
+): Car[] {
   const playerClass = profile.activeCar;
   const playerColor = profile.carColor;
   const playerHero = profile.heroId;
@@ -267,7 +275,8 @@ export function createRaceCars(track: Track, profile: PlayerProfile): Car[] {
     classId: playerClass,
     color: playerColor,
     gridIndex: shuffledGridIndices[0],
-    ammo: profile.ammoStock,
+    ammo: playerAmmoOverride ?? profile.ammoStock,
+    statsOverride: playerStatsOverride,
   });
 
   // Лёгкий баланс скорости ботов относительно дивизиона (чтобы стартовый Dirt Devil был конкурентоспособен)

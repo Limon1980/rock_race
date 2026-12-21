@@ -68,8 +68,12 @@ export function applyWallSpikeDamage(
     return { damaged: false, destroyed: false, amount: 0 };
   }
 
-  const rawDamage = (wallHitSpeed - SPIKE_DAMAGE_SPEED_THRESHOLD) * SPIKE_DAMAGE_SCALE + SPIKE_DAMAGE_MIN;
-  const clampedDamage = Math.min(SPIKE_DAMAGE_MAX, Math.max(SPIKE_DAMAGE_MIN, Math.round(rawDamage)));
+  // Более бронированные машины (апгрейд ARMOR / тяжёлый корпус) получают меньше урона от шипов
+  const armorMitigation = Math.max(0.5, 1 - Math.max(0, car.maxHp - 100) * 0.003);
+  const rawDamage =
+    ((wallHitSpeed - SPIKE_DAMAGE_SPEED_THRESHOLD) * SPIKE_DAMAGE_SCALE + SPIKE_DAMAGE_MIN) *
+    armorMitigation;
+  const clampedDamage = Math.min(SPIKE_DAMAGE_MAX, Math.max(2, Math.round(rawDamage)));
   return applyDamage(car, clampedDamage, race);
 }
 

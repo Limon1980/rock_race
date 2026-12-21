@@ -1,0 +1,371 @@
+import type {
+  CarAmmo,
+  CarClassId,
+  CarColorId,
+  CarStats,
+  GarageUpgrades,
+  HeroDefinition,
+  HeroId,
+} from '../types/index.ts';
+
+/**
+ * Каталог из 4 пилотов согласно GDD (раздел 7.1).
+ */
+export const HEROES: readonly HeroDefinition[] = [
+  {
+    id: 'jake',
+    name: 'JAKE BADLANDS',
+    homeworld: 'XENO PRIME',
+    bonuses: {
+      acceleration: 1,
+      topSpeed: 0,
+      cornering: 1,
+      jumping: 0,
+      armor: 0,
+    },
+    accentColor: '#ff7b29',
+  },
+  {
+    id: 'tarquin',
+    name: 'TARQUIN',
+    homeworld: 'AURORA',
+    bonuses: {
+      acceleration: 0,
+      topSpeed: 1,
+      cornering: 0,
+      jumping: 1,
+      armor: 0,
+    },
+    accentColor: '#38bdf8',
+  },
+  {
+    id: 'katarina',
+    name: 'KATARINA LYONS',
+    homeworld: 'PANIS V',
+    bonuses: {
+      acceleration: 0,
+      topSpeed: 0,
+      cornering: 1,
+      jumping: 1,
+      armor: 0,
+    },
+    accentColor: '#f43f5e',
+  },
+  {
+    id: 'cyberhawk',
+    name: 'CYBERHAWK',
+    homeworld: 'SERPENTIS',
+    bonuses: {
+      acceleration: 1,
+      topSpeed: 0,
+      cornering: 0,
+      jumping: 0,
+      armor: 1,
+    },
+    accentColor: '#a855f7',
+  },
+];
+
+export const ALL_HERO_IDS: readonly HeroId[] = HEROES.map((hero) => hero.id);
+
+export function getHeroDefinition(heroId: HeroId): HeroDefinition {
+  return HEROES.find((hero) => hero.id === heroId) ?? HEROES[0];
+}
+
+export interface CarCatalogEntry {
+  id: CarClassId;
+  name: string;
+  price: number;
+  tagline: string;
+  /** Рейтинги для отображения в витрине гаража (шкала 1..10 из GDD 7.2). */
+  ratings: {
+    topSpeed: number;
+    acceleration: number;
+    cornering: number;
+    jumping: number;
+    armor: number;
+  };
+  baseStats: CarStats;
+}
+
+/**
+ * Каталог 4 классов машин из GDD (раздел 7.2).
+ */
+export const CAR_CATALOG: readonly CarCatalogEntry[] = [
+  {
+    id: 'dirt_devil',
+    name: 'DIRT DEVIL',
+    price: 0,
+    tagline: 'BALANCED MONSTER PICKUP',
+    ratings: { topSpeed: 5, acceleration: 5, cornering: 5, jumping: 5, armor: 5 },
+    baseStats: {
+      maxSpeed: 410,
+      acceleration: 520,
+      turnRate: 2.75,
+      lateralGrip: 3.1,
+      jumpImpulse: 280,
+      maxHp: 100,
+      mass: 1.0,
+    },
+  },
+  {
+    id: 'marauder',
+    name: 'MARAUDER',
+    price: 18000,
+    tagline: 'FAST AGILE DUNE BUGGY',
+    ratings: { topSpeed: 7, acceleration: 7, cornering: 7, jumping: 6, armor: 6 },
+    baseStats: {
+      maxSpeed: 432,
+      acceleration: 560,
+      turnRate: 3.05,
+      lateralGrip: 3.55,
+      jumpImpulse: 295,
+      maxHp: 115,
+      mass: 0.92,
+    },
+  },
+  {
+    id: 'battle_trak',
+    name: 'BATTLE TRAK',
+    price: 32000,
+    tagline: 'HEAVY ARMORED RAM TANK',
+    ratings: { topSpeed: 6, acceleration: 6, cornering: 6, jumping: 5, armor: 9 },
+    baseStats: {
+      maxSpeed: 418,
+      acceleration: 535,
+      turnRate: 2.65,
+      lateralGrip: 3.3,
+      jumpImpulse: 275,
+      maxHp: 160,
+      mass: 1.6,
+    },
+  },
+  {
+    id: 'air_blade',
+    name: 'AIR BLADE',
+    price: 50000,
+    tagline: 'FUTURISTIC HOVER RACER',
+    ratings: { topSpeed: 9, acceleration: 8, cornering: 8, jumping: 8, armor: 8 },
+    baseStats: {
+      maxSpeed: 452,
+      acceleration: 585,
+      turnRate: 3.15,
+      lateralGrip: 3.8,
+      jumpImpulse: 315,
+      maxHp: 140,
+      mass: 1.15,
+    },
+  },
+];
+
+export const ALL_CAR_CLASSES: readonly CarClassId[] = CAR_CATALOG.map((car) => car.id);
+
+export const ALL_CAR_COLORS: readonly CarColorId[] = [
+  'red',
+  'blue',
+  'yellow',
+  'green',
+  'dark',
+];
+
+export function getCarCatalogEntry(classId: CarClassId): CarCatalogEntry {
+  return CAR_CATALOG.find((entry) => entry.id === classId) ?? CAR_CATALOG[0];
+}
+
+export type UpgradeKey = keyof GarageUpgrades;
+
+export interface UpgradeConfigItem {
+  key: UpgradeKey;
+  label: string;
+  shortLabel: string;
+  baseCost: number;
+  stepCost: number;
+  minLevel: number;
+  maxLevel: number;
+  /** Приросты характеристик за каждый уровень апгрейда сверх 1-го. */
+  bonusesPerLevel: {
+    maxSpeed?: number;
+    acceleration?: number;
+    turnRate?: number;
+    lateralGrip?: number;
+    jumpImpulse?: number;
+    maxHp?: number;
+  };
+}
+
+export const UPGRADE_MIN_LEVEL = 1;
+export const UPGRADE_MAX_LEVEL = 5;
+
+/**
+ * Конфигурация апгрейдов гаража уровней 1..5 согласно GDD (раздел 7.3).
+ */
+export const UPGRADE_CONFIG: Record<UpgradeKey, UpgradeConfigItem> = {
+  engine: {
+    key: 'engine',
+    label: 'ENGINE',
+    shortLabel: 'ENG',
+    baseCost: 2500,
+    stepCost: 1500,
+    minLevel: UPGRADE_MIN_LEVEL,
+    maxLevel: UPGRADE_MAX_LEVEL,
+    bonusesPerLevel: {
+      maxSpeed: 22,
+      acceleration: 48,
+    },
+  },
+  tires: {
+    key: 'tires',
+    label: 'TIRES',
+    shortLabel: 'TIRE',
+    baseCost: 1500,
+    stepCost: 1000,
+    minLevel: UPGRADE_MIN_LEVEL,
+    maxLevel: UPGRADE_MAX_LEVEL,
+    bonusesPerLevel: {
+      lateralGrip: 0.55,
+      turnRate: 0.16,
+    },
+  },
+  suspension: {
+    key: 'suspension',
+    label: 'SPRINGS',
+    shortLabel: 'SPRG',
+    baseCost: 1200,
+    stepCost: 900,
+    minLevel: UPGRADE_MIN_LEVEL,
+    maxLevel: UPGRADE_MAX_LEVEL,
+    bonusesPerLevel: {
+      jumpImpulse: 32,
+    },
+  },
+  armor: {
+    key: 'armor',
+    label: 'ARMOR',
+    shortLabel: 'ARMR',
+    baseCost: 2000,
+    stepCost: 1200,
+    minLevel: UPGRADE_MIN_LEVEL,
+    maxLevel: UPGRADE_MAX_LEVEL,
+    bonusesPerLevel: {
+      maxHp: 20,
+    },
+  },
+};
+
+export const UPGRADE_ORDER: readonly UpgradeKey[] = [
+  'engine',
+  'tires',
+  'suspension',
+  'armor',
+];
+
+/**
+ * Стоимость повышения апгрейда с currentLevel до currentLevel + 1.
+ * Возвращает null, если достигнут максимальный уровень (5).
+ */
+export function getUpgradeCost(key: UpgradeKey, currentLevel: number): number | null {
+  const cfg = UPGRADE_CONFIG[key];
+  if (currentLevel >= cfg.maxLevel) {
+    return null;
+  }
+  const stepsBought = Math.max(0, currentLevel - cfg.minLevel);
+  return cfg.baseCost + stepsBought * cfg.stepCost;
+}
+
+export type AmmoKey = keyof CarAmmo;
+
+export interface AmmoShopItem {
+  key: AmmoKey;
+  label: string;
+  cost: number;
+  packSize: number;
+  baseMinimum: number;
+  maxLimit: number;
+}
+
+export const AMMO_MAX_LIMIT = 7;
+
+export const BASE_RACE_AMMO: CarAmmo = {
+  missiles: 3,
+  mines: 2,
+  nitro: 2,
+  jumps: 2,
+};
+
+/**
+ * Конфигурация пополнения боезапаса в гараже (GDD, раздел 7.3).
+ */
+export const AMMO_SHOP_CONFIG: Record<AmmoKey, AmmoShopItem> = {
+  missiles: {
+    key: 'missiles',
+    label: 'MISSILES',
+    cost: 1000,
+    packSize: 2,
+    baseMinimum: BASE_RACE_AMMO.missiles,
+    maxLimit: AMMO_MAX_LIMIT,
+  },
+  mines: {
+    key: 'mines',
+    label: 'MINES',
+    cost: 800,
+    packSize: 2,
+    baseMinimum: BASE_RACE_AMMO.mines,
+    maxLimit: AMMO_MAX_LIMIT,
+  },
+  nitro: {
+    key: 'nitro',
+    label: 'NITRO',
+    cost: 900,
+    packSize: 2,
+    baseMinimum: BASE_RACE_AMMO.nitro,
+    maxLimit: AMMO_MAX_LIMIT,
+  },
+  jumps: {
+    key: 'jumps',
+    label: 'JUMPS',
+    cost: 700,
+    packSize: 2,
+    baseMinimum: BASE_RACE_AMMO.jumps,
+    maxLimit: AMMO_MAX_LIMIT,
+  },
+};
+
+export const AMMO_ORDER: readonly AmmoKey[] = [
+  'missiles',
+  'mines',
+  'nitro',
+  'jumps',
+];
+
+/**
+ * Консолидированная таблица призовых и очков дивизиона (GDD, раздел 7.4).
+ * Используется в RaceProgress.ts и экономике гаража как единый источник правды.
+ */
+export const RACE_PRIZE_TABLE = {
+  prizeByRank: {
+    1: 4000,
+    2: 2500,
+    3: 1500,
+    4: 800,
+  } as Record<1 | 2 | 3 | 4, number>,
+  scoreByRank: {
+    1: 400,
+    2: 250,
+    3: 150,
+    4: 50,
+  } as Record<1 | 2 | 3 | 4, number>,
+  moneyPickupBonus: 500,
+  killBonus: 500,
+} as const;
+
+/**
+ * Прибавки к физическим статам за каждый +1 пассивный бонус пилота.
+ */
+export const HERO_BONUS_DELTAS = {
+  topSpeed: 16,
+  acceleration: 38,
+  corneringGrip: 0.45,
+  corneringTurn: 0.14,
+  jumping: 26,
+  armorHp: 20,
+} as const;

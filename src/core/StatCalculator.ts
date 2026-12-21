@@ -1,0 +1,139 @@
+import type {
+  CarAmmo,
+  CarStats,
+  PlayerProfile,
+  RaceResultEntry,
+} from '../types/index.ts';
+import {
+  AMMO_MAX_LIMIT,
+  BASE_RACE_AMMO,
+  getCarCatalogEntry,
+  getHeroDefinition,
+  HERO_BONUS_DELTAS,
+  UPGRADE_CONFIG,
+  UPGRADE_MAX_LEVEL,
+  UPGRADE_MIN_LEVEL,
+} from './GameData.ts';
+
+function clampLevel(level: number): number {
+  if (!Number.isFinite(level)) {
+    return UPGRADE_MIN_LEVEL;
+  }
+  return Math.max(UPGRADE_MIN_LEVEL, Math.min(UPGRADE_MAX_LEVEL, Math.round(level)));
+}
+
+/**
+ * Рассчитывает итоговые физические характеристики машины игрока
+ * с учётом класса машины, уровней апгрейдов в гараже (1..5) и пассивных бонусов героя.
+ */
+export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
+  const carEntry = getCarCatalogEntry(profile.activeCar);
+  const hero = getHeroDefinition(profile.heroId);
+  const upgrades = profile.upgradesByCar[profile.activeCar] ?? {
+    engine: UPGRADE_MIN_LEVEL,
+    tires: UPGRADE_MIN_LEVEL,
+    suspension: UPGRADE_MIN_LEVEL,
+    armor: UPGRADE_MIN_LEVEL,
+  };
+
+  const engineSteps = clampLevel(upgrades.engine) - UPGRADE_MIN_LEVEL;
+  const tiresSteps = clampLevel(upgrades.tires) - UPGRADE_MIN_LEVEL;
+  const suspensionSteps = clampLevel(upgrades.suspension) - UPGRADE_MIN_LEVEL;
+  const armorSteps = clampLevel(upgrades.armor) - UPGRADE_MIN_LEVEL;
+
+  const base = carEntry.baseStats;
+
+  const maxSpeed = Math.round(
+    base.maxSpeed +
+      engineSteps * (UPGRADE_CONFIG.engine.bonusesPerLevel.maxSpeed ?? 0) +
+      hero.bonuses.topSpeed * HERO_BONUS_DELTAS.topSpeed,
+  );
+
+  const acceleration = Math.round(
+    base.acceleration +
+      engineSteps * (UPGRADE_CONFIG.engine.bonusesPerLevel.acceleration ?? 0) +
+      hero.bonuses.acceleration * HERO_BONUS_DELTAS.acceleration,
+  );
+
+  const turnRate = Number(
+    (
+      base.turnRate +
+      tiresSteps * (UPGRADE_CONFIG.tires.bonusesPerLevel.turnRate ?? 0) +
+      hero.bonuses.cornering * HERO_BONUS_DELTAS.corneringTurn
+    ).toFixed(3),
+  );
+
+  const lateralGrip = Number(
+    (
+      base.lateralGrip +
+      tiresSteps * (UPGRADE_CONFIG.tires.bonusesPerLevel.lateralGrip ?? 0) +
+      hero.bonuses.cornering * HERO_BONUS_DELTAS.corneringGrip
+    ).toFixed(3),
+  );
+
+  const jumpImpulse = Math.round(
+    base.jumpImpulse +
+      suspensionSteps * (UPGRADE_CONFIG.suspension.bonusesPerLevel.jumpImpulse ?? 0) +
+      hero.bonuses.jumping * HERO_BONUS_DELTAS.jumping,
+  );
+
+  const maxHp = Math.round(
+    base.maxHp +
+      armorSteps * (UPGRADE_CONFIG.armor.bonusesPerLevel.maxHp ?? 0) +
+      hero.bonuses.armor * HERO_BONUS_DELTAS.armorHp,
+  );
+
+  return {
+    maxSpeed,
+    acceleration,
+    turnRate,
+    lateralGrip,
+    jumpImpulse,
+    maxHp,
+    mass: base.mass,
+  };
+}
+
+/**
+ * Рассчитывает стартовый боезапас на заезд:
+ * гарантирует базовый минимум (3/2/2/2) и сохраняет докупленные в гараже заряды до лимита 7.
+ */
+export function calculateStartingAmmo(ammoStock: CarAmmo): CarAmmo {
+  return {
+    missiles: Math.min(AMMO_MAX_LIMIT, Math.max(BASE_RACE_AMMO.missiles, Math.round(ammoStock.missiles))),
+    mines: Math.min(AMMO_MAX_LIMIT, Math.max(BASE_RACE_AMMO.mines, Math.round(ammoStock.mines))),
+    nitro: Math.min(AMMO_MAX_LIMIT, Math.max(BASE_RACE_AMMO.nitro, Math.round(ammoStock.nitro))),
+    jumps: Math.min(AMMO_MAX_LIMIT, Math.max(BASE_RACE_AMMO.jumps, Math.round(ammoStock.jumps))),
+  };
+}
+
+/**
+ * Обновляет профиль игрока после финиша заезда:
+ * начисляет призовые + мешки $ + бонус за убийства, очки SCORE, счётчик гонок
+ * и синхронизирует остаток боезапаса (с гарантией базового минимума к следующей гонке).
+ */
+export function applyRaceResultsToProfile(
+  profile: PlayerProfile,
+  playerResult: RaceResultEntry,
+  remainingAmmo: CarAmmo,
+): number {
+  const totalEarned =
+    Math.max(0, playerResult.prizeMoney) +
+    Math.max(0, playerResult.pickupMoney) +
+    Math.max(0, playerResult.killBonus);
+
+  profile.money = Math.max(0, profile.money + totalEarned);
+  profile.progress.score = Math.max(0, profile.progress.score + Math.max(0, playerResult.scoreEarned));
+  profile.progress.racesRun += 1;
+
+  // Остатки зарядов переносятся в профиль; если израсходовано ниже базового минимума,
+  // к следующей гонке гарантируется базовый минимум (3/2/2/2)
+  profile.ammoStock = calculateStartingAmmo({
+    missiles: Math.max(0, remainingAmmo.missiles),
+    mines: Math.max(0, remainingAmmo.mines),
+    nitro: Math.max(0, remainingAmmo.nitro),
+    jumps: Math.max(0, remainingAmmo.jumps),
+  });
+
+  return totalEarned;
+}

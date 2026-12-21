@@ -1,4 +1,4 @@
-import type { ControlState } from '../types/index.ts';
+import type { ControlState, Vec2 } from '../types/index.ts';
 
 /**
  * Коды клавиш, для которых отключается стандартное поведение браузера (скролл, фокус).
@@ -12,19 +12,86 @@ const PREVENT_DEFAULT_CODES = new Set<string>([
 ]);
 
 /**
- * Менеджер ввода с клавиатуры.
- * Отслеживает текущее состояние клавиш и одиночные нажатия (justPressed) за шаг симуляции.
+ * Менеджер ввода с клавиатуры и мыши (с пересчётом координат Canvas под логическое разрешение).
+ * Отслеживает текущее состояние клавиш, одиночные нажатия (justPressed) и клики мыши за шаг симуляции.
  */
 export class InputManager {
   private readonly pressed = new Set<string>();
   private readonly justPressedBuffer = new Set<string>();
   private readonly target: Window;
 
+  private canvas: HTMLCanvasElement | null = null;
+  private logicalWidth = 960;
+  private logicalHeight = 540;
+  private pointerPos: Vec2 = { x: -1, y: -1 };
+  private pointerInside = false;
+  private pendingClick: Vec2 | null = null;
+
   constructor(target: Window = window) {
     this.target = target;
     this.target.addEventListener('keydown', this.handleKeyDown, { passive: false });
     this.target.addEventListener('keyup', this.handleKeyUp);
     this.target.addEventListener('blur', this.handleBlur);
+  }
+
+  /**
+   * Подключает обработку событий указателя мыши на Canvas с точным пересчётом
+   * координат экрана в логическую сетку (960×540) вне зависимости от CSS-масштабирования.
+   */
+  public attachCanvas(
+    canvas: HTMLCanvasElement,
+    logicalWidth = 960,
+    logicalHeight = 540,
+  ): void {
+    if (this.canvas) {
+      this.detachCanvas();
+    }
+    this.canvas = canvas;
+    this.logicalWidth = logicalWidth;
+    this.logicalHeight = logicalHeight;
+    this.canvas.addEventListener('mousemove', this.handleMouseMove);
+    this.canvas.addEventListener('mousedown', this.handleMouseDown);
+    this.canvas.addEventListener('mouseleave', this.handleMouseLeave);
+  }
+
+  private detachCanvas(): void {
+    if (!this.canvas) {
+      return;
+    }
+    this.canvas.removeEventListener('mousemove', this.handleMouseMove);
+    this.canvas.removeEventListener('mousedown', this.handleMouseDown);
+    this.canvas.removeEventListener('mouseleave', this.handleMouseLeave);
+    this.canvas = null;
+  }
+
+  /**
+   * Возвращает текущие логические координаты указателя на холсте или null, если курсор вне холста.
+   */
+  public getPointerPosition(): Vec2 | null {
+    if (!this.pointerInside) {
+      return null;
+    }
+    return { x: this.pointerPos.x, y: this.pointerPos.y };
+  }
+
+  /**
+   * Возвращает координаты последнего клика ЛКМ в текущем тике или null.
+   */
+  public getPointerClick(): Vec2 | null {
+    return this.pendingClick ? { x: this.pendingClick.x, y: this.pendingClick.y } : null;
+  }
+
+  /**
+   * Устанавливает курсор pointer на Canvas при наведении на интерактивные элементы UI.
+   */
+  public setPointerCursor(interactive: boolean): void {
+    if (!this.canvas) {
+      return;
+    }
+    const nextCursor = interactive ? 'pointer' : 'default';
+    if (this.canvas.style.cursor !== nextCursor) {
+      this.canvas.style.cursor = nextCursor;
+    }
   }
 
   /**
@@ -70,10 +137,11 @@ export class InputManager {
   }
 
   /**
-   * Очищает буфер одиночных нажатий после обработки тика.
+   * Очищает буфер одиночных нажатий и кликов после обработки тика.
    */
   public flushJustPressed(): void {
     this.justPressedBuffer.clear();
+    this.pendingClick = null;
   }
 
   /**
@@ -83,9 +151,44 @@ export class InputManager {
     this.target.removeEventListener('keydown', this.handleKeyDown);
     this.target.removeEventListener('keyup', this.handleKeyUp);
     this.target.removeEventListener('blur', this.handleBlur);
+    this.detachCanvas();
     this.pressed.clear();
     this.justPressedBuffer.clear();
+    this.pendingClick = null;
   }
+
+  private toLogicalCoords(clientX: number, clientY: number): Vec2 {
+    if (!this.canvas) {
+      return { x: -1, y: -1 };
+    }
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { x: -1, y: -1 };
+    }
+    // Пересчёт координат с учётом CSS-масштабирования холста к логическому 960×540
+    const x = ((clientX - rect.left) / rect.width) * this.logicalWidth;
+    const y = ((clientY - rect.top) / rect.height) * this.logicalHeight;
+    return { x, y };
+  }
+
+  private readonly handleMouseMove = (event: MouseEvent): void => {
+    this.pointerInside = true;
+    this.pointerPos = this.toLogicalCoords(event.clientX, event.clientY);
+  };
+
+  private readonly handleMouseDown = (event: MouseEvent): void => {
+    if (event.button !== 0) {
+      return;
+    }
+    this.pointerInside = true;
+    const pos = this.toLogicalCoords(event.clientX, event.clientY);
+    this.pointerPos = pos;
+    this.pendingClick = pos;
+  };
+
+  private readonly handleMouseLeave = (): void => {
+    this.pointerInside = false;
+  };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     const { code } = event;
@@ -105,5 +208,6 @@ export class InputManager {
   private readonly handleBlur = (): void => {
     this.pressed.clear();
     this.justPressedBuffer.clear();
+    this.pendingClick = null;
   };
 }

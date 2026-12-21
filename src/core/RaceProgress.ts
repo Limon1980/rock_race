@@ -4,24 +4,14 @@ import type {
   RaceSessionState,
   Track,
 } from '../types/index.ts';
-import { KILL_BONUS_MONEY } from '../entities/CarDamage.ts';
+import { RACE_PRIZE_TABLE } from './GameData.ts';
 
 /**
- * Таблица призовых денег и очков дивизиона по итоговым местам (GDD, раздел 7.4).
+ * Таблица призовых денег и очков дивизиона по итоговым местам (единый источник правды — GameData).
  */
-export const PRIZE_BY_RANK: Record<1 | 2 | 3 | 4, number> = {
-  1: 4000,
-  2: 2500,
-  3: 1500,
-  4: 800,
-};
+export const PRIZE_BY_RANK: Record<1 | 2 | 3 | 4, number> = RACE_PRIZE_TABLE.prizeByRank;
 
-export const SCORE_BY_RANK: Record<1 | 2 | 3 | 4, number> = {
-  1: 400,
-  2: 250,
-  3: 150,
-  4: 50,
-};
+export const SCORE_BY_RANK: Record<1 | 2 | 3 | 4, number> = RACE_PRIZE_TABLE.scoreByRank;
 
 export interface LapCompletedEvent {
   car: Car;
@@ -195,7 +185,7 @@ export function buildRaceResults(race: RaceSessionState): RaceResultEntry[] {
 
   return sorted.map((car) => {
     const rank = car.rank;
-    const killBonus = car.kills * KILL_BONUS_MONEY;
+    const killBonus = car.kills * RACE_PRIZE_TABLE.killBonus;
     const pickupMoney = Math.max(0, car.moneyCollected - killBonus);
 
     return {

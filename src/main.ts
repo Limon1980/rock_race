@@ -1,7 +1,10 @@
 import './style.css';
 import type {
   Car,
+  CarClassId,
+  CarColorId,
   GameState,
+  HeroId,
   PlayerProfile,
   RaceSessionState,
   Vec2,
@@ -10,6 +13,24 @@ import { GameLoop } from './core/GameLoop.ts';
 import { InputManager } from './core/InputManager.ts';
 import { StateMachine } from './core/StateMachine.ts';
 import { Announcer } from './core/Announcer.ts';
+import {
+  AMMO_SHOP_CONFIG,
+  getCarCatalogEntry,
+  getUpgradeCost,
+  UPGRADE_CONFIG,
+  type AmmoKey,
+  type UpgradeKey,
+} from './core/GameData.ts';
+import {
+  createDefaultProfile,
+  loadProfile,
+  saveProfile,
+} from './core/ProfileStorage.ts';
+import {
+  applyRaceResultsToProfile,
+  calculatePlayerCarStats,
+  calculateStartingAmmo,
+} from './core/StatCalculator.ts';
 import {
   buildRaceResults,
   initRaceProgress,
@@ -48,6 +69,9 @@ import {
   updatePickups,
 } from './entities/PickupSystem.ts';
 import { RaceHudRenderer } from './ui/RaceHudRenderer.ts';
+import { TitleScreen } from './ui/TitleScreen.ts';
+import { HeroSelectScreen } from './ui/HeroSelectScreen.ts';
+import { GarageScreen, type GarageActionResult } from './ui/GarageScreen.ts';
 
 /**
  * Базовое логическое разрешение игрового холста (16:9).
@@ -62,48 +86,14 @@ const START_COUNTDOWN_SEC = 3.0;
 const GO_BANNER_DURATION = 0.75;
 
 /**
- * Создаёт дефолтный профиль игрока (полноценное сохранение добавится в task-04/05).
- */
-function createDefaultProfile(): PlayerProfile {
-  const defaultUpgrades = { engine: 1, tires: 1, suspension: 1, armor: 1 };
-  return {
-    version: 1,
-    heroId: 'jake',
-    money: 0,
-    ownedCars: ['dirt_devil'],
-    activeCar: 'dirt_devil',
-    carColor: 'red',
-    upgradesByCar: {
-      dirt_devil: { ...defaultUpgrades },
-      marauder: { ...defaultUpgrades },
-      battle_trak: { ...defaultUpgrades },
-      air_blade: { ...defaultUpgrades },
-    },
-    ammoStock: {
-      missiles: 3,
-      mines: 2,
-      nitro: 2,
-      jumps: 2,
-    },
-    progress: {
-      planetIndex: 0,
-      planetName: 'CHEM VI',
-      division: 'B',
-      racesRun: 0,
-      racesTotal: 4,
-      score: 0,
-      scoreNeeded: 1200,
-    },
-    soundMuted: false,
-  };
-}
-
-/**
- * Создаёт полноценную сессию заезда на 4 машины (1 игрок + 3 ИИ-бота) на CHEM VI — Circuit 1.
+ * Создаёт полноценную сессию заезда на 4 машины (1 игрок + 3 ИИ-бота) на CHEM VI — Circuit 1
+ * с учётом актуального профиля игрока (класс машины, апгрейды, пассивные бонусы героя и боезапас).
  */
 function createRaceSession(profile: PlayerProfile): RaceSessionState {
   const track = createChemViCircuit1();
-  const cars = createRaceCars(track, profile);
+  const playerStats = calculatePlayerCarStats(profile);
+  const playerAmmo = calculateStartingAmmo(profile.ammoStock);
+  const cars = createRaceCars(track, profile, playerStats, playerAmmo);
   initRaceProgress(cars, track);
 
   const playerCar = cars[0];
@@ -125,6 +115,87 @@ function createRaceSession(profile: PlayerProfile): RaceSessionState {
 }
 
 /**
+ * Контроллеры экономики гаража — валидируют покупки, не допускают ухода в минус
+ * и немедленно сохраняют профиль в localStorage.
+ */
+function handleSelectOrBuyCar(profile: PlayerProfile, classId: CarClassId): GarageActionResult {
+  const entry = getCarCatalogEntry(classId);
+  if (profile.activeCar === classId) {
+    return { ok: true, message: `${entry.name} IS ALREADY EQUIPPED` };
+  }
+
+  if (profile.ownedCars.includes(classId)) {
+    profile.activeCar = classId;
+    saveProfile(profile);
+    return { ok: true, message: `${entry.name} EQUIPPED!` };
+  }
+
+  if (profile.money < entry.price) {
+    return {
+      ok: false,
+      message: `NEED $${entry.price.toLocaleString('en-US')} TO BUY ${entry.name}!`,
+    };
+  }
+
+  profile.money -= entry.price;
+  profile.ownedCars.push(classId);
+  profile.activeCar = classId;
+  saveProfile(profile);
+  return { ok: true, message: `PURCHASED ${entry.name}!` };
+}
+
+function handleSelectColor(profile: PlayerProfile, color: CarColorId): GarageActionResult {
+  profile.carColor = color;
+  saveProfile(profile);
+  return { ok: true, message: `PAINT COLOR SET TO ${color.toUpperCase()}!` };
+}
+
+function handleBuyUpgrade(profile: PlayerProfile, key: UpgradeKey): GarageActionResult {
+  const upgrades = profile.upgradesByCar[profile.activeCar];
+  const cfg = UPGRADE_CONFIG[key];
+  const currentLevel = upgrades[key];
+  const cost = getUpgradeCost(key, currentLevel);
+
+  if (cost === null) {
+    return { ok: false, message: `${cfg.label} IS ALREADY AT MAX LEVEL!` };
+  }
+  if (profile.money < cost) {
+    return {
+      ok: false,
+      message: `NOT ENOUGH MONEY FOR ${cfg.label} ($${cost.toLocaleString('en-US')})!`,
+    };
+  }
+
+  profile.money -= cost;
+  upgrades[key] = currentLevel + 1;
+  saveProfile(profile);
+  return { ok: true, message: `${cfg.label} UPGRADED TO LEVEL ${upgrades[key]}!` };
+}
+
+function handleBuyAmmo(profile: PlayerProfile, key: AmmoKey): GarageActionResult {
+  const cfg = AMMO_SHOP_CONFIG[key];
+  const current = profile.ammoStock[key];
+
+  if (current >= cfg.maxLimit) {
+    return { ok: false, message: `${cfg.label} STOCK IS ALREADY FULL!` };
+  }
+  if (profile.money < cfg.cost) {
+    return {
+      ok: false,
+      message: `NOT ENOUGH MONEY FOR ${cfg.label} ($${cfg.cost.toLocaleString('en-US')})!`,
+    };
+  }
+
+  profile.money -= cfg.cost;
+  profile.ammoStock[key] = Math.min(cfg.maxLimit, current + cfg.packSize);
+  saveProfile(profile);
+  return {
+    ok: true,
+    message: `${cfg.label} RESTOCKED (${profile.ammoStock[key]}/${cfg.maxLimit})!`,
+  };
+}
+
+/**
  * Точка входа приложения: инициализирует Canvas, InputManager, StateMachine и GameLoop.
  */
 function bootstrap(): void {
@@ -142,10 +213,12 @@ function bootstrap(): void {
   }
 
   const input = new InputManager(window);
-  const profile = createDefaultProfile();
+  input.attachCanvas(canvas, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  const initialProfile = loadProfile() ?? createDefaultProfile();
   const state: GameState = {
-    screen: 'Race',
-    profile,
+    screen: 'Title',
+    profile: initialProfile,
     race: null,
   };
 
@@ -162,28 +235,80 @@ function bootstrap(): void {
 
   const stateMachine = new StateMachine(state);
 
-  // Каркас экрана Title (быстрый переход в Race по Enter/Space)
+  // 1. Титульный экран (Title)
+  const titleScreen = new TitleScreen(
+    input,
+    {
+      onNewCareer: () => {
+        stateMachine.transitionTo('SelectHero');
+      },
+      onContinue: (savedProfile: PlayerProfile) => {
+        state.profile = savedProfile;
+        stateMachine.transitionTo('Garage');
+      },
+    },
+    CANVAS_WIDTH,
+    CANVAS_HEIGHT,
+  );
+
   stateMachine.register('Title', {
-    update: (_gameState, _dt) => {
-      if (input.wasAnyJustPressed(['Enter', 'Space'])) {
-        stateMachine.transitionTo('Race');
-      }
-    },
-    render: (_gameState, context) => {
-      context.fillStyle = '#141116';
-      context.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-      context.textAlign = 'center';
-      context.textBaseline = 'middle';
-      context.fillStyle = '#ff9d1c';
-      context.font = 'bold 44px "Courier New", monospace';
-      context.fillText("ROCK N' ROLL RACING", CANVAS_WIDTH * 0.5, CANVAS_HEIGHT * 0.44);
-      context.fillStyle = '#e8e8e8';
-      context.font = 'bold 18px "Courier New", monospace';
-      context.fillText('PRESS ENTER OR SPACE TO RACE', CANVAS_WIDTH * 0.5, CANVAS_HEIGHT * 0.56);
-    },
+    onEnter: () => titleScreen.onEnter(),
+    onExit: () => titleScreen.onExit(),
+    update: (gameState, dt) => titleScreen.update(gameState, dt),
+    render: (gameState, context) => titleScreen.render(gameState, context),
   });
 
-  // Основной экран заезда (4 машины, ИИ, столкновения, круги/позиции, ретро-HUD)
+  // 2. Экран выбора пилота (SelectHero)
+  const heroSelectScreen = new HeroSelectScreen(
+    input,
+    {
+      onConfirmHero: (heroId: HeroId) => {
+        state.profile = createDefaultProfile(heroId);
+        saveProfile(state.profile);
+        stateMachine.transitionTo('Garage');
+      },
+      onBack: () => {
+        stateMachine.transitionTo('Title');
+      },
+    },
+    CANVAS_WIDTH,
+    CANVAS_HEIGHT,
+  );
+
+  stateMachine.register('SelectHero', {
+    onEnter: (gameState) => heroSelectScreen.onEnter(gameState),
+    onExit: () => heroSelectScreen.onExit(),
+    update: (gameState, dt) => heroSelectScreen.update(gameState, dt),
+    render: (gameState, context) => heroSelectScreen.render(gameState, context),
+  });
+
+  // 3. Экран гаража и экономики (Garage)
+  const garageScreen = new GarageScreen(
+    input,
+    {
+      onSelectOrBuyCar: (classId) => handleSelectOrBuyCar(state.profile, classId),
+      onSelectColor: (color) => handleSelectColor(state.profile, color),
+      onBuyUpgrade: (key) => handleBuyUpgrade(state.profile, key),
+      onBuyAmmo: (key) => handleBuyAmmo(state.profile, key),
+      onStartRace: () => {
+        stateMachine.transitionTo('Race');
+      },
+      onBackToTitle: () => {
+        stateMachine.transitionTo('Title');
+      },
+    },
+    CANVAS_WIDTH,
+    CANVAS_HEIGHT,
+  );
+
+  stateMachine.register('Garage', {
+    onEnter: (gameState) => garageScreen.onEnter(gameState),
+    onExit: () => garageScreen.onExit(),
+    update: (gameState, dt) => garageScreen.update(gameState, dt),
+    render: (gameState, context) => garageScreen.render(gameState, context),
+  });
+
+  // 4. Основной экран заезда (Race)
   stateMachine.register('Race', {
     onEnter: (gameState) => {
       const race = createRaceSession(gameState.profile);
@@ -195,6 +320,10 @@ function bootstrap(): void {
       });
       announcer.reset();
       goBannerTimer = 0;
+      input.setPointerCursor(false);
+    },
+    onExit: () => {
+      input.setPointerCursor(false);
     },
     update: (gameState, dt) => {
       const race = gameState.race;
@@ -202,10 +331,14 @@ function bootstrap(): void {
         return;
       }
 
-      // Рестарт заезда по Enter или R после финиша
+      // После финиша: переход обратно в гараж по Enter / Space / клику мыши
       if (race.results !== null) {
-        if (input.wasAnyJustPressed(['Enter', 'KeyR'])) {
-          stateMachine.transitionTo('Race');
+        input.setPointerCursor(true);
+        if (
+          input.wasAnyJustPressed(['Enter', 'Space']) ||
+          input.getPointerClick() !== null
+        ) {
+          stateMachine.transitionTo('Garage');
         }
         return;
       }
@@ -370,11 +503,17 @@ function bootstrap(): void {
         announcer.announceLeadChange(progressEvents.newLeader.name);
       }
 
+      // 6. Финиш игрока: расчёт результатов, начисление экономики и сохранение профиля
       if (progressEvents.playerFinished) {
         race.results = buildRaceResults(race);
+        const playerResult = race.results.find((entry) => entry.isPlayer);
+        if (playerResult) {
+          applyRaceResultsToProfile(gameState.profile, playerResult, playerCar.ammo);
+          saveProfile(gameState.profile);
+        }
       }
 
-      // 6. Обновление частиц, комментатора, тряски и камеры
+      // 7. Обновление частиц, комментатора, тряски и камеры
       updateParticles(race.particles, dt);
       race.announcer = announcer.update(dt);
 
@@ -457,8 +596,8 @@ function bootstrap(): void {
     },
   });
 
-  // Прямой старт в Race для тестирования полноценного 4-кругового заезда
-  stateMachine.start('Race');
+  // Запуск с титульного экрана: Title -> SelectHero -> Garage -> Race -> Garage
+  stateMachine.start('Title');
 
   const gameLoop = new GameLoop({
     update: (dt) => {

@@ -1,6 +1,6 @@
 # Task 04: Выбор героя, гараж, экономика и сохранение в localStorage
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-03-ai-and-hud-done.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md`, `docs/GDD.md` (раздел 7)
@@ -54,12 +54,12 @@
 ---
 
 ## Критерии приёмки (Definition of Done)
-- [ ] Работает полный поток `Title → SelectHero → Garage → Race → Garage`.
-- [ ] Все 4 героя выбираются, их бонусы реально применяются к `CarStats`.
-- [ ] В гараже можно купить новую машину, сменить её цвет, прокачать `ENGINE / TIRES / SUSPENSION / ARMOR` и докупить боезапас.
-- [ ] UI экранов поддерживает управление как мышью (точный hit-test по масштабированному Canvas), так и клавиатурой.
-- [ ] Прогресс корректно сохраняется в `localStorage` и переживает перезагрузку страницы (а повреждённый JSON не ломает игру).
-- [ ] `npm run typecheck` и `npm run build` проходят без ошибок.
+- [x] Работает полный поток `Title → SelectHero → Garage → Race → Garage`.
+- [x] Все 4 героя выбираются, их бонусы реально применяются к `CarStats`.
+- [x] В гараже можно купить новую машину, сменить её цвет, прокачать `ENGINE / TIRES / SUSPENSION / ARMOR` и докупить боезапас.
+- [x] UI экранов поддерживает управление как мышью (точный hit-test по масштабированному Canvas), так и клавиатурой.
+- [x] Прогресс корректно сохраняется в `localStorage` и переживает перезагрузку страницы (а повреждённый JSON не ломает игру).
+- [x] `npm run typecheck` и `npm run build` проходят без ошибок.
 
 ---
 
@@ -70,3 +70,23 @@ npm run build
 npm run dev
 ```
 Пройти сценарий: `NEW CAREER` → выбрать героя → проехать заезд → получить деньги → купить апгрейд `ENGINE` и сменить цвет в гараже → перезагрузить страницу → `CONTINUE` → убедиться, что прогресс сохранился и машина стала быстрее.
+
+---
+
+## Отчёт о выполнении
+- **Созданные файлы:**
+  - `src/core/GameData.ts` — каталоги 4 героев (`HEROES`), 4 классов машин (`CAR_CATALOG`), конфигурации апгрейдов (`UPGRADE_CONFIG`), магазина боезапаса (`AMMO_SHOP_CONFIG`) и единая таблица призовых (`RACE_PRIZE_TABLE`).
+  - `src/core/ProfileStorage.ts` — безопасная работа с `localStorage` (`rrr_web_profile_v1`): `createDefaultProfile`, `loadProfile`, `saveProfile`, `resetProfile`, `validateProfileData`, `hasSavedProfile`.
+  - `src/core/StatCalculator.ts` — расчёт `CarStats` с учётом класса машины, уровней апгрейдов `1..5` и пассивных бонусов героя, расчёт стартового боезапаса (`calculateStartingAmmo`) и начисление наград после гонки (`applyRaceResultsToProfile`).
+  - `src/ui/HeroPortraitRenderer.ts` — процедурная 16-битная отрисовка портретов всех 4 пилотов.
+  - `src/ui/TitleScreen.ts` — титульный экран с логотипом, `NEW CAREER`, `CONTINUE CAREER` (при наличии сохранения) и подсказкой управления.
+  - `src/ui/HeroSelectScreen.ts` — экран выбора пилота с переключением стрелками/мышью, портретом и каменной табличкой бонусов.
+  - `src/ui/GarageScreen.ts` — индустриальный экран гаража с верхней плашкой прогресса, вращающейся 3D-витриной машин, 5 цветами окраски, 4 блоками апгрейдов, 4 блоками боезапаса и кнопкой `START RACE`.
+- **Изменённые файлы:**
+  - `src/core/RaceProgress.ts` — консолидация `PRIZE_BY_RANK` / `SCORE_BY_RANK` и бонуса за убийства с `RACE_PRIZE_TABLE` из `src/core/GameData.ts`.
+  - `src/core/InputManager.ts` — добавлен трекинг указателя мыши и кликов на Canvas с пересчётом координат в логическую сетку `960×540`.
+  - `src/entities/CarFactory.ts` — поддержка `statsOverride` и `playerAmmoOverride` в `createRaceCars` без нарушения графа зависимостей модулей.
+  - `src/entities/CarDamage.ts` — учёт повышенной брони (`maxHp`) для смягчения урона от шипастых отбойников.
+  - `src/ui/RaceHudRenderer.ts` — обновлён финишный оверлей на переход в гараж (`PRESS ENTER OR CLICK TO CONTINUE TO GARAGE`).
+  - `src/main.ts` — подключён полный цикл `Title → SelectHero → Garage → Race → Garage`, контроллеры покупок и автосохранение профиля после каждой транзакции и финиша гонки.
+- **Верификация:** `npm run typecheck` и `npm run build` завершены с кодом `0` (30 модулей, 0 ошибок TypeScript).
