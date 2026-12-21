@@ -125,7 +125,48 @@ export interface TrackCheckpoint {
   width: number;
 }
 
-export type TrackPropKind = 'torch' | 'barrel' | 'pipe' | 'turret';
+export type PlanetId = 'chem_vi' | 'draconis' | 'nho' | 'inferno';
+
+export interface PlanetVisualTheme {
+  bgTop: string;
+  bgMid: string;
+  bgBottom: string;
+  gridColor: string;
+  pipeColor: string;
+  deckSideFill: string;
+  deckSideStroke: string;
+  asphaltEven: string;
+  asphaltOdd: string;
+  asphaltStroke: string;
+  curbAccent: string;
+  curbDark: string;
+  barrierOuter: string;
+  barrierInner: string;
+  barrierTop: string;
+  centerLineColor: string;
+  propAccentColor: string;
+}
+
+export interface PlanetConfig {
+  id: PlanetId;
+  index: 0 | 1 | 2 | 3;
+  name: string;
+  subtitle: string;
+  division: 'B' | 'A';
+  gripMultiplier: number; // модификатор бокового сцепления (1.0 норма, 0.72 лёд NHO)
+  botSkill: number;       // базовый коэффициент сложности ИИ (0.70..1.05)
+  scoreNeeded: number;    // целевой счёт за серию из 4 гонок
+  propPattern: readonly TrackPropKind[];
+  theme: PlanetVisualTheme;
+}
+
+export type TrackPropKind =
+  | 'torch'
+  | 'barrel'
+  | 'pipe'
+  | 'turret'
+  | 'crystal'
+  | 'spotlight';
 
 export interface TrackProp {
   id: string;
@@ -145,7 +186,9 @@ export interface PickupSpawn {
 export interface Track {
   id: string;
   name: string;
+  planetId: PlanetId;
   planetName: string;
+  gripMultiplier: number; // физический модификатор сцепления полотна (из PlanetConfig)
   totalLaps: number;
   centerline: TrackPoint[];
   ramps: TrackRamp[];
@@ -260,13 +303,21 @@ export interface GarageUpgrades {
 }
 
 export interface DivisionProgress {
-  planetIndex: number; // 0 = CHEM VI, 1 = DRAKONIS ...
+  planetIndex: number; // 0 = CHEM VI, 1 = DRAKONIS, 2 = NHO, 3 = INFERNO
   planetName: string;
   division: 'B' | 'A';
   racesRun: number;
   racesTotal: number;
   score: number;
   scoreNeeded: number;
+}
+
+export interface CareerStats {
+  totalScore: number;
+  totalMoneyEarned: number;
+  totalKills: number;
+  totalRaces: number;
+  totalWins: number;
 }
 
 export interface PlayerProfile {
@@ -279,6 +330,7 @@ export interface PlayerProfile {
   upgradesByCar: Record<CarClassId, GarageUpgrades>;
   ammoStock: CarAmmo;
   progress: DivisionProgress;
+  careerStats: CareerStats;
   soundMuted: boolean;
 }
 
@@ -291,7 +343,16 @@ export type GameScreenState =
   | 'SelectHero'
   | 'Garage'
   | 'Race'
-  | 'RaceResults';
+  | 'RaceResults'
+  | 'Victory';
+
+export type VoiceEvent =
+  | 'carnage'
+  | 'lights-up'
+  | 'mines'
+  | 'last-lap'
+  | 'ouch'
+  | 'finish';
 
 export interface AnnouncerMessage {
   text: string;
@@ -308,6 +369,7 @@ export interface RaceResultEntry {
   prizeMoney: number;
   pickupMoney: number;
   killBonus: number;
+  kills: number;
   scoreEarned: number;
   finishTime: number | null;
 }

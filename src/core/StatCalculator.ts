@@ -122,9 +122,21 @@ export function applyRaceResultsToProfile(
     Math.max(0, playerResult.pickupMoney) +
     Math.max(0, playerResult.killBonus);
 
+  const scoreEarned = Math.max(0, playerResult.scoreEarned);
+  const killsEarned = Math.max(0, playerResult.kills);
+
   profile.money = Math.max(0, profile.money + totalEarned);
-  profile.progress.score = Math.max(0, profile.progress.score + Math.max(0, playerResult.scoreEarned));
+  profile.progress.score = Math.max(0, profile.progress.score + scoreEarned);
   profile.progress.racesRun += 1;
+
+  // Аккумулируем накопительную статистику карьеры для финального экрана Victory
+  profile.careerStats.totalScore += scoreEarned;
+  profile.careerStats.totalMoneyEarned += totalEarned;
+  profile.careerStats.totalKills += killsEarned;
+  profile.careerStats.totalRaces += 1;
+  if (playerResult.rank === 1) {
+    profile.careerStats.totalWins += 1;
+  }
 
   // Остатки зарядов переносятся в профиль; если израсходовано ниже базового минимума,
   // к следующей гонке гарантируется базовый минимум (3/2/2/2)

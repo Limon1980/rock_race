@@ -259,6 +259,7 @@ export function buildRaceResults(race: RaceSessionState): RaceResultEntry[] {
       prizeMoney: PRIZE_BY_RANK[rank],
       pickupMoney,
       killBonus,
+      kills: Math.max(0, car.kills),
       scoreEarned: SCORE_BY_RANK[rank],
       finishTime: car.finishTime,
     };

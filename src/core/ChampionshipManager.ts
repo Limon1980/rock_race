@@ -1,30 +1,27 @@
 import type {
   CarAmmo,
   DivisionProgress,
+  PlanetConfig,
+  PlanetId,
   PlayerProfile,
   RaceResultEntry,
   Track,
 } from '../types/index.ts';
-import { createChemViCircuit1, createChemViCircuit2 } from '../tracks/chemViTracks.ts';
-import {
-  createDraconisLavaFoundry,
-  createDraconisObsidianRing,
-} from '../tracks/draconisTracks.ts';
+import { getPlanetByIndex, PLANETS } from '../tracks/planets.ts';
+import { getTracksForPlanet, type TrackCatalogEntry } from '../tracks/trackCatalog.ts';
 import { saveProfile } from './ProfileStorage.ts';
 import { applyRaceResultsToProfile } from './StatCalculator.ts';
 
 export interface ChampionshipStage {
-  id: string;
-  planetIndex: number;
+  id: PlanetId;
+  planetIndex: 0 | 1 | 2 | 3;
   planetName: string;
+  planetSubtitle: string;
   division: 'B' | 'A';
   racesTotal: number;
   scoreNeeded: number;
   botDifficulty: number;
-  tracks: ReadonlyArray<{
-    label: string;
-    create: () => Track;
-  }>;
+  tracks: readonly TrackCatalogEntry[];
 }
 
 export type RaceProgressionOutcome =
@@ -39,7 +36,7 @@ export interface RaceOutcomeSummary {
   totalEarnedMoney: number;
   scoreEarned: number;
   completedTrackName: string;
-  /** Снимок прогресса в завершённом дивизионе (до сброса/перехода на следующий этап). */
+  /** Снимок прогресса в завершённой серии (до сброса/перехода на следующую планету). */
   stageProgressSnapshot: DivisionProgress;
   /** Новый активный этап после перехода (или текущий, если перехода не было). */
   nextProgress: DivisionProgress;
@@ -47,108 +44,88 @@ export interface RaceOutcomeSummary {
   bannerSubtitle: string | null;
 }
 
-/**
- * Таблица этапов чемпионата:
- * 1) CHEM VI — Division B (4 гонки, 1200 SCORE)
- * 2) CHEM VI — Division A (4 гонки, 1500 SCORE, усиленный ИИ)
- * 3) DRAKONIS — Division A (6 гонок, 2200 SCORE, вулканические трассы)
- */
-export const CHAMPIONSHIP_STAGES: readonly ChampionshipStage[] = [
-  {
-    id: 'chem-vi-b',
-    planetIndex: 0,
-    planetName: 'CHEM VI',
-    division: 'B',
-    racesTotal: 4,
-    scoreNeeded: 1200,
-    botDifficulty: 0.94,
-    tracks: [
-      { label: 'CHEM VI — CIRCUIT 1', create: createChemViCircuit1 },
-      { label: 'CHEM VI — CIRCUIT 2', create: createChemViCircuit2 },
-    ],
-  },
-  {
-    id: 'chem-vi-a',
-    planetIndex: 0,
-    planetName: 'CHEM VI',
-    division: 'A',
-    racesTotal: 4,
-    scoreNeeded: 1500,
-    botDifficulty: 1.08,
-    tracks: [
-      { label: 'CHEM VI — CIRCUIT 2', create: createChemViCircuit2 },
-      { label: 'CHEM VI — CIRCUIT 1', create: createChemViCircuit1 },
-    ],
-  },
-  {
-    id: 'draconis-a',
-    planetIndex: 1,
-    planetName: 'DRAKONIS',
-    division: 'A',
-    racesTotal: 6,
-    scoreNeeded: 2200,
-    botDifficulty: 1.2,
-    tracks: [
-      { label: 'DRAKONIS — LAVA FOUNDRY', create: createDraconisLavaFoundry },
-      { label: 'DRAKONIS — OBSIDIAN RING', create: createDraconisObsidianRing },
-    ],
-  },
-];
+const RACES_PER_PLANET = 4;
 
 /**
- * Управляет прогрессом чемпионата: выбором трасс с чередованием внутри дивизиона,
- * расчётом коэффициента сложности ИИ и переходами между дивизионами/планетами.
+ * Таблица этапов чемпионата из 4 планет (по 4 уникальные трассы на каждой = 16 гонок):
+ * 0) CHEM VI  — Division B (4 гонки, 800 SCORE, botSkill 0.70)
+ * 1) DRAKONIS — Division B (4 гонки, 950 SCORE, botSkill 0.85)
+ * 2) NHO      — Division A (4 гонки, 1100 SCORE, botSkill 0.95, лёд grip 0.72)
+ * 3) INFERNO  — Division A (4 гонки, 1200 SCORE, botSkill 1.05, финал)
+ */
+export const CHAMPIONSHIP_STAGES: readonly ChampionshipStage[] = PLANETS.map((planet) => ({
+  id: planet.id,
+  planetIndex: planet.index,
+  planetName: planet.name,
+  planetSubtitle: planet.subtitle,
+  division: planet.division,
+  racesTotal: RACES_PER_PLANET,
+  scoreNeeded: planet.scoreNeeded,
+  botDifficulty: planet.botSkill,
+  tracks: getTracksForPlanet(planet.id),
+}));
+
+/**
+ * Управляет прогрессом чемпионата: последовательным выбором 4 уникальных трасс на планете,
+ * коэффициентом сложности ИИ, переходами между планетами по завершении 4-й гонки
+ * и финальной победой после прохождения INFERNO.
  */
 export class ChampionshipManager {
   /**
-   * Находит индекс текущего этапа чемпионата по прогрессу профиля.
+   * Возвращает индекс текущего этапа чемпионата (0..3) по прогрессу профиля.
    */
   public getStageIndex(progress: DivisionProgress): number {
-    const exact = CHAMPIONSHIP_STAGES.findIndex(
-      (s) => s.planetIndex === progress.planetIndex && s.division === progress.division,
-    );
-    if (exact >= 0) {
-      return exact;
+    if (!Number.isFinite(progress.planetIndex)) {
+      return 0;
     }
-    const byPlanet = CHAMPIONSHIP_STAGES.findIndex(
-      (s) => s.planetIndex === progress.planetIndex,
-    );
-    return byPlanet >= 0 ? byPlanet : 0;
+    return Math.max(0, Math.min(CHAMPIONSHIP_STAGES.length - 1, Math.round(progress.planetIndex)));
   }
 
   public getCurrentStage(profile: PlayerProfile): ChampionshipStage {
     return CHAMPIONSHIP_STAGES[this.getStageIndex(profile.progress)];
   }
 
+  public getCurrentPlanet(profile: PlayerProfile): PlanetConfig {
+    return getPlanetByIndex(this.getStageIndex(profile.progress));
+  }
+
   /**
-   * Возвращает коэффициент сложности ИИ для BotAIConfig.difficulty.
+   * Возвращает коэффициент сложности ИИ для BotAIConfig.difficulty и CarFactory.
    */
   public getBotDifficulty(profile: PlayerProfile): number {
     return this.getCurrentStage(profile).botDifficulty;
   }
 
   /**
-   * Возвращает название следующей трассы для отображения в гараже.
+   * Возвращает строку прогресса трассы в формате "<PLANET> — TRACK X/4" (например, "CHEM VI — TRACK 2/4").
    */
-  public getNextTrackLabel(profile: PlayerProfile): string {
+  public getNextTrackProgressLabel(profile: PlayerProfile): string {
     const stage = this.getCurrentStage(profile);
-    const idx = Math.max(0, profile.progress.racesRun) % stage.tracks.length;
-    return stage.tracks[idx].label;
+    const trackNumber = Math.min(stage.racesTotal, Math.max(0, profile.progress.racesRun) + 1);
+    return `${stage.planetName} — TRACK ${trackNumber}/${stage.racesTotal}`;
   }
 
   /**
-   * Создаёт трассу для очередного заезда (чередует трассы внутри дивизиона).
+   * Возвращает короткое название следующей трассы (например, "CIRCUIT 2", "GLACIER OVAL") для кнопки START RACE.
+   */
+  public getNextTrackLabel(profile: PlayerProfile): string {
+    const stage = this.getCurrentStage(profile);
+    const idx = Math.min(stage.tracks.length - 1, Math.max(0, profile.progress.racesRun));
+    return stage.tracks[idx]?.shortLabel ?? `${stage.planetName} TRACK ${idx + 1}`;
+  }
+
+  /**
+   * Создаёт очередную уникальную трассу на текущей планете (строго 1 -> 2 -> 3 -> 4).
    */
   public createTrackForNextRace(profile: PlayerProfile): Track {
     const stage = this.getCurrentStage(profile);
-    const idx = Math.max(0, profile.progress.racesRun) % stage.tracks.length;
+    const idx = Math.min(stage.tracks.length - 1, Math.max(0, profile.progress.racesRun));
     return stage.tracks[idx].create();
   }
 
   /**
-   * Синхронизирует параметры дивизиона в профиле с таблицей этапов
-   * и сверяет лимит серии (переход дивизиона при наборе очков или сброс завершённой серии).
-   * Возвращает true, если профиль был скорректирован или переведён на новый этап.
+   * Синхронизирует метаданные текущей планеты в профиле с таблицей этапов.
+   * Не переводит игрока на следующую планету раньше 4-й гонки (racesRun < 4).
    */
   public syncProfileStageMetadata(profile: PlayerProfile): boolean {
     const stageIndex = this.getStageIndex(profile.progress);
@@ -182,10 +159,10 @@ export class ChampionshipManager {
       changed = true;
     }
 
-    // Проверка перехода дивизиона или сброса завершённой серии (защита от зависания на 4/4 или 6/4)
-    if (profile.progress.score >= stage.scoreNeeded) {
+    // Если загруженный профиль оказался на завершённой серии (racesRun >= 4), корректно разрешаем состояние
+    if (profile.progress.racesRun >= stage.racesTotal) {
       const nextStage = CHAMPIONSHIP_STAGES[stageIndex + 1];
-      if (nextStage) {
+      if (profile.progress.score >= stage.scoreNeeded && nextStage) {
         profile.progress = {
           planetIndex: nextStage.planetIndex,
           planetName: nextStage.planetName,
@@ -203,13 +180,6 @@ export class ChampionshipManager {
       return true;
     }
 
-    if (profile.progress.racesRun >= stage.racesTotal) {
-      profile.progress.racesRun = 0;
-      profile.progress.score = 0;
-      saveProfile(profile);
-      return true;
-    }
-
     if (changed) {
       saveProfile(profile);
     }
@@ -217,8 +187,7 @@ export class ChampionshipManager {
   }
 
   /**
-   * Применяет результаты финиша к профилю, проверяет повышение дивизиона / открытие планеты /
-   * победу в чемпионате / повтор серии при недоборе очков и сохраняет профиль в localStorage.
+   * Применяет результаты финиша к профилю и подводит итог серии строго по завершении 4-й гонки на планете.
    */
   public finalizeRace(
     profile: PlayerProfile,
@@ -232,7 +201,7 @@ export class ChampionshipManager {
 
     const totalEarnedMoney = applyRaceResultsToProfile(profile, playerResult, remainingAmmo);
 
-    // Фиксируем снимок прогресса в текущем дивизионе для отображения на экране RaceResults
+    // Снимок прогресса в завершённой серии для экрана RaceResults
     const stageProgressSnapshot: DivisionProgress = {
       ...profile.progress,
       racesRun: Math.min(currentStage.racesTotal, Math.max(0, profile.progress.racesRun)),
@@ -242,45 +211,44 @@ export class ChampionshipManager {
     let bannerTitle: string | null = null;
     let bannerSubtitle: string | null = null;
 
-    if (profile.progress.score >= currentStage.scoreNeeded) {
-      const nextStage = CHAMPIONSHIP_STAGES[stageIndex + 1];
-      if (nextStage) {
-        const isNewPlanet = nextStage.planetIndex !== currentStage.planetIndex;
-        profile.progress = {
-          planetIndex: nextStage.planetIndex,
-          planetName: nextStage.planetName,
-          division: nextStage.division,
-          racesRun: 0,
-          racesTotal: nextStage.racesTotal,
-          score: 0,
-          scoreNeeded: nextStage.scoreNeeded,
-        };
+    // Переход на следующую планету / финал / повтор серии происходит строго по окончании 4-й гонки
+    if (profile.progress.racesRun >= currentStage.racesTotal) {
+      if (profile.progress.score >= currentStage.scoreNeeded) {
+        const nextStage = CHAMPIONSHIP_STAGES[stageIndex + 1];
+        if (nextStage) {
+          profile.progress = {
+            planetIndex: nextStage.planetIndex,
+            planetName: nextStage.planetName,
+            division: nextStage.division,
+            racesRun: 0,
+            racesTotal: nextStage.racesTotal,
+            score: 0,
+            scoreNeeded: nextStage.scoreNeeded,
+          };
 
-        if (isNewPlanet) {
           outcome = 'planet_unlocked';
-          bannerTitle = `NEW PLANET UNLOCKED: ${nextStage.planetName}!`;
-          bannerSubtitle = `ENTER ${nextStage.planetName} — DIVISION ${nextStage.division} (${nextStage.racesTotal} RACES, TARGET ${nextStage.scoreNeeded} SCORE)`;
+          bannerTitle = `PLANET CLEARED! NEXT PLANET: ${nextStage.planetName}`;
+          bannerSubtitle =
+            nextStage.id === 'nho'
+              ? `WARNING: SLIPPERY ICE SURFACE ON NHO! 4 TRACKS — TARGET ${nextStage.scoreNeeded} SCORE`
+              : `${nextStage.planetSubtitle} — 4 TRACKS, TARGET ${nextStage.scoreNeeded} SCORE`;
         } else {
-          outcome = 'division_promoted';
-          bannerTitle = `DIVISION PROMOTED! WELCOME TO DIVISION ${nextStage.division}`;
-          bannerSubtitle = `${nextStage.planetName} — FASTER RIVALS & NEW TARGET: ${nextStage.scoreNeeded} SCORE`;
+          // 4-я трасса на INFERNO пройдена с нужным счётом — победа в чемпионате!
+          outcome = 'championship_won';
+          bannerTitle = 'GALACTIC CHAMPIONSHIP WON!';
+          bannerSubtitle = 'ALL 4 PLANETS AND 16 TRACKS CONQUERED!';
+          // Сбрасываем счётчик серии на случай возврата в Free Race
+          profile.progress.racesRun = 0;
+          profile.progress.score = 0;
         }
       } else {
-        // Финальный этап (DRAKONIS — Division A) пройден — победа в чемпионате!
-        outcome = 'championship_won';
-        bannerTitle = 'GALACTIC CHAMPIONSHIP WON!';
-        bannerSubtitle = 'YOU CONQUERED CHEM VI & DRAKONIS! CONTINUE FREE RACES OR START A NEW CAREER';
-        // Сбрасываем счётчик серии финальной планеты для свободных повторных заездов
+        // Недобор очков после 4-й гонки — перезапускаем серию с сохранением денег, машин и апгрейдов
+        outcome = 'series_failed';
+        bannerTitle = 'SERIES COMPLETE — SCORE SHORT!';
+        bannerSubtitle = `NEEDED ${currentStage.scoreNeeded} SCORE ON ${currentStage.planetName}. UPGRADE YOUR RIDE & RETRY THE 4-RACE SERIES!`;
         profile.progress.racesRun = 0;
         profile.progress.score = 0;
       }
-    } else if (profile.progress.racesRun >= currentStage.racesTotal) {
-      // Серия завершена без набора нужных очков — разрешаем переиграть дивизион с сохранением денег/машины
-      outcome = 'series_failed';
-      bannerTitle = 'SERIES COMPLETE — SCORE SHORT!';
-      bannerSubtitle = `NEEDED ${currentStage.scoreNeeded} SCORE. KEEP YOUR RIDE & MONEY AND RETRY ${currentStage.planetName} DIV ${currentStage.division}`;
-      profile.progress.racesRun = 0;
-      profile.progress.score = 0;
     }
 
     saveProfile(profile);

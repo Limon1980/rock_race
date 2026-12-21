@@ -25,9 +25,11 @@ export function createDraconisLavaFoundry(): Track {
   ];
 
   return buildCircuitTrack({
-    id: 'draconis-lava-foundry',
+    id: 'draconis-1',
     name: 'DRAKONIS — Lava Foundry',
+    planetId: 'draconis',
     planetName: 'DRAKONIS',
+    gripMultiplier: 0.95,
     totalLaps: 4,
     waypoints,
     ramps: [
@@ -68,9 +70,11 @@ export function createDraconisObsidianRing(): Track {
   ];
 
   return buildCircuitTrack({
-    id: 'draconis-obsidian-ring',
+    id: 'draconis-2',
     name: 'DRAKONIS — Obsidian Ring',
+    planetId: 'draconis',
     planetName: 'DRAKONIS',
+    gripMultiplier: 0.95,
     totalLaps: 4,
     waypoints,
     ramps: [

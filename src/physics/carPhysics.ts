@@ -127,7 +127,14 @@ export function stepCarPhysics(
   const maxReverseSpeed = car.stats.maxSpeed * REVERSE_SPEED_RATIO;
 
   if (!car.isAirborne) {
-    // 5a. На земле: газ, нитро, тормоз и боковое сцепление (дрифт)
+    // Модификатор сцепления покрытия планеты (1.0 норма, 0.72 лёд NHO) с безопасным clamp
+    const rawGrip = track.gripMultiplier;
+    const gripMultiplier =
+      Number.isFinite(rawGrip) && rawGrip > 0
+        ? Math.max(0.35, Math.min(1.5, rawGrip))
+        : 1.0;
+
+    // 5a. На земле: газ, нитро, тормоз и боковое сцепление (дрифт с учётом покрытия планеты)
     if (isNitroActive || (controls.accelerate && !controls.brake)) {
       forwardSpeed += effectiveAccel * dt;
       if (forwardSpeed > effectiveMaxSpeed) {
@@ -142,17 +149,20 @@ export function stepCarPhysics(
         forwardSpeed = Math.max(-maxReverseSpeed, forwardSpeed - car.stats.acceleration * 0.75 * dt);
       }
     } else {
-      const dragFactor = Math.exp(-ROLLING_DRAG * dt);
+      const effectiveRollingDrag = ROLLING_DRAG * gripMultiplier;
+      const effectiveLinearFriction = LINEAR_FRICTION * gripMultiplier;
+      const dragFactor = Math.exp(-effectiveRollingDrag * dt);
       forwardSpeed *= dragFactor;
-      if (Math.abs(forwardSpeed) <= LINEAR_FRICTION * dt) {
+      if (Math.abs(forwardSpeed) <= effectiveLinearFriction * dt) {
         forwardSpeed = 0;
       } else {
-        forwardSpeed -= Math.sign(forwardSpeed) * LINEAR_FRICTION * dt;
+        forwardSpeed -= Math.sign(forwardSpeed) * effectiveLinearFriction * dt;
       }
     }
 
-    // Гашение поперечного скольжения
-    const lateralDecay = Math.exp(-Math.max(0.1, car.stats.lateralGrip) * dt);
+    // Гашение поперечного скольжения с учётом планетарного сцепления (на льду занос ощутимо шире)
+    const effectiveLateralGrip = Math.max(0.1, car.stats.lateralGrip * gripMultiplier);
+    const lateralDecay = Math.exp(-effectiveLateralGrip * dt);
     lateralSpeed *= lateralDecay;
 
     const absLateral = Math.abs(lateralSpeed);

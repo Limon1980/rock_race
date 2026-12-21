@@ -62,6 +62,7 @@ export class RockMusicSequencer {
   private nextNoteTime = 0;
   private isPlaying = false;
   private mode: MusicMode = 'race';
+  private ducked = false;
 
   constructor(ctx: AudioContext, output: AudioNode) {
     this.ctx = ctx;
@@ -88,9 +89,7 @@ export class RockMusicSequencer {
    */
   public start(mode: MusicMode): void {
     this.mode = mode;
-    const now = this.ctx.currentTime;
-    const targetBusGain = mode === 'race' ? 0.44 : 0.2;
-    this.musicBus.gain.setTargetAtTime(targetBusGain, now, 0.08);
+    this.applyBusGain(0.08);
 
     if (this.isPlaying) {
       return;
@@ -98,8 +97,27 @@ export class RockMusicSequencer {
 
     this.isPlaying = true;
     this.currentStep = 0;
-    this.nextNoteTime = now + 0.05;
+    this.nextNoteTime = this.ctx.currentTime + 0.05;
     this.timerId = window.setInterval(this.scheduleTick, SCHEDULE_INTERVAL_MS);
+  }
+
+  /**
+   * Плавно приглушает музыку во время реплик комментатора (ducking).
+   */
+  public setDucking(ducked: boolean): void {
+    if (this.ducked === ducked) {
+      return;
+    }
+    this.ducked = ducked;
+    if (this.isPlaying) {
+      this.applyBusGain(ducked ? 0.06 : 0.28);
+    }
+  }
+
+  private applyBusGain(timeConstant: number): void {
+    const baseGain = this.mode === 'race' ? 0.44 : 0.2;
+    const targetBusGain = this.ducked ? baseGain * 0.36 : baseGain;
+    this.musicBus.gain.setTargetAtTime(targetBusGain, this.ctx.currentTime, timeConstant);
   }
 
   /**

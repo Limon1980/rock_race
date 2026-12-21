@@ -365,8 +365,9 @@ export class RaceResultsScreen {
     ctx.textAlign = 'left';
     ctx.font = 'bold 14px "Courier New", monospace';
     ctx.fillStyle = '#ffd13b';
+    const displayPlanetNum = Math.min(4, Math.max(1, snap.planetIndex + 1));
     ctx.fillText(
-      `DIVISION PROGRESS: ${snap.planetName} — DIVISION ${snap.division}`,
+      `PLANET SERIES: ${snap.planetName} (PLANET ${displayPlanetNum}/4)`,
       progX + 16,
       progY + 22,
     );

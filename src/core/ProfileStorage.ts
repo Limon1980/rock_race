@@ -2,6 +2,7 @@ import type {
   CarAmmo,
   CarClassId,
   CarColorId,
+  CareerStats,
   DivisionProgress,
   GarageUpgrades,
   HeroId,
@@ -26,6 +27,16 @@ function createDefaultUpgrades(): GarageUpgrades {
     tires: UPGRADE_MIN_LEVEL,
     suspension: UPGRADE_MIN_LEVEL,
     armor: UPGRADE_MIN_LEVEL,
+  };
+}
+
+function createDefaultCareerStats(): CareerStats {
+  return {
+    totalScore: 0,
+    totalMoneyEarned: 0,
+    totalKills: 0,
+    totalRaces: 0,
+    totalWins: 0,
   };
 }
 
@@ -60,8 +71,9 @@ export function createDefaultProfile(heroId: HeroId = 'jake'): PlayerProfile {
       racesRun: 0,
       racesTotal: 4,
       score: 0,
-      scoreNeeded: 1200,
+      scoreNeeded: 800,
     },
+    careerStats: createDefaultCareerStats(),
     soundMuted: false,
   };
 }
@@ -124,17 +136,30 @@ function sanitizeProgress(raw: unknown): DivisionProgress {
       ? raw.planetName.trim().slice(0, 24)
       : fallback.planetName;
 
-  const racesTotal = clampInt(raw.racesTotal, 1, 20, fallback.racesTotal);
+  const racesTotal = 4;
   const racesRun = clampInt(raw.racesRun, 0, racesTotal, fallback.racesRun);
 
   return {
-    planetIndex: clampInt(raw.planetIndex, 0, 10, fallback.planetIndex),
+    planetIndex: clampInt(raw.planetIndex, 0, 3, fallback.planetIndex),
     planetName,
     division,
     racesRun,
     racesTotal,
     score: clampInt(raw.score, 0, 999999, fallback.score),
     scoreNeeded: clampInt(raw.scoreNeeded, 100, 999999, fallback.scoreNeeded),
+  };
+}
+
+function sanitizeCareerStats(raw: unknown): CareerStats {
+  if (!isRecord(raw)) {
+    return createDefaultCareerStats();
+  }
+  return {
+    totalScore: clampInt(raw.totalScore, 0, 99_999_999, 0),
+    totalMoneyEarned: clampInt(raw.totalMoneyEarned, 0, 999_999_999, 0),
+    totalKills: clampInt(raw.totalKills, 0, 999_999, 0),
+    totalRaces: clampInt(raw.totalRaces, 0, 999_999, 0),
+    totalWins: clampInt(raw.totalWins, 0, 999_999, 0),
   };
 }
 
@@ -187,6 +212,7 @@ export function validateProfileData(raw: unknown): PlayerProfile | null {
     upgradesByCar,
     ammoStock: sanitizeAmmo(raw.ammoStock),
     progress: sanitizeProgress(raw.progress),
+    careerStats: sanitizeCareerStats(raw.careerStats),
     soundMuted: typeof raw.soundMuted === 'boolean' ? raw.soundMuted : false,
   };
 }

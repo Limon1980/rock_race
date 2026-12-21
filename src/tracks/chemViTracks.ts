@@ -1,6 +1,7 @@
 import type {
   PickupKind,
   PickupSpawn,
+  PlanetId,
   Track,
   TrackCheckpoint,
   TrackPoint,
@@ -9,6 +10,7 @@ import type {
   TrackRamp,
   Vec2,
 } from '../types/index.ts';
+import { getPlanetById, getPlanetByName } from './planets.ts';
 import { buildTrackRibbon, isTrackClockwise, projectPointOnTrack } from './trackGeometry.ts';
 
 export interface ControlWaypoint {
@@ -37,7 +39,9 @@ export interface PickupBlueprint {
 export interface CircuitTrackSpec {
   id: string;
   name: string;
+  planetId?: PlanetId;
   planetName: string;
+  gripMultiplier?: number;
   totalLaps: number;
   waypoints: readonly ControlWaypoint[];
   ramps: readonly RampBlueprint[];
@@ -174,10 +178,19 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
     };
   });
 
+  const planet = spec.planetId ? getPlanetById(spec.planetId) : getPlanetByName(spec.planetName);
+  const planetId: PlanetId = spec.planetId ?? planet.id;
+  const gripMultiplier =
+    typeof spec.gripMultiplier === 'number' && Number.isFinite(spec.gripMultiplier) && spec.gripMultiplier > 0
+      ? spec.gripMultiplier
+      : planet.gripMultiplier;
+
   const tempTrack: Track = {
     id: spec.id,
     name: spec.name,
+    planetId,
     planetName: spec.planetName,
+    gripMultiplier,
     totalLaps: spec.totalLaps,
     centerline,
     ramps,
@@ -187,16 +200,9 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
     startGrid,
   };
 
-  // Индустриальный антураж вокруг трассы с проверкой, что ни один проп не залезет на полотно
+  // Тематический антураж вокруг трассы с проверкой, что ни один проп не залезет на полотно
   const props: TrackProp[] = [];
-  const propPattern: readonly TrackPropKind[] = spec.propPattern ?? [
-    'torch',
-    'barrel',
-    'pipe',
-    'torch',
-    'barrel',
-    'turret',
-  ];
+  const propPattern: readonly TrackPropKind[] = spec.propPattern ?? planet.propPattern;
   let propCounter = 0;
 
   for (let i = 0; i < totalNodes; i += 4) {
@@ -213,20 +219,25 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
         id: `${spec.id}-prop-${propCounter}`,
         kind,
         pos: { x: worldX, y: worldY, z: node.elevation },
-        scale: kind === 'torch' ? 1.05 : 0.9 + (propCounter % 3) * 0.1,
+        scale:
+          kind === 'torch' || kind === 'crystal' || kind === 'spotlight'
+            ? 1.05
+            : 0.9 + (propCounter % 3) * 0.1,
       });
       propCounter += 1;
     }
   }
 
-  // Пара знаковых факелов по обе стороны от стартовой линии
+  // Пара знаковых декораций по обе стороны от стартовой линии согласно теме планеты
+  const startPropKind: TrackPropKind =
+    planetId === 'nho' ? 'crystal' : planetId === 'inferno' ? 'spotlight' : 'torch';
   const startNode = ribbon[0];
   for (const side of [-1, 1]) {
     const fx = startNode.center.x + startNode.rightNormal.x * side * (startNode.halfWidth + 48);
     const fy = startNode.center.y + startNode.rightNormal.y * side * (startNode.halfWidth + 48);
     props.push({
-      id: `${spec.id}-start-torch-${side > 0 ? 'r' : 'l'}`,
-      kind: 'torch',
+      id: `${spec.id}-start-${startPropKind}-${side > 0 ? 'r' : 'l'}`,
+      kind: startPropKind,
       pos: { x: fx, y: fy, z: startNode.elevation },
       scale: 1.25,
     });
@@ -261,9 +272,11 @@ export function createChemViCircuit1(): Track {
   ];
 
   return buildCircuitTrack({
-    id: 'chem-vi-circuit-1',
+    id: 'chem-vi-1',
     name: 'CHEM VI — Circuit 1',
+    planetId: 'chem_vi',
     planetName: 'CHEM VI',
+    gripMultiplier: 1.0,
     totalLaps: 4,
     waypoints,
     ramps: [
@@ -304,9 +317,11 @@ export function createChemViCircuit2(): Track {
   ];
 
   return buildCircuitTrack({
-    id: 'chem-vi-circuit-2',
+    id: 'chem-vi-2',
     name: 'CHEM VI — Circuit 2',
+    planetId: 'chem_vi',
     planetName: 'CHEM VI',
+    gripMultiplier: 1.0,
     totalLaps: 4,
     waypoints,
     ramps: [

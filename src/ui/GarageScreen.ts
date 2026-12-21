@@ -746,14 +746,16 @@ export class GarageScreen {
 
     const safeRacesTotal = Math.max(1, prog.racesTotal);
     const clampedRacesRun = Math.min(safeRacesTotal, Math.max(0, prog.racesRun));
+    const nextTrackNum = Math.min(safeRacesTotal, clampedRacesRun + 1);
+    const displayPlanetNum = Math.min(4, Math.max(1, prog.planetIndex + 1));
 
     ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#ffd13b';
-    ctx.fillText(`${prog.planetName} — DIV ${prog.division}`, 462, 38);
+    ctx.fillText(`${prog.planetName} — TRACK ${nextTrackNum}/${safeRacesTotal}`, 462, 38);
 
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = '#e2e8f0';
-    ctx.fillText(`RACES RUN: ${clampedRacesRun}/${safeRacesTotal}`, 462, 57);
+    ctx.fillText(`PLANET ${displayPlanetNum}/4`, 462, 57);
 
     // Компактные LED-индикаторы пройденных гонок серии
     const ledCount = safeRacesTotal;

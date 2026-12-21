@@ -1,5 +1,13 @@
-import type { Car, Track, TrackProp, TrackRamp, Vec2 } from '../types/index.ts';
+import type {
+  Car,
+  PlanetVisualTheme,
+  Track,
+  TrackProp,
+  TrackRamp,
+  Vec2,
+} from '../types/index.ts';
 import { isoDepth, world2DToIso, worldToIso } from './isoProjection.ts';
+import { getPlanetById } from './planets.ts';
 import { buildTrackRibbon, type TrackRibbonNode } from './trackGeometry.ts';
 
 export interface DepthRenderable {
@@ -58,81 +66,24 @@ function drawPolygon(
   }
 }
 
-interface PlanetVisualTheme {
-  bgTop: string;
-  bgMid: string;
-  bgBottom: string;
-  gridColor: string;
-  pipeColor: string;
-  deckSideFill: string;
-  deckSideStroke: string;
-  asphaltEven: string;
-  asphaltOdd: string;
-  asphaltStroke: string;
-  curbAccent: string;
-  curbDark: string;
-  barrierOuter: string;
-  barrierInner: string;
-  barrierTop: string;
-}
-
-const CHEM_VI_THEME: PlanetVisualTheme = {
-  bgTop: '#181316',
-  bgMid: '#1f1719',
-  bgBottom: '#120f13',
-  gridColor: 'rgba(130, 88, 66, 0.14)',
-  pipeColor: 'rgba(92, 62, 48, 0.35)',
-  deckSideFill: '#251e22',
-  deckSideStroke: '#171215',
-  asphaltEven: '#2f3038',
-  asphaltOdd: '#2a2b33',
-  asphaltStroke: '#23242b',
-  curbAccent: '#e8b017',
-  curbDark: '#18181d',
-  barrierOuter: '#3e393f',
-  barrierInner: '#58535d',
-  barrierTop: '#76707c',
-};
-
-const DRAKONIS_THEME: PlanetVisualTheme = {
-  bgTop: '#1f0b0b',
-  bgMid: '#2d100d',
-  bgBottom: '#160708',
-  gridColor: 'rgba(235, 95, 35, 0.18)',
-  pipeColor: 'rgba(255, 92, 24, 0.32)',
-  deckSideFill: '#2f1616',
-  deckSideStroke: '#190a0a',
-  asphaltEven: '#2b2429',
-  asphaltOdd: '#251f24',
-  asphaltStroke: '#1c171b',
-  curbAccent: '#ff6a1a',
-  curbDark: '#1b1114',
-  barrierOuter: '#4a2626',
-  barrierInner: '#6b3430',
-  barrierTop: '#8f473e',
-};
-
-function getThemeForPlanet(planetName: string): PlanetVisualTheme {
-  return planetName.toUpperCase().includes('DRAKONIS') ? DRAKONIS_THEME : CHEM_VI_THEME;
-}
-
 /**
- * Изометрический рендер трассы (CHEM VI / DRAKONIS):
- * - планетарный фон с индустриальной сеткой или лавовыми каналами под эстакадой;
- * - объёмная эстакада полотна с тёмным изношенным асфальтом;
+ * Изометрический рендер трассы для всех 4 планет (CHEM VI, DRAKONIS, NHO, INFERNO):
+ * - планетарный фон с индустриальной сеткой, лавовыми каналами, ледяными трещинами или неоновыми трассами;
+ * - объёмная эстакада полотна с тематическим покрытием и осевой разметкой;
  * - контрастная диагональная кромка безопасности;
  * - стартовая клетчатая линия и металлические трамплины со стрелками;
- * - шипастые отбойники и пропсы (факелы, бочки, трубы, турели), отсортированные по глубине с машинами.
+ * - шипастые отбойники и пропсы (факелы, бочки, трубы, турели, ледяные кристаллы, прожекторы),
+ *   отсортированные по глубине с машинами.
  */
 export class TrackRenderer {
   private readonly track: Track;
   private readonly ribbon: TrackRibbonNode[];
   private readonly theme: PlanetVisualTheme;
 
-  constructor(track: Track) {
+  constructor(track: Track, theme?: PlanetVisualTheme) {
     this.track = track;
     this.ribbon = buildTrackRibbon(track.centerline);
-    this.theme = getThemeForPlanet(track.planetName);
+    this.theme = theme ?? getPlanetById(track.planetId).theme;
   }
 
   /**
@@ -354,11 +305,11 @@ export class TrackRenderer {
       );
       drawPolygon(ctx, [aRightInner, aR, bR, bRightInner], curbColor);
 
-      // Прерывистая центральная разметка полотна
+      // Прерывистая центральная разметка полотна (в цвете темы планеты)
       if (i % 3 === 0) {
         const c0 = world2DToIso(a.center, camera, viewportCenter, a.elevation);
         const c1 = world2DToIso(b.center, camera, viewportCenter, b.elevation);
-        ctx.strokeStyle = 'rgba(210, 210, 220, 0.22)';
+        ctx.strokeStyle = this.theme.centerLineColor;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(c0.x, c0.y);
@@ -795,7 +746,149 @@ export class TrackRenderer {
       return;
     }
 
-    // Декоративная индустриальная турель/вышка
+    if (prop.kind === 'crystal') {
+      // Группа из 3 гранёных ледяных кристаллов с холодным пульсирующим свечением (NHO)
+      const pulse = 0.72 + Math.sin(timeSec * 3.2 + prop.pos.x * 0.02 + prop.pos.y * 0.02) * 0.28;
+
+      // Тень у основания
+      ctx.fillStyle = 'rgba(4, 16, 32, 0.48)';
+      ctx.beginPath();
+      ctx.ellipse(screen.x, screen.y + 2, 16 * s, 8 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Мягкое холодное свечение
+      const glow = ctx.createRadialGradient(
+        screen.x,
+        screen.y - 22 * s,
+        2,
+        screen.x,
+        screen.y - 22 * s,
+        34 * s,
+      );
+      glow.addColorStop(0, `rgba(125, 211, 252, ${(0.34 * pulse).toFixed(2)})`);
+      glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(screen.x, screen.y - 22 * s, 34 * s, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Левый малый кристалл
+      drawPolygon(
+        ctx,
+        [
+          { x: screen.x - 12 * s, y: screen.y + 1 * s },
+          { x: screen.x - 14 * s, y: screen.y - 17 * s },
+          { x: screen.x - 7 * s, y: screen.y - 27 * s },
+          { x: screen.x - 3 * s, y: screen.y - 14 * s },
+          { x: screen.x - 4 * s, y: screen.y + 1 * s },
+        ],
+        'rgba(56, 189, 248, 0.78)',
+        '#bae6fd',
+        1,
+      );
+
+      // Правый средний кристалл
+      drawPolygon(
+        ctx,
+        [
+          { x: screen.x + 3 * s, y: screen.y + 1 * s },
+          { x: screen.x + 5 * s, y: screen.y - 20 * s },
+          { x: screen.x + 11 * s, y: screen.y - 31 * s },
+          { x: screen.x + 15 * s, y: screen.y - 16 * s },
+          { x: screen.x + 11 * s, y: screen.y + 1 * s },
+        ],
+        'rgba(14, 165, 233, 0.82)',
+        '#e0f2fe',
+        1,
+      );
+
+      // Центральный высокий кристалл (две контрастные грани для объёма)
+      drawPolygon(
+        ctx,
+        [
+          { x: screen.x - 7 * s, y: screen.y + 2 * s },
+          { x: screen.x - 8 * s, y: screen.y - 26 * s },
+          { x: screen.x, y: screen.y - 44 * s },
+          { x: screen.x + 1 * s, y: screen.y + 2 * s },
+        ],
+        'rgba(186, 230, 253, 0.88)',
+        '#e0f2fe',
+        1.1,
+      );
+      drawPolygon(
+        ctx,
+        [
+          { x: screen.x, y: screen.y - 44 * s },
+          { x: screen.x + 8 * s, y: screen.y - 25 * s },
+          { x: screen.x + 6 * s, y: screen.y + 2 * s },
+          { x: screen.x + 1 * s, y: screen.y + 2 * s },
+        ],
+        'rgba(2, 132, 199, 0.86)',
+        '#7dd3fc',
+        1.1,
+      );
+      return;
+    }
+
+    if (prop.kind === 'spotlight') {
+      // Стальная мачта прожектора космодрома с анимированным неоновым лучом (INFERNO)
+      const isPurple = Math.abs(Math.round(prop.pos.x + prop.pos.y)) % 2 === 0;
+      const beamRgb = isPurple ? '168, 85, 247' : '255, 94, 26';
+      const lampColor = isPurple ? '#d8b4fe' : '#fdba74';
+
+      // Тень у основания
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(screen.x, screen.y + 2, 12 * s, 6 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Анимированный качающийся луч света (рисуется от прожектора вверх-вбок)
+      const sweep = Math.sin(timeSec * 1.9 + prop.pos.x * 0.015) * 0.55;
+      const headX = screen.x;
+      const headY = screen.y - 44 * s;
+      const beamLen = 92 * s;
+      const beamHalfSpread = 22 * s;
+      const dirX = Math.sin(sweep);
+      const dirY = -Math.cos(sweep);
+      const tipX = headX + dirX * beamLen;
+      const tipY = headY + dirY * beamLen;
+      const perpX = -dirY;
+      const perpY = dirX;
+
+      const beamGrad = ctx.createLinearGradient(headX, headY, tipX, tipY);
+      beamGrad.addColorStop(0, `rgba(${beamRgb}, 0.52)`);
+      beamGrad.addColorStop(0.55, `rgba(${beamRgb}, 0.18)`);
+      beamGrad.addColorStop(1, `rgba(${beamRgb}, 0)`);
+
+      ctx.beginPath();
+      ctx.moveTo(headX - perpX * 4 * s, headY - perpY * 4 * s);
+      ctx.lineTo(tipX - perpX * beamHalfSpread, tipY - perpY * beamHalfSpread);
+      ctx.lineTo(tipX + perpX * beamHalfSpread, tipY + perpY * beamHalfSpread);
+      ctx.lineTo(headX + perpX * 4 * s, headY + perpY * 4 * s);
+      ctx.closePath();
+      ctx.fillStyle = beamGrad;
+      ctx.fill();
+
+      // Опора мачты
+      ctx.fillStyle = '#2c2740';
+      ctx.strokeStyle = '#120f1c';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(screen.x - 4 * s, screen.y - 42 * s, 8 * s, 42 * s);
+      ctx.strokeRect(screen.x - 4 * s, screen.y - 42 * s, 8 * s, 42 * s);
+
+      // Корпус прожектора и светящаяся лампа
+      ctx.fillStyle = '#4c3e6b';
+      ctx.fillRect(screen.x - 8 * s, screen.y - 48 * s, 16 * s, 8 * s);
+      ctx.strokeRect(screen.x - 8 * s, screen.y - 48 * s, 16 * s, 8 * s);
+
+      ctx.fillStyle = lampColor;
+      ctx.beginPath();
+      ctx.arc(headX, headY, 4.2 * s, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    // Декоративная индустриальная турель/вышка (с тематическим акцентом планеты)
     ctx.fillStyle = '#4e525e';
     ctx.strokeStyle = '#1a1b20';
     ctx.lineWidth = 1.2;
@@ -808,9 +901,9 @@ export class TrackRenderer {
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#ff4d4d';
+    ctx.fillStyle = this.theme.propAccentColor;
     ctx.beginPath();
-    ctx.arc(screen.x + 2 * s, screen.y - 26 * s, 2.5 * s, 0, Math.PI * 2);
+    ctx.arc(screen.x + 2 * s, screen.y - 26 * s, 2.8 * s, 0, Math.PI * 2);
     ctx.fill();
   }
 }

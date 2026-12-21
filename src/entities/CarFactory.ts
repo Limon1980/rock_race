@@ -250,6 +250,7 @@ export function createRaceCars(
   profile: PlayerProfile,
   playerStatsOverride?: CarStats,
   playerAmmoOverride?: CarAmmo,
+  botSkill?: number,
 ): Car[] {
   const playerClass = profile.activeCar;
   const playerColor = profile.carColor;
@@ -280,9 +281,15 @@ export function createRaceCars(
     statsOverride: playerStatsOverride,
   });
 
-  // Лёгкий баланс скорости ботов относительно дивизиона (чтобы стартовый Dirt Devil был конкурентоспособен)
-  const divisionSpeedScale = profile.progress.division === 'A' ? 0.99 : 0.91;
-  const botScales = [divisionSpeedScale + 0.02, divisionSpeedScale, divisionSpeedScale - 0.02];
+  // Плавное масштабирование темпа ботов по сложности планеты (CHEM VI 0.70 -> INFERNO 1.05)
+  const effectiveSkill =
+    typeof botSkill === 'number' && Number.isFinite(botSkill)
+      ? botSkill
+      : profile.progress.division === 'A'
+        ? 0.95
+        : 0.7;
+  const baseBotSpeedScale = Math.max(0.84, Math.min(1.06, 0.86 + (effectiveSkill - 0.7) * 0.48));
+  const botScales = [baseBotSpeedScale + 0.02, baseBotSpeedScale, baseBotSpeedScale - 0.02];
 
   const bots: Car[] = [0, 1, 2].map((idx) =>
     createCar(track, {

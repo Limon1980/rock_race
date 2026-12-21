@@ -28,17 +28,23 @@
 │   ├── task-06-fix-finish-line-detection-done.md # DONE (пересечение отрезка финиша + задержка)
 │   ├── task-07-detailed-car-models-done.md       # DONE (детализированные 2.5D-модели 4 классов)
 │   ├── task-08-garage-visual-polish-done.md      # DONE (индустриальный визуал гаража + RACES RUN)
-│   └── task-09-audio-tracks-and-voice.md         # TODO (реальные MP3-треки и слой озвучки)
+│   ├── task-09-audio-tracks-and-voice-done.md    # DONE (реальные MP3-треки и слой озвучки)
+│   └── task-10-planets-and-tracks-done.md        # DONE (4 планеты, 16 трасс, темы, физика льда, Victory)
+├── public/
+│   └── audio/
+│       ├── music/          # 6 MP3-треков гоночного саундтрека
+│       └── voice/          # Реплики комментатора Ларри (.mp3/.wav)
 ├── src/
 │   ├── main.ts             # Точка входа, инициализация Canvas, StateMachine, AudioEngine, контроллеров и камеры
 │   ├── style.css           # Стили контейнера и холста
+│   ├── vite-env.d.ts       # Типы Vite (import.meta.env.BASE_URL)
 │   ├── types/              # Общие TypeScript-интерфейсы (game.ts, index.ts)
 │   ├── core/               # GameLoop.ts, InputManager.ts, StateMachine.ts, RaceProgress.ts, Announcer.ts, GameData.ts, ProfileStorage.ts, StatCalculator.ts, ChampionshipManager.ts
-│   ├── physics/            # carPhysics.ts (2.5D XY+Z+pitch+нитро), carCollisions.ts (столкновения машин по массе)
+│   ├── physics/            # carPhysics.ts (2.5D XY+Z+pitch+нитро+gripMultiplier), carCollisions.ts (столкновения машин по массе)
 │   ├── entities/           # CarFactory.ts, CarRenderer.ts, CarDamage.ts, ProjectileSystem.ts, PickupSystem.ts, ParticleSystem.ts, botAI.ts
-│   ├── tracks/             # isoProjection.ts, trackGeometry.ts, chemViTracks.ts, draconisTracks.ts, TrackRenderer.ts
-│   ├── audio/              # AudioEngine.ts, SfxSynth.ts, RockMusicSequencer.ts (Web Audio API)
-│   └── ui/                 # RaceHudRenderer.ts, HeroPortraitRenderer.ts, AmmoIconRenderer.ts, TitleScreen.ts, HeroSelectScreen.ts, GarageScreen.ts, RaceResultsScreen.ts
+│   ├── tracks/             # isoProjection.ts, trackGeometry.ts, planets.ts, trackCatalog.ts, chemViTracks.ts, draconisTracks.ts, TrackRenderer.ts
+│   ├── audio/              # AudioEngine.ts, SfxSynth.ts, RockMusicSequencer.ts, MusicPlayer.ts, VoicePlayer.ts
+│   └── ui/                 # RaceHudRenderer.ts, HeroPortraitRenderer.ts, AmmoIconRenderer.ts, TitleScreen.ts, HeroSelectScreen.ts, GarageScreen.ts, RaceResultsScreen.ts, VictoryScreen.ts
 ├── GEMINI.md               # Always-on правила проекта для Antigravity
 ├── index.html
 ├── package.json
@@ -245,7 +251,48 @@ export interface TrackCheckpoint {
   width: number;
 }
 
-export type TrackPropKind = 'torch' | 'barrel' | 'pipe' | 'turret';
+export type PlanetId = 'chem_vi' | 'draconis' | 'nho' | 'inferno';
+
+export interface PlanetVisualTheme {
+  bgTop: string;
+  bgMid: string;
+  bgBottom: string;
+  gridColor: string;
+  pipeColor: string;
+  deckSideFill: string;
+  deckSideStroke: string;
+  asphaltEven: string;
+  asphaltOdd: string;
+  asphaltStroke: string;
+  curbAccent: string;
+  curbDark: string;
+  barrierOuter: string;
+  barrierInner: string;
+  barrierTop: string;
+  centerLineColor: string;
+  propAccentColor: string;
+}
+
+export interface PlanetConfig {
+  id: PlanetId;
+  index: 0 | 1 | 2 | 3;
+  name: string;
+  subtitle: string;
+  division: 'B' | 'A';
+  gripMultiplier: number;  // модификатор бокового сцепления (1.0 норма, 0.72 лёд NHO)
+  botSkill: number;        // базовый коэффициент сложности ИИ (0.70..1.05)
+  scoreNeeded: number;     // целевой счёт за серию из 4 гонок
+  propPattern: readonly TrackPropKind[];
+  theme: PlanetVisualTheme;
+}
+
+export type TrackPropKind =
+  | 'torch'
+  | 'barrel'
+  | 'pipe'
+  | 'turret'
+  | 'crystal'
+  | 'spotlight';
 
 export interface TrackProp {
   id: string;
@@ -265,7 +312,9 @@ export interface PickupSpawn {
 export interface Track {
   id: string;
   name: string;
+  planetId: PlanetId;
   planetName: string;
+  gripMultiplier: number;      // физический модификатор сцепления полотна (из PlanetConfig)
   totalLaps: number;
   centerline: TrackPoint[];    // замкнутый полигон центральной линии трассы
   ramps: TrackRamp[];
@@ -380,13 +429,21 @@ export interface GarageUpgrades {
 }
 
 export interface DivisionProgress {
-  planetIndex: number;     // 0 = CHEM VI, 1 = DRAKONIS ...
+  planetIndex: number;     // 0 = CHEM VI, 1 = DRAKONIS, 2 = NHO, 3 = INFERNO
   planetName: string;
   division: 'B' | 'A';
   racesRun: number;
-  racesTotal: number;
+  racesTotal: number;      // 4 уникальные трассы на каждой планете
   score: number;
   scoreNeeded: number;
+}
+
+export interface CareerStats {
+  totalScore: number;
+  totalMoneyEarned: number;
+  totalKills: number;
+  totalRaces: number;
+  totalWins: number;
 }
 
 export interface PlayerProfile {
@@ -399,6 +456,7 @@ export interface PlayerProfile {
   upgradesByCar: Record<CarClassId, GarageUpgrades>;
   ammoStock: CarAmmo;
   progress: DivisionProgress;
+  careerStats: CareerStats;
   soundMuted: boolean;
 }
 ```
@@ -411,7 +469,16 @@ export type GameScreenState =
   | 'SelectHero'
   | 'Garage'
   | 'Race'
-  | 'RaceResults';
+  | 'RaceResults'
+  | 'Victory';
+
+export type VoiceEvent =
+  | 'carnage'
+  | 'lights-up'
+  | 'mines'
+  | 'last-lap'
+  | 'ouch'
+  | 'finish';
 
 export interface AnnouncerMessage {
   text: string;
@@ -428,6 +495,7 @@ export interface RaceResultEntry {
   prizeMoney: number;
   pickupMoney: number;
   killBonus: number;
+  kills: number;
   scoreEarned: number;
   finishTime: number | null;
 }
@@ -459,21 +527,25 @@ export interface GameState {
 
 ## 5. Контракты ключевых подсистем
 
-- **`src/core/StateMachine.ts`, `InputManager.ts`** (`DONE`, `task-01` + `task-04`) — `StateMachine` управляет переходами `Title → SelectHero → Garage → Race → RaceResults → Garage` через зарегистрированные `ScreenHandler` (`onEnter`, `onExit`, `update`, `render`); `InputManager` обрабатывает клавиатуру (`justPressed`) и указатель/клики мыши с пересчётом координат в логическую сетку `960×540`.
-- **`src/core/GameData.ts`, `ProfileStorage.ts`, `StatCalculator.ts`** (`DONE`, `task-04` + `task-08`) — единые каталоги баланса (`HEROES`, `CAR_CATALOG`, `UPGRADE_CONFIG`, `AMMO_SHOP_CONFIG`, `RACE_PRIZE_TABLE`, `BASE_RACE_AMMO`), валидируемая персистентность `PlayerProfile` в `localStorage` (`rrr_web_profile_v1`: `createDefaultProfile`, `loadProfile`, `saveProfile`, `resetProfile`, `validateProfileData`, `hasSavedProfile`, с жёстким ограничением `racesRun` в пределах `0..racesTotal`), расчёт статов/боезапаса и применение наград (`calculatePlayerCarStats`, `calculateStartingAmmo`, `applyRaceResultsToProfile`).
-- **`src/ui/TitleScreen.ts`, `HeroSelectScreen.ts`, `HeroPortraitRenderer.ts`, `AmmoIconRenderer.ts`, `GarageScreen.ts`** (`DONE`, `task-04` + `task-08`) — экраны карьеры (титульник с `NEW CAREER`/`CONTINUE`, выбор из 4 пилотов с процедурными портретами, индустриальный гараж с металлическими панелями с 3D-фасками и заклёпками, подиумом-турнтейблом с прожекторами и крупным вращающимся рендером машин `2.0x`, 5 цветами, объёмными шкалами апгрейдов `1..5` и процедурными иконками узлов/боезапаса из `AmmoIconRenderer.ts`, LED-индикаторами `RACES RUN`) с поддержкой мыши и клавиатуры; транзакции выполняются через контроллеры в `src/main.ts` с автосохранением.
-- **`src/core/ChampionshipManager.ts`, `src/ui/RaceResultsScreen.ts`** (`DONE`, `task-05` + `task-08`) — таблица этапов `CHAMPIONSHIP_STAGES` (`CHEM VI Div B → CHEM VI Div A → DRAKONIS Div A`), выбор/чередование трасс, масштабирование `BotAIConfig.difficulty`, нормализация и принудительная сверка лимитов серии/очков в `syncProfileStageMetadata(profile)` (исключающая переполнение `RACES RUN`), фиксация итогов (`RaceOutcomeSummary`, переходы дивизионов/планет, победа в чемпионате и повтор серии) и полноценный экран `RaceResultsScreen` с таблицей финиша, разбивкой наград и прогресс-баром дивизиона.
-- **`src/physics/carPhysics.ts`** (`DONE`, `task-01` + `task-02` + `task-07`) — чистая функция `stepCarPhysics(car, controls, track, dt): CarPhysicsEvents` обновляет `(pos, vel, angle, pitch, groundZ, isAirborne)` по всем осям `X/Y/Z` (дрифт, отбойники, трамплины, наклон тангажа `pitch` на рампах и в полёте, прыжки, нитро) и возвращает события для спавна частиц, урона от шипов и звука.
+- **`src/core/StateMachine.ts`, `InputManager.ts`** (`DONE`, `task-01` + `task-04` + `task-10`) — `StateMachine` управляет переходами `Title → SelectHero → Garage → Race → RaceResults / Victory → Garage` через зарегистрированные `ScreenHandler` (`onEnter`, `onExit`, `update`, `render`); `InputManager` обрабатывает клавиатуру (`justPressed`) и указатель/клики мыши с пересчётом координат в логическую сетку `960×540`.
+- **`src/core/GameData.ts`, `ProfileStorage.ts`, `StatCalculator.ts`** (`DONE`, `task-04` + `task-08` + `task-10`) — единые каталоги баланса (`HEROES`, `CAR_CATALOG`, `UPGRADE_CONFIG`, `AMMO_SHOP_CONFIG`, `RACE_PRIZE_TABLE`, `BASE_RACE_AMMO`), валидируемая персистентность `PlayerProfile` в `localStorage` (`rrr_web_profile_v1`: `createDefaultProfile`, `loadProfile`, `saveProfile`, `resetProfile`, `validateProfileData`, `hasSavedProfile`, с жёстким ограничением `planetIndex` в `0..3`, `racesTotal = 4`, `racesRun` в `0..4` и обратно совместимой миграцией `careerStats`), расчёт статов/боезапаса и применение наград с накоплением `careerStats` (`calculatePlayerCarStats`, `calculateStartingAmmo`, `applyRaceResultsToProfile`).
+- **`src/ui/TitleScreen.ts`, `HeroSelectScreen.ts`, `HeroPortraitRenderer.ts`, `AmmoIconRenderer.ts`, `GarageScreen.ts`** (`DONE`, `task-04` + `task-08` + `task-10`) — экраны карьеры (титульник с `NEW CAREER`/`CONTINUE`, выбор из 4 пилотов с процедурными портретами, индустриальный гараж с металлическими панелями с 3D-фасками и заклёпками, подиумом-турнтейблом с прожекторами и крупным вращающимся рендером машин `2.0x`, 5 цветами, объёмными шкалами апгрейдов `1..5` и процедурными иконками узлов/боезапаса из `AmmoIconRenderer.ts`, индикацией `<PLANET> — TRACK X/4`, `PLANET X/4` и LED-индикаторами серии) с поддержкой мыши и клавиатуры; транзакции выполняются через контроллеры в `src/main.ts` с автосохранением.
+- **`src/core/ChampionshipManager.ts`, `src/ui/RaceResultsScreen.ts`, `src/ui/VictoryScreen.ts`** (`DONE`, `task-05` + `task-08` + `task-10`) — 4 этапа чемпионата (`CHEM VI → DRAKONIS → NHO → INFERNO`, по `4` уникальные трассы на планете = `16` гонок), последовательный выбор трасс `1 → 4`, масштабирование `BotAIConfig.difficulty` и темпа ботов через `PlanetConfig.botSkill`, подведение итогов серии строго по завершении 4-й гонки, `RaceResultsScreen` с баннером перехода на следующую планету / повтора серии и финальный экран `VictoryScreen` (процедурный золотой кубок с анимацией, портрет и болид чемпиона, накопительные итоги `careerStats`, бейджи 4 покорённых планет, `NEW CAREER` со сбросом профиля и `GARAGE (FREE RACE)`).
+- **`src/physics/carPhysics.ts`** (`DONE`, `task-01` + `task-02` + `task-07` + `task-10`) — чистая функция `stepCarPhysics(car, controls, track, dt): CarPhysicsEvents` обновляет `(pos, vel, angle, pitch, groundZ, isAirborne)` по всем осям `X/Y/Z` (дрифт, сопротивление накату и линейное трение с учётом планетарного модификатора сцепления `track.gripMultiplier`, отбойники, трамплины, наклон тангажа `pitch`, прыжки, нитро) и возвращает события для спавна частиц, урона от шипов и звука.
 - **`src/physics/carCollisions.ts`** (`DONE`, `task-03`) — чистая функция `resolveCarCollisions(cars): CarCollisionEvent[]` разрешает столкновения пар машин в плоскости XY с учётом вертикального клиренса `z` (`CAR_VERTICAL_CLEARANCE = 22`) и массы (`stats.mass`).
 - **`src/entities/CarDamage.ts`, `ProjectileSystem.ts`, `PickupSystem.ts`, `ParticleSystem.ts`** (`DONE`, `task-02` + `task-07`) — боевая подсистема (ракеты, мины с `MINE_CLEARANCE_Z = 14`, урон, взрыв и респавн у последнего чекпоинта со сбросом `pitch`, пикапы `$` и `REPAIR`, частицы дрифта, взрывов, `spawnNitroFlame` из реальных портов выхлопа и `spawnDamageSmoke` при `<50%`/`<25%` HP).
-- **`src/entities/CarFactory.ts`, `CarRenderer.ts`** (`DONE`, `task-01` + `task-02` + `task-03` + `task-07`) — все 4 класса машин (`dirt_devil`, `marauder`, `battle_trak`, `air_blade`), 5 палитр (`CAR_COLOR_PALETTES`), `getCarExhaustLocalPorts`, процедурный 2.5D-рендер с учётом `angle` и `pitch`, уникальной геометрией (открытый кузов-пикап и дуга безопасности, открытая подвеска и спойлер багги, гусеничная база и рубка броневика, дельта-фюзеляж с турбинами и левитацией ховера), тенями колёс/гусениц, фарами, габаритами, контрастной обводкой и бликами.
+- **`src/entities/CarFactory.ts`, `CarRenderer.ts`** (`DONE`, `task-01` + `task-02` + `task-03` + `task-07` + `task-10`) — все 4 класса машин (`dirt_devil`, `marauder`, `battle_trak`, `air_blade`), 5 палитр (`CAR_COLOR_PALETTES`), плавное масштабирование темпа ИИ-ботов по `botSkill` планеты, `getCarExhaustLocalPorts`, процедурный 2.5D-рендер с учётом `angle` и `pitch`, уникальной геометрией (открытый кузов-пикап и дуга безопасности, открытая подвеска и спойлер багги, гусеничная база и рубка броневика, дельта-фюзеляж с турбинами и левитацией ховера), тенями колёс/гусениц, фарами, габаритами, контрастной обводкой и бликами.
 - **`src/entities/botAI.ts`** (`DONE`, `task-03`) — `BotAIController` с настройкой `BotAIConfig.difficulty` вычисляет `ControlState` для ИИ-бота по чекпоинтам с боковым смещением, притормаживанием, защитой от застревания (`> 2 с`) и боевым поведением (ракеты, мины, нитро, прыжок перед миной).
-- **`src/core/RaceProgress.ts`, `src/core/Announcer.ts`** (`DONE`, `task-03` + `task-06`) — геометрически точная детекция пересечения створа чекпоинтов и стартово-финишной линии (`didCrossCheckpointGate` по отрезку `prevPos → currPos` строго в прямом направлении `d0 < 0 && d1 >= 0` в пределах ширины полотна), последовательный подсчёт кругов (`1..totalLaps`), монотонный `raceProgress`, ранжирование `1ST–4TH`, фаза финишного замедления `finishDelayTimer` (`1.0 сек`, `simDt = dt * 0.35`) с репликой `announceRaceFinish`, формирование `RaceResultEntry[]` (`PRIZE_BY_RANK`, `SCORE_BY_RANK`) и приоритетная очередь фраз комментатора `Announcer`.
-- **`src/ui/RaceHudRenderer.ts`** (`DONE`, `task-03`) — гоночный HUD (`960×540`): изометрическая миникарта, 4 иконки спецсредств с зарядами, `LAPS X/4` и полоски HP/ARMOR, строка комментатора, золотые бейджи `1ST–4TH` над машинами, отсчёт `3-2-1-GO!`.
+- **`src/core/RaceProgress.ts`, `src/core/Announcer.ts`** (`DONE`, `task-03` + `task-06` + `task-10`) — геометрически точная детекция пересечения створа чекпоинтов и стартово-финишной линии (`didCrossCheckpointGate` по отрезку `prevPos → currPos` строго в прямом направлении `d0 < 0 && d1 >= 0` в пределах ширины полотна), последовательный подсчёт кругов (`1..totalLaps`), монотонный `raceProgress`, ранжирование `1ST–4TH`, фаза финишного замедления `finishDelayTimer` (`1.0 сек`, `simDt = dt * 0.35`) с репликой `announceRaceFinish`, формирование `RaceResultEntry[]` (`PRIZE_BY_RANK`, `SCORE_BY_RANK`, `kills`) и приоритетная очередь фраз комментатора `Announcer`.
+- **`src/ui/RaceHudRenderer.ts`** (`DONE`, `task-03` + `task-09`) — гоночный HUD (`960×540`): изометрическая миникарта, 4 иконки спецсредств с зарядами, `LAPS X/4` и полоски HP/ARMOR, строка комментатора, золотые бейджи `1ST–4TH` над машинами, отсчёт `3-2-1-GO!`, компактный тост названия трека `♪ TRACK: <TITLE>`, кнопка `AUDIO: ON/OFF [M]` и строка подсказок управления с `N: TRACK`.
 - **`src/tracks/trackGeometry.ts`** (`DONE`, `task-01` + `task-02b`) — предоставляет быстрые геометрические запросы к трассе:
   - `computeTrackSignedArea(centerline): number` и `isTrackClockwise(centerline): boolean` — проверка ориентации замкнутого контура по формуле шнурков (инвариант всех трасс: строго **по часовой стрелке на экране**, `signedArea > 0` при `det(J) > 0` и оси `Y` вниз).
   - `projectPointOnTrack(pos, track): TrackProjection` — ближайшая точка на осевой линии, расстояние до края, нормаль возврата внутрь трассы, высота полотна `groundZ`, индекс сегмента и `normalizedProgress` (`0..1`).
   - `sampleRampAt(pos, track, headingAngle?): RampSample | null` — определяет нахождение на трамплине, его высоту, уклон и совпадение направления заезда.
   - `buildTrackRibbon(centerline): TrackRibbonNode[]` — строит замкнутую ленту полотна (левую/правую кромки и сглаженные нормали) без разрывов на стыке сегментов.
-- **`src/tracks/chemViTracks.ts`, `draconisTracks.ts`, `TrackRenderer.ts`** (`DONE`, `task-01` + `task-02b` + `task-05`) — общий генератор `buildCircuitTrack` с обязательной проверкой `isTrackClockwise`, 4 кольцевые трассы (`CHEM VI — Circuit 1`, `CHEM VI — Circuit 2`, `DRAKONIS — Lava Foundry`, `DRAKONIS — Obsidian Ring`) и планетарные цветовые палитры в `TrackRenderer`.
-- **`src/audio/AudioEngine.ts`, `SfxSynth.ts`, `RockMusicSequencer.ts`** (`DONE`, `task-05`) — фасад Web Audio API с ленивой разблокировкой по первому жесту, `DynamicsCompressorNode`, `masterGain <= 0.35`, паузой/Mute/`visibilitychange` и безопасным no-op режимом; процедурный синтез мотора, оружия, взрывов, прыжков, пикапов и UI, а также 16-битный рок-секвенсор (lookahead scheduler, 136 BPM, режимы `race` и `garage`).
+- **`src/tracks/planets.ts`, `trackCatalog.ts`, `chemViTracks.ts`, `draconisTracks.ts`, `TrackRenderer.ts`** (`DONE`, `task-01` + `task-02b` + `task-05` + `task-10`) — конфигурации 4 планет (`CHEM VI`, `DRAKONIS`, `NHO`, `INFERNO` с палитрами `PlanetVisualTheme`, пропсами, `gripMultiplier` и `botSkill`), общий генератор `buildCircuitTrack` с обязательной проверкой `isTrackClockwise`, каталог из 16 уникальных кольцевых трасс с валидатором целостности `validateAllCatalogTracks` и тематический рендер полотна/фона/отбойников/пропсов (`torch`, `barrel`, `pipe`, `turret`, `crystal`, `spotlight`) в `TrackRenderer`.
+- **`src/audio/AudioEngine.ts`, `SfxSynth.ts`, `RockMusicSequencer.ts`, `MusicPlayer.ts`, `VoicePlayer.ts`** (`DONE`, `task-05` + `task-09`) — фасад гибридной аудиосистемы с ленивой разблокировкой по первому жесту, `DynamicsCompressorNode`, `masterGain <= 0.35`, паузой/Mute/`visibilitychange` и безопасным no-op режимом:
+  - `SfxSynth.ts` — процедурный синтез мотора, оружия, взрывов, прыжков, нитро, пикапов и UI;
+  - `RockMusicSequencer.ts` — 16-битный процедурный рок-секвенсор (136 BPM) для экранов `Garage` / `RaceResults` / `Victory` и fallback для `Race`, если MP3 недоступны;
+  - `MusicPlayer.ts` — плеер гоночного MP3-плейлиста (`public/audio/music/` через `import.meta.env.BASE_URL`), автопереход по `ended`, ручное переключение (`nextTrack()`), пауза/резюм и плавный `ducking` (`-30%`) при репликах комментатора;
+  - `VoicePlayer.ts` — озвучка комментатора Ларри (`playVoice(event: VoiceEvent)` из `public/audio/voice/`) с приоритетами, защитой от наложения и cooldowns.

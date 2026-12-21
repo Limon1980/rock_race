@@ -29,6 +29,7 @@ import {
   createDefaultProfile,
   hasSavedProfile,
   loadProfile,
+  resetProfile,
   saveProfile,
 } from './core/ProfileStorage.ts';
 import {
@@ -72,11 +73,12 @@ import {
   respawnPickupsForLap,
   updatePickups,
 } from './entities/PickupSystem.ts';
-import { RaceHudRenderer } from './ui/RaceHudRenderer.ts';
+import { RaceHudRenderer, type TrackToastState } from './ui/RaceHudRenderer.ts';
 import { TitleScreen } from './ui/TitleScreen.ts';
 import { HeroSelectScreen } from './ui/HeroSelectScreen.ts';
 import { GarageScreen, type GarageActionResult } from './ui/GarageScreen.ts';
 import { RaceResultsScreen } from './ui/RaceResultsScreen.ts';
+import { VictoryScreen } from './ui/VictoryScreen.ts';
 
 /**
  * Базовое логическое разрешение игрового холста (16:9).
@@ -91,6 +93,7 @@ const START_COUNTDOWN_SEC = 3.0;
 const GO_BANNER_DURATION = 0.75;
 const FINISH_DELAY_SEC = 1.0;
 const FINISH_SLOWMO_SCALE = 0.35;
+const TRACK_TOAST_DURATION_SEC = 2.4;
 
 /**
  * Нейтральное управление для плавного выката машины игрока после пересечения финишной черты.
@@ -110,10 +113,14 @@ const FINISHED_COAST_CONTROLS: ControlState = {
  * Создаёт полноценную сессию заезда на 4 машины (1 игрок + 3 ИИ-бота) на выбранной трассе
  * с учётом актуального профиля игрока (класс машины, апгрейды, бонусы героя и боезапас).
  */
-function createRaceSession(profile: PlayerProfile, track: Track): RaceSessionState {
+function createRaceSession(
+  profile: PlayerProfile,
+  track: Track,
+  botSkill: number,
+): RaceSessionState {
   const playerStats = calculatePlayerCarStats(profile);
   const playerAmmo = calculateStartingAmmo(profile.ammoStock);
-  const cars = createRaceCars(track, profile, playerStats, playerAmmo);
+  const cars = createRaceCars(track, profile, playerStats, playerAmmo, botSkill);
   initRaceProgress(cars, track);
 
   const playerCar = cars[0];
@@ -312,6 +319,13 @@ function bootstrap(): void {
   const announcer = new Announcer();
   let goBannerTimer = 0;
   let lastCountdownDigit = 0;
+  let trackToast: TrackToastState | null = null;
+
+  audio.setOnTrackChange((title) => {
+    if (state.screen === 'Race') {
+      trackToast = { title, ttl: TRACK_TOAST_DURATION_SEC };
+    }
+  });
 
   const viewportCenter: Vec2 = {
     x: CANVAS_WIDTH * 0.5,
@@ -420,6 +434,16 @@ function bootstrap(): void {
     render: (gameState, context) => garageScreen.render(gameState, context),
   });
 
+  const startFreshCareer = (): void => {
+    const muted = audio.isMuted();
+    resetProfile();
+    const freshProfile = createDefaultProfile();
+    freshProfile.soundMuted = muted;
+    championship.syncProfileStageMetadata(freshProfile);
+    state.profile = freshProfile;
+    stateMachine.transitionTo('SelectHero');
+  };
+
   // 4. Экран результатов заезда (RaceResults)
   const raceResultsScreen = new RaceResultsScreen(
     input,
@@ -428,7 +452,7 @@ function bootstrap(): void {
         stateMachine.transitionTo('Garage');
       },
       onStartNewCareer: () => {
-        stateMachine.transitionTo('SelectHero');
+        startFreshCareer();
       },
       onUiClick: () => audio.playUiClick(),
     },
@@ -448,27 +472,60 @@ function bootstrap(): void {
     render: (gameState, context) => raceResultsScreen.render(gameState, context),
   });
 
-  // 5. Основной экран заезда (Race)
+  // 5. Финальный экран победы в чемпионате (Victory)
+  const victoryScreen = new VictoryScreen(
+    input,
+    {
+      onNewCareer: () => {
+        startFreshCareer();
+      },
+      onContinueToGarage: () => {
+        stateMachine.transitionTo('Garage');
+      },
+      onUiClick: () => audio.playUiClick(),
+    },
+    CANVAS_WIDTH,
+    CANVAS_HEIGHT,
+  );
+
+  stateMachine.register('Victory', {
+    onEnter: (gameState) => {
+      audio.stopEngine();
+      audio.setPaused(false);
+      audio.startMusic('garage');
+      victoryScreen.onEnter(gameState);
+    },
+    onExit: () => victoryScreen.onExit(),
+    update: (gameState, dt) => victoryScreen.update(gameState, dt),
+    render: (gameState, context) => victoryScreen.render(gameState, context),
+  });
+
+  // 6. Основной экран заезда (Race)
   stateMachine.register('Race', {
     onEnter: (gameState) => {
+      const planet = championship.getCurrentPlanet(gameState.profile);
       const track = championship.createTrackForNextRace(gameState.profile);
-      const race = createRaceSession(gameState.profile, track);
+      const race = createRaceSession(gameState.profile, track, planet.botSkill);
       gameState.race = race;
-      trackRenderer = new TrackRenderer(race.track);
+      trackRenderer = new TrackRenderer(race.track, planet.theme);
       hudRenderer = new RaceHudRenderer(race.track);
       botAI = new BotAIController({
-        difficulty: championship.getBotDifficulty(gameState.profile),
+        difficulty: planet.botSkill,
       });
       announcer.reset();
       goBannerTimer = 0;
       lastCountdownDigit = Math.ceil(START_COUNTDOWN_SEC);
+      trackToast = null;
       input.setPointerCursor(false);
 
       audio.setPaused(false);
+      audio.prepareNextRaceTrack();
       audio.startMusic('race');
       audio.playCountdown(false);
     },
     onExit: () => {
+      trackToast = null;
+      audio.stopVoice();
       audio.stopEngine();
       audio.setPaused(false);
       input.setPointerCursor(false);
@@ -510,6 +567,18 @@ function bootstrap(): void {
         return;
       }
 
+      if (input.wasJustPressed('KeyN')) {
+        audio.unlock();
+        audio.nextTrack();
+      }
+
+      if (trackToast) {
+        trackToast.ttl = Math.max(0, trackToast.ttl - dt);
+        if (trackToast.ttl <= 0) {
+          trackToast = null;
+        }
+      }
+
       const playerCar = race.cars.find((c) => c.isPlayer) ?? race.cars[0];
       if (!playerCar) {
         return;
@@ -530,6 +599,7 @@ function bootstrap(): void {
           goBannerTimer = GO_BANNER_DURATION;
           audio.playCountdown(true);
           announcer.announceStart();
+          audio.playVoice('carnage');
         }
 
         audio.updateEngine(0.06, false, false, true);
@@ -598,6 +668,9 @@ function bootstrap(): void {
           const mineRes = tryDropMine(car, race);
           if (mineRes === 'fired') {
             audio.playMineDrop();
+            if (car.isPlayer) {
+              audio.playVoice('mines');
+            }
           } else if (car.isPlayer && mineRes === 'out_of_charges') {
             announcer.announceOutOfCharges();
           }
@@ -629,7 +702,10 @@ function bootstrap(): void {
             audio.playExplosion(1.35);
             if (car.isPlayer) {
               announcer.announceWrecked(car.name);
+              audio.playVoice('ouch');
             }
+          } else if (car.isPlayer && spikeDmg.amount >= 8) {
+            audio.playVoice('ouch');
           }
         }
       }
@@ -666,11 +742,22 @@ function bootstrap(): void {
         if (hit.targetDestroyed && target) {
           if (attacker && attacker.id !== target.id) {
             announcer.announceLightsHimUp(attacker.name, true);
+            if (attacker.isPlayer && !target.isPlayer) {
+              audio.playVoice('lights-up');
+            } else if (target.isPlayer) {
+              audio.playVoice('ouch');
+            }
           } else {
             announcer.announceWrecked(target.name);
+            if (target.isPlayer) {
+              audio.playVoice('ouch');
+            }
           }
         } else if (attacker && attacker.isPlayer && target && !target.isPlayer) {
           announcer.announceLightsHimUp(attacker.name, false);
+          audio.playVoice('lights-up');
+        } else if (target && target.isPlayer && (!attacker || attacker.id !== target.id)) {
+          audio.playVoice('ouch');
         }
       }
 
@@ -694,6 +781,7 @@ function bootstrap(): void {
         for (const lapEv of progressEvents.lapCompleted) {
           if (lapEv.car.isPlayer && lapEv.isFinalLap) {
             announcer.announceFinalLap();
+            audio.playVoice('last-lap');
           }
         }
       }
@@ -715,6 +803,7 @@ function bootstrap(): void {
           FINISH_DELAY_SEC + 0.5,
         );
         announcer.announceRaceFinish(playerCar.name, playerCar.rank);
+        audio.playVoice('finish');
       }
 
       // 7. Обновление звука двигателя игрока (с плавным спадом оборотов в фазе финишного выката)
@@ -756,6 +845,12 @@ function bootstrap(): void {
           const carClassesByCarId: Record<string, CarClassId> = {};
           for (const car of race.cars) {
             carClassesByCarId[car.id] = car.classId;
+          }
+
+          if (summary.outcome === 'championship_won') {
+            victoryScreen.setVictoryData({ summary });
+            stateMachine.transitionTo('Victory');
+            return;
           }
 
           raceResultsScreen.setResultsData({
@@ -849,6 +944,7 @@ function bootstrap(): void {
         renderCenter,
         goBannerTimer,
         audio.isMuted(),
+        trackToast,
       );
     },
   });

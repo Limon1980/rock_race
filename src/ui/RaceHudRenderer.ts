@@ -7,6 +7,11 @@ import type {
 import { ISO_SCALE_X, ISO_SCALE_Y, worldToIso } from '../tracks/isoProjection.ts';
 import { CAR_COLOR_PALETTES } from '../entities/CarFactory.ts';
 
+export interface TrackToastState {
+  title: string;
+  ttl: number;
+}
+
 const RANK_LABELS: Record<1 | 2 | 3 | 4, string> = {
   1: '1ST',
   2: '2ND',
@@ -99,7 +104,7 @@ export class RaceHudRenderer {
     canvasWidth: number,
     canvasHeight: number,
   ): { x: number; y: number; w: number; h: number } {
-    return { x: canvasWidth - 116, y: canvasHeight - 30, w: 102, h: 22 };
+    return { x: canvasWidth - 128, y: canvasHeight - 30, w: 114, h: 22 };
   }
 
   /**
@@ -113,6 +118,7 @@ export class RaceHudRenderer {
     renderCenter: Vec2,
     goBannerTimer: number,
     isSoundMuted = false,
+    trackToast: TrackToastState | null = null,
   ): void {
     const playerCar = race.cars.find((c) => c.isPlayer) ?? race.cars[0];
     if (!playerCar) {
@@ -145,7 +151,10 @@ export class RaceHudRenderer {
       this.renderCountdown(ctx, 'GO!', true, canvasWidth, canvasHeight);
     }
 
-    // 7. Компактная подсказка клавиш внизу слева и кнопка звука справа
+    // 7. Тост текущего MP3-трека, компактная подсказка клавиш внизу слева и кнопка звука справа
+    if (trackToast && trackToast.ttl > 0) {
+      this.renderTrackToast(ctx, trackToast, canvasHeight);
+    }
     this.renderControlsHint(ctx, canvasHeight);
     this.renderMuteButton(ctx, canvasWidth, canvasHeight, isSoundMuted);
 
@@ -622,15 +631,45 @@ export class RaceHudRenderer {
     ctx.restore();
   }
 
+  private renderTrackToast(
+    ctx: CanvasRenderingContext2D,
+    trackToast: TrackToastState,
+    canvasHeight: number,
+  ): void {
+    const fadeAlpha = Math.max(0, Math.min(1, trackToast.ttl / 0.5));
+    const label = `♪ TRACK: ${trackToast.title}`;
+
+    ctx.save();
+    ctx.globalAlpha = fadeAlpha;
+    ctx.font = 'bold 12px "Courier New", monospace';
+    const textWidth = ctx.measureText(label).width;
+    const boxX = 14;
+    const boxY = canvasHeight - 58;
+    const boxW = Math.ceil(textWidth) + 20;
+    const boxH = 22;
+
+    ctx.fillStyle = 'rgba(10, 12, 20, 0.84)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = 'rgba(255, 184, 51, 0.78)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffd633';
+    ctx.fillText(label, boxX + 10, boxY + boxH * 0.5);
+    ctx.restore();
+  }
+
   private renderControlsHint(ctx: CanvasRenderingContext2D, canvasHeight: number): void {
     ctx.fillStyle = 'rgba(10, 10, 16, 0.62)';
-    ctx.fillRect(14, canvasHeight - 30, 520, 22);
+    ctx.fillRect(14, canvasHeight - 30, 655, 22);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = '11px "Courier New", monospace';
     ctx.fillStyle = '#cbd5e1';
     ctx.fillText(
-      'ARROWS/WASD: DRIVE | SPC: MISSILE | SHF: MINE | E: NITRO | Q: JUMP | M: MUTE',
+      'ARROWS/WASD: DRIVE | SPC: MISSILE | SHF: MINE | E: NITRO | Q: JUMP | M: MUTE | N: TRACK',
       22,
       canvasHeight - 19,
     );
@@ -653,7 +692,11 @@ export class RaceHudRenderer {
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = isMuted ? '#fecaca' : '#ffe066';
-    ctx.fillText(isMuted ? 'SFX: OFF [M]' : 'SFX: ON [M]', rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    ctx.fillText(
+      isMuted ? 'AUDIO: OFF [M]' : 'AUDIO: ON [M]',
+      rect.x + rect.w * 0.5,
+      rect.y + rect.h * 0.5,
+    );
   }
 
   private renderPauseOverlay(
