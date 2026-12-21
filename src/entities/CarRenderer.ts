@@ -215,8 +215,8 @@ export function renderCar(
 
   // 1. Тень строго под кузовом на высоте полотна groundZ
   const altitude = Math.max(0, car.pos.z - car.groundZ);
-  const shadowScale = Math.max(0.55, 1 - altitude * 0.008);
-  const shadowAlpha = Math.max(0.18, 0.48 - altitude * 0.005);
+  const shadowScale = Math.max(0.48, 1 - altitude * 0.0075);
+  const shadowAlpha = Math.max(0.16, 0.5 - altitude * 0.0045);
 
   const shadowPts = [
     projectLocal(car, cosA, sinA, { x: 25 * shadowScale, y: -18 * shadowScale, z: 0 }, camera, viewportCenter, car.groundZ),
@@ -225,6 +225,31 @@ export function renderCar(
     projectLocal(car, cosA, sinA, { x: -24 * shadowScale, y: -18 * shadowScale, z: 0 }, camera, viewportCenter, car.groundZ),
   ];
   fillPoly(ctx, shadowPts, `rgba(0, 0, 0, ${shadowAlpha.toFixed(2)})`);
+
+  // Визуальное мигание корпуса во время неуязвимости после респавна
+  ctx.save();
+  if (car.invulnerableTimer > 0) {
+    const blinkLow = Math.floor(car.invulnerableTimer * 16) % 2 === 0;
+    ctx.globalAlpha = blinkLow ? 0.35 : 0.95;
+  }
+
+  // Реактивное пламя из задних выхлопных труб при активном нитро
+  if (car.nitroTimer > 0) {
+    const flameFlicker = 1 + Math.sin(car.nitroTimer * 60) * 0.22;
+    const outerLen = 22 * flameFlicker;
+    const innerLen = 13 * flameFlicker;
+
+    for (const side of [-1, 1] as const) {
+      const ey = side * 6.5;
+      const baseLeft = projectLocal(car, cosA, sinA, { x: -23.5, y: ey - 2.6, z: 9 }, camera, viewportCenter, car.pos.z);
+      const baseRight = projectLocal(car, cosA, sinA, { x: -23.5, y: ey + 2.6, z: 9 }, camera, viewportCenter, car.pos.z);
+      const outerTip = projectLocal(car, cosA, sinA, { x: -23.5 - outerLen, y: ey, z: 8.5 }, camera, viewportCenter, car.pos.z);
+      const innerTip = projectLocal(car, cosA, sinA, { x: -23.5 - innerLen, y: ey, z: 9 }, camera, viewportCenter, car.pos.z);
+
+      fillPoly(ctx, [baseLeft, outerTip, baseRight], '#ff6a00');
+      fillPoly(ctx, [baseLeft, innerTip, baseRight], '#fff3a1');
+    }
+  }
 
   // 2. Разделяем колёса на дальние (рисуем до кузова) и ближние (после кузова)
   const carCenterDepth = isoDepth(car.pos);
@@ -326,4 +351,6 @@ export function renderCar(
       drawWheel(ctx, car, cosA, sinA, item.wheel, camera, viewportCenter);
     }
   }
+
+  ctx.restore();
 }

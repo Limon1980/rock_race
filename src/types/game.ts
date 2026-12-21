@@ -178,9 +178,15 @@ export interface RampSample {
 export interface CarPhysicsEvents {
   wallHit: boolean;
   wallHitSpeed: number;
+  wallHitPos?: Vec3;
+  wallHitNormal?: Vec2;
   rampLaunch: boolean;
   landed: boolean;
   driftIntensity: number; // 0..1
+  jumped?: boolean;
+  nitroActivated?: boolean;
+  outOfJumpCharges?: boolean;
+  outOfNitroCharges?: boolean;
 }
 
 // ============================================================================

@@ -151,12 +151,22 @@ export function createChemViCircuit1(): Track {
     });
   }
 
-  // Точки пикапов (используются начиная с task-02)
+  // Точки пикапов: 4 мешка денег ($) и 2 ремкомплекта вдоль кольца
+  const makePickupPos = (nodeIndex: number, lateralOffset: number): Vec2 => {
+    const node = ribbon[((nodeIndex % totalNodes) + totalNodes) % totalNodes];
+    return {
+      x: node.center.x + node.rightNormal.x * lateralOffset,
+      y: node.center.y + node.rightNormal.y * lateralOffset,
+    };
+  };
+
   const pickupSpawns: PickupSpawn[] = [
-    { id: 'chem1-money-1', kind: 'money', pos: { ...ribbon[28].center } },
-    { id: 'chem1-repair-1', kind: 'repair', pos: { ...ribbon[46].center } },
-    { id: 'chem1-money-2', kind: 'money', pos: { ...ribbon[78].center } },
-    { id: 'chem1-repair-2', kind: 'repair', pos: { ...ribbon[102].center } },
+    { id: 'chem1-money-1', kind: 'money', pos: makePickupPos(20, -28) },
+    { id: 'chem1-repair-1', kind: 'repair', pos: makePickupPos(36, 32) },
+    { id: 'chem1-money-2', kind: 'money', pos: makePickupPos(51, -24) },
+    { id: 'chem1-money-3', kind: 'money', pos: makePickupPos(73, 30) },
+    { id: 'chem1-repair-2', kind: 'repair', pos: makePickupPos(91, -30) },
+    { id: 'chem1-money-4', kind: 'money', pos: makePickupPos(108, 22) },
   ];
 
   // Предварительный объект трассы для фильтрации пропсов (чтобы ни один проп не залез на полотно)

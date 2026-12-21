@@ -2,9 +2,14 @@ import type { Car, Track, TrackProp, TrackRamp, Vec2 } from '../types/index.ts';
 import { isoDepth, world2DToIso, worldToIso } from './isoProjection.ts';
 import { buildTrackRibbon, type TrackRibbonNode } from './trackGeometry.ts';
 
-interface DepthRenderable {
+export interface DepthRenderable {
   depth: number;
   draw: () => void;
+}
+
+export interface TrackRenderExtras {
+  renderGroundLayer?: (ctx: CanvasRenderingContext2D, camera: Vec2, viewportCenter: Vec2) => void;
+  depthItems?: readonly DepthRenderable[];
 }
 
 const DECK_THICKNESS = 22;
@@ -80,6 +85,7 @@ export class TrackRenderer {
     timeSec: number,
     cars: readonly Car[],
     renderCarFn: (ctx: CanvasRenderingContext2D, car: Car, camera: Vec2, viewportCenter: Vec2) => void,
+    extras?: TrackRenderExtras,
   ): void {
     const width = ctx.canvas.width;
     const height = ctx.canvas.height;
@@ -89,15 +95,28 @@ export class TrackRenderer {
     this.renderStartFinishLine(ctx, camera, viewportCenter);
     this.renderRamps(ctx, camera, viewportCenter, width, height);
 
-    // Собираем отбойники, пропсы и машины в единый отсортированный по глубине список
+    // Наземные эффекты (следы шин) рисуются непосредственно на полотне
+    if (extras?.renderGroundLayer) {
+      extras.renderGroundLayer(ctx, camera, viewportCenter);
+    }
+
+    // Собираем отбойники, пропсы, машины и боевые объекты в единую очередь сортировки по глубине
     const queue: DepthRenderable[] = [];
     this.collectBarrierSegments(queue, ctx, camera, viewportCenter, width, height);
     this.collectProps(queue, ctx, camera, viewportCenter, width, height, timeSec);
 
+    if (extras?.depthItems) {
+      for (const item of extras.depthItems) {
+        queue.push(item);
+      }
+    }
+
     for (const car of cars) {
       if (!car.isDestroyed) {
+        // Небольшая поправка по высоте гарантирует, что летящая машина рисуется поверх наземных мин
+        const altitudeBias = Math.max(0, car.pos.z - car.groundZ) * 0.15;
         queue.push({
-          depth: isoDepth(car.pos),
+          depth: isoDepth(car.pos) + altitudeBias,
           draw: () => renderCarFn(ctx, car, camera, viewportCenter),
         });
       }

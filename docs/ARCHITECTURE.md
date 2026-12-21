@@ -19,18 +19,19 @@
 │   ├── GDD.md              # Игровой дизайн и баланс
 │   └── ARCHITECTURE.md     # Архитектура и TypeScript-контракты
 ├── tasks/
-│   ├── task-01-mvp-loop-and-track-done.md # DONE
-│   ├── task-02-combat-and-pickups.md  # TODO
-│   ├── task-03-ai-and-hud.md          # TODO
-│   ├── task-04-hero-garage-economy.md # TODO
-│   └── task-05-audio-and-progression.md # TODO
+│   ├── task-01-mvp-loop-and-track-done.md  # DONE
+│   ├── task-02-combat-and-pickups-done.md  # DONE
+│   ├── task-02b-clockwise-track-direction.md # TODO (корректировка направления трассы)
+│   ├── task-03-ai-and-hud.md               # TODO
+│   ├── task-04-hero-garage-economy.md      # TODO
+│   └── task-05-audio-and-progression.md    # TODO
 ├── src/
 │   ├── main.ts             # Точка входа, инициализация Canvas, StateMachine и камеры
 │   ├── style.css           # Стили контейнера и холста
 │   ├── types/              # Общие TypeScript-интерфейсы (game.ts, index.ts)
 │   ├── core/               # GameLoop.ts, InputManager.ts, StateMachine.ts (+ ProfileStorage в task-04)
-│   ├── physics/            # carPhysics.ts (+ 2.5D Z-ось в task-02, коллизии машин в task-03)
-│   ├── entities/           # CarFactory.ts, CarRenderer.ts (+ Projectile/Pickup/Particles/BotAI)
+│   ├── physics/            # carPhysics.ts (полная 2.5D-физика: XY + Z + нитро; коллизии машин в task-03)
+│   ├── entities/           # CarFactory.ts, CarRenderer.ts, CarDamage.ts, ProjectileSystem.ts, PickupSystem.ts, ParticleSystem.ts (+ BotAI в task-03)
 │   ├── tracks/             # isoProjection.ts, trackGeometry.ts, chemViTracks.ts, TrackRenderer.ts
 │   ├── audio/              # Web Audio синтезатор SFX и рок-секвенсор (task-05)
 │   └── ui/                 # Экраны (Title, SelectHero, Garage, Results) и гоночный HUD (task-03..05)
@@ -293,9 +294,15 @@ export interface RampSample {
 export interface CarPhysicsEvents {
   wallHit: boolean;
   wallHitSpeed: number;
+  wallHitPos?: Vec3;
+  wallHitNormal?: Vec2;
   rampLaunch: boolean;
   landed: boolean;
   driftIntensity: number; // 0..1
+  jumped?: boolean;
+  nitroActivated?: boolean;
+  outOfJumpCharges?: boolean;
+  outOfNitroCharges?: boolean;
 }
 ```
 
@@ -447,10 +454,12 @@ export interface GameState {
 ## 5. Контракты ключевых подсистем
 
 - **`src/core/StateMachine.ts`** (`DONE`, `task-01`) — управляет переходами `Title → SelectHero → Garage → Race → RaceResults → Garage` через зарегистрированные `ScreenHandler` (`onEnter`, `onExit`, `update`, `render`), методы `register`, `start`, `transitionTo`, `update`, `render`.
-- **`src/physics/carPhysics.ts`** (`DONE` XY-часть в `task-01`, расширение Z-оси и нитро в `task-02`) — чистая функция `stepCarPhysics(car, controls, track, dt): CarPhysicsEvents` обновляет `(pos, vel, angle, groundZ, isAirborne)` и возвращает события (`wallHit`, `wallHitSpeed`, `rampLaunch`, `landed`, `driftIntensity`) для спавна частиц и звука.
-- **`src/tracks/trackGeometry.ts`** (`DONE`, `task-01`) — предоставляет быстрые геометрические запросы к трассе:
+- **`src/physics/carPhysics.ts`** (`DONE`, `task-01` + `task-02`) — чистая функция `stepCarPhysics(car, controls, track, dt): CarPhysicsEvents` обновляет `(pos, vel, angle, groundZ, isAirborne)` по всем осям `X/Y/Z` (дрифт, отбойники, трамплины, прыжки, нитро) и возвращает события для спавна частиц, урона от шипов и звука.
+- **`src/entities/CarDamage.ts`, `ProjectileSystem.ts`, `PickupSystem.ts`, `ParticleSystem.ts`** (`DONE`, `task-02`) — боевая подсистема (ракеты, мины с `MINE_CLEARANCE_Z = 14`, урон, взрыв и респавн у последнего чекпоинта, пикапы `$` и `REPAIR`, частицы).
+- **`src/tracks/trackGeometry.ts`** (`DONE`, `task-01`; дополнение инварианта CW в `task-02b`) — предоставляет быстрые геометрические запросы к трассе:
   - `projectPointOnTrack(pos, track): TrackProjection` — ближайшая точка на осевой линии, расстояние до края, нормаль возврата внутрь трассы, высота полотна `groundZ`, индекс сегмента и `normalizedProgress` (`0..1`).
   - `sampleRampAt(pos, track, headingAngle?): RampSample | null` — определяет нахождение на трамплине, его высоту, уклон и совпадение направления заезда.
   - `buildTrackRibbon(centerline): TrackRibbonNode[]` — строит замкнутую ленту полотна (левую/правую кромки и сглаженные нормали) без разрывов на стыке сегментов.
+  - **Инвариант направления трасс (с `task-02b`):** все кольцевые трассы обходятся строго **по часовой стрелке на экране**. Поскольку якобиан изометрии `worldToIso` имеет `det > 0` в координатах Canvas (`Y` вниз), это эквивалентно положительной ориентированной площади (`computeTrackSignedArea(centerline) > 0`).
 - **`src/entities/botAI.ts`** (`TODO`, `task-03`) — вычисляет `ControlState` для ИИ-бота на основании следующего чекпоинта, угловой ошибки, препятствий/мин спереди и соперников на линии огня.
 - **`src/audio/AudioEngine.ts`** (`TODO`, `task-05`) — фасад Web Audio API с ленивой инициализацией после пользовательского жеста и безопасным no-op режимом, если Web Audio недоступен.

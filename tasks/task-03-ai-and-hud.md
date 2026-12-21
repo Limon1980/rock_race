@@ -1,7 +1,7 @@
 # Task 03: ИИ соперников, круги/позиции и гоночный HUD в стиле оригинала
 
 - **Статус:** `TODO`
-- **Зависимости:** `task-02-combat-and-pickups.md` (`DONE`)
+- **Зависимости:** `task-02-combat-and-pickups-done.md` (`DONE`), `task-02b-clockwise-track-direction.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md`, `docs/GDD.md` (разделы 4.3, 6)
 
