@@ -23,6 +23,8 @@ export interface ControlWaypoint {
 export interface RampBlueprint {
   id: string;
   nodeIndex: number;
+  /** Поперечное смещение центра трамплина вдоль rightNormal (< 0 влево, 0 по центру, > 0 вправо по ходу движения). По умолчанию 0. */
+  lateralOffset?: number;
   length: number;
   width: number;
   height: number;
@@ -49,8 +51,8 @@ export interface CircuitTrackSpec {
   propPattern?: readonly TrackPropKind[];
 }
 
-const DEFAULT_TRACK_WIDTH = 240;
 const SPLINE_SUBDIVISIONS = 10;
+const START_GRID_BACK_DISTANCE = 96;
 
 /**
  * Линейная интерполяция значения на узловом интервале [ta, tb] с защитой от деления на ноль.
@@ -177,9 +179,16 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   const ramps: TrackRamp[] = spec.ramps.map((cfg) => {
     const idx = ((cfg.nodeIndex % totalNodes) + totalNodes) % totalNodes;
     const node = ribbon[idx];
+    const rawOffset =
+      typeof cfg.lateralOffset === 'number' && Number.isFinite(cfg.lateralOffset)
+        ? cfg.lateralOffset
+        : 0;
     return {
       id: cfg.id,
-      pos: { x: node.center.x, y: node.center.y },
+      pos: {
+        x: node.center.x + node.rightNormal.x * rawOffset,
+        y: node.center.y + node.rightNormal.y * rawOffset,
+      },
       angle: getNodeAngle(idx),
       length: cfg.length,
       width: cfg.width,
@@ -188,11 +197,34 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
     };
   });
 
-  // 8 равномерно распределённых чекпоинтов вдоль кольца
+  // Предвычисление накопленной длины дуги вдоль замкнутого кольца centerline
+  const arcLengths: number[] = new Array(totalNodes + 1);
+  arcLengths[0] = 0;
+  for (let i = 0; i < totalNodes; i += 1) {
+    const curr = centerline[i];
+    const next = centerline[(i + 1) % totalNodes];
+    arcLengths[i + 1] = arcLengths[i] + Math.hypot(next.x - curr.x, next.y - curr.y);
+  }
+  const totalLength = arcLengths[totalNodes];
+
+  // 8 равномерно распределённых по длине дуги чекпоинтов вдоль кольца
   const checkpointCount = 8;
   const checkpoints: TrackCheckpoint[] = [];
   for (let i = 0; i < checkpointCount; i += 1) {
-    const idx = Math.floor((i * totalNodes) / checkpointCount);
+    let idx = 0;
+    if (i > 0 && totalLength > 1e-6) {
+      const targetArc = (i / checkpointCount) * totalLength;
+      let bestIdx = 1;
+      let bestDiff = Number.POSITIVE_INFINITY;
+      for (let k = 1; k < totalNodes; k += 1) {
+        const diff = Math.abs(arcLengths[k] - targetArc);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = k;
+        }
+      }
+      idx = bestIdx;
+    }
     const node = ribbon[idx];
     checkpoints.push({
       index: i,
@@ -202,24 +234,44 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
     });
   }
 
-  // 4 стартовые позиции в один ряд (шеренгой) непосредственно за стартовой линией (узел 0)
+  // 4 стартовые позиции в один ряд (шеренгой) на расстоянии START_GRID_BACK_DISTANCE позади узла 0 по длине дуги
   const startGrid: Array<{ pos: Vec2; angle: number }> = [];
-  const startBackIndex = totalNodes - 2;
-  const gridSlots = [
-    { backIndex: startBackIndex, lateralOffset: -75 },
-    { backIndex: startBackIndex, lateralOffset: -25 },
-    { backIndex: startBackIndex, lateralOffset: 25 },
-    { backIndex: startBackIndex, lateralOffset: 75 },
-  ];
+  const gridOffsets = [-75, -25, 25, 75];
+  let gridCenter: Vec2 = ribbon[totalNodes - 1].center;
+  let gridTangent: Vec2 = ribbon[totalNodes - 1].tangent;
+  let gridRightNormal: Vec2 = ribbon[totalNodes - 1].rightNormal;
 
-  for (const slot of gridSlots) {
-    const node = ribbon[slot.backIndex % totalNodes];
+  if (totalLength > START_GRID_BACK_DISTANCE + 1e-6) {
+    const targetBackArc = totalLength - START_GRID_BACK_DISTANCE;
+    let segIdx = totalNodes - 1;
+    while (segIdx > 0 && arcLengths[segIdx] > targetBackArc) {
+      segIdx -= 1;
+    }
+    const nextIdx = (segIdx + 1) % totalNodes;
+    const segLen = Math.max(1e-6, arcLengths[segIdx + 1] - arcLengths[segIdx]);
+    const localT = Math.max(0, Math.min(1, (targetBackArc - arcLengths[segIdx]) / segLen));
+
+    const n0 = ribbon[segIdx];
+    const n1 = ribbon[nextIdx];
+    gridCenter = {
+      x: n0.center.x + (n1.center.x - n0.center.x) * localT,
+      y: n0.center.y + (n1.center.y - n0.center.y) * localT,
+    };
+    const tx = n0.tangent.x + (n1.tangent.x - n0.tangent.x) * localT;
+    const ty = n0.tangent.y + (n1.tangent.y - n0.tangent.y) * localT;
+    const tLen = Math.hypot(tx, ty);
+    gridTangent = tLen > 1e-6 ? { x: tx / tLen, y: ty / tLen } : n0.tangent;
+    gridRightNormal = { x: -gridTangent.y, y: gridTangent.x };
+  }
+
+  const gridAngle = Math.atan2(gridTangent.y, gridTangent.x);
+  for (const lateralOffset of gridOffsets) {
     startGrid.push({
       pos: {
-        x: node.center.x + node.rightNormal.x * slot.lateralOffset,
-        y: node.center.y + node.rightNormal.y * slot.lateralOffset,
+        x: gridCenter.x + gridRightNormal.x * lateralOffset,
+        y: gridCenter.y + gridRightNormal.y * lateralOffset,
       },
-      angle: getNodeAngle(slot.backIndex),
+      angle: gridAngle,
     });
   }
 
@@ -309,24 +361,26 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
 
 /**
  * Создаёт первую кольцевую трассу планеты CHEM VI — Circuit 1.
- * Содержит широкое полотно, скоростные прямые, затяжные повороты для дрифта,
- * 2 металлических трамплина, 8 чекпоинтов, 4 стартовые позиции и индустриальные пропсы.
+ * Архетип: L-петля с северо-восточным карманом (выраженный левый поворот внутри L),
+ * старт с юга влево (~180°), 2 трамплина (центр + правое смещение) и тактические пикапы.
  */
 export function createChemViCircuit1(): Track {
-  // Контрольные точки кольца: обход строго по часовой стрелке на экране (Y вниз, signedArea > 0)
+  // 14 контрольных точек -> 140 сегментов сплайна. Обход строго по часовой стрелке (CW).
   const waypoints: ControlWaypoint[] = [
-    { x: 140, y: 520, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 0: стартовая линия
-    { x: -380, y: 520, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 1: стартовая прямая (трамплин 1)
-    { x: -780, y: 450, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 2: вход в левую шпильку
-    { x: -980, y: 120, width: 256, elevation: 0 },                 // 3: левая шпилька
-    { x: -880, y: -320, width: 256, elevation: 0 },                // 4: затяжная левая дуга
-    { x: -460, y: -480, width: 252, elevation: 0 },                // 5: верхний левый вираж
-    { x: -80, y: -370, width: 248, elevation: 0 },                 // 6: внутренняя S-шикана (сглаженная)
-    { x: 260, y: -490, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 7: выход на верхнюю прямую (трамплин 2)
-    { x: 640, y: -470, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 8: верхний правый поворот
-    { x: 940, y: -160, width: 252, elevation: 0 },                 // 9: правая скоростная дуга
-    { x: 960, y: 260, width: 256, elevation: 0 },                  // 10: широкий правый дрифт-поворот
-    { x: 620, y: 500, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 11: выход на финишную прямую
+    { x: 140, y: 660, width: 248, elevation: 0 },   // 0: старт/финиш (влево, 180°)
+    { x: -380, y: 660, width: 244, elevation: 0 },  // 1: южная стартовая прямая
+    { x: -880, y: 600, width: 256, elevation: 0 },  // 2: юго-западный вираж
+    { x: -1120, y: 200, width: 260, elevation: 0 }, // 3: западный подъём
+    { x: -1100, y: -300, width: 252, elevation: 0 },// 4: вертикальный прогон L
+    { x: -900, y: -760, width: 264, elevation: 0 }, // 5: северо-западный пик L
+    { x: -420, y: -840, width: 248, elevation: 0 }, // 6: северная прямая (трамплин 1 центр)
+    { x: -20, y: -650, width: 244, elevation: 0 },  // 7: вход в северо-восточный карман
+    { x: 70, y: -250, width: 236, elevation: 0 },   // 8: выраженный левый поворот внутри L
+    { x: 380, y: -40, width: 240, elevation: 0 },   // 9: выход из кармана вправо
+    { x: 820, y: 20, width: 252, elevation: 0 },    // 10: восточный выступ
+    { x: 1020, y: 280, width: 258, elevation: 0 },  // 11: восточный спуск (трамплин 2 вправо)
+    { x: 930, y: 560, width: 254, elevation: 0 },   // 12: юго-восточная дуга
+    { x: 600, y: 660, width: 248, elevation: 0 },   // 13: подход к финишной прямой
   ];
 
   return buildCircuitTrack({
@@ -338,40 +392,47 @@ export function createChemViCircuit1(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'chem1-ramp-1', nodeIndex: 8, length: 130, width: 128, height: 28, launchBoost: 240 },
-      { id: 'chem1-ramp-2', nodeIndex: 75, length: 125, width: 120, height: 26, launchBoost: 225 },
+      { id: 'chem1-ramp-1', nodeIndex: 62, lateralOffset: 0, length: 130, width: 132, height: 28, launchBoost: 245 },
+      { id: 'chem1-ramp-2', nodeIndex: 112, lateralOffset: 42, length: 122, width: 96, height: 26, launchBoost: 230 },
     ],
     pickups: [
-      { id: 'chem1-money-1', kind: 'money', nodeIndex: 22, lateralOffset: -28 },
-      { id: 'chem1-repair-1', kind: 'repair', nodeIndex: 40, lateralOffset: 32 },
-      { id: 'chem1-money-2', kind: 'money', nodeIndex: 58, lateralOffset: -24 },
-      { id: 'chem1-money-3', kind: 'money', nodeIndex: 85, lateralOffset: 30 },
-      { id: 'chem1-repair-2', kind: 'repair', nodeIndex: 97, lateralOffset: -30 },
-      { id: 'chem1-money-4', kind: 'money', nodeIndex: 108, lateralOffset: 22 },
+      { id: 'chem1-money-1', kind: 'money', nodeIndex: 16, lateralOffset: -36 },
+      { id: 'chem1-repair-1', kind: 'repair', nodeIndex: 38, lateralOffset: 34 },
+      { id: 'chem1-money-2', kind: 'money', nodeIndex: 67, lateralOffset: 0 },
+      { id: 'chem1-money-3', kind: 'money', nodeIndex: 86, lateralOffset: -30 },
+      { id: 'chem1-repair-2', kind: 'repair', nodeIndex: 98, lateralOffset: 34 },
+      { id: 'chem1-money-4', kind: 'money', nodeIndex: 112, lateralOffset: -52 },
     ],
   });
 }
 
 /**
- * Создаёт вторую конфигурацию трассы планеты CHEM VI — Circuit 2:
- * длинный скоростной прогон, затяжная техничная шпилька и два высоких трамплина.
+ * Создаёт вторую конфигурацию трассы планеты CHEM VI — Circuit 2.
+ * Архетип: глубокая C-подкова с долгим внутренним левым заливом и скоростной внешней дугой,
+ * старт с запада вверх (~-90°), 3 трамплина (лево / центр / право).
  */
 export function createChemViCircuit2(): Track {
-  // Обход строго по часовой стрелке на экране (Y вниз, signedArea > 0)
+  // 19 контрольных точек -> 190 сегментов сплайна. Обход строго по часовой стрелке (CW).
   const waypoints: ControlWaypoint[] = [
-    { x: 180, y: 600, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 0: старт/финиш
-    { x: -340, y: 600, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 1: скоростная прямая
-    { x: -860, y: 540, width: 248, elevation: 0 },                 // 2: вход в длинный левый вираж
-    { x: -1120, y: 200, width: 260, elevation: 0 },                // 3: дальняя шпилька
-    { x: -1020, y: -240, width: 256, elevation: 0 },               // 4: выход из шпильки
-    { x: -640, y: -420, width: 244, elevation: 0 },                // 5: верхняя левая прямая (трамплин 1)
-    { x: -240, y: -560, width: 244, elevation: 0 },                // 6: северный гребень
-    { x: 240, y: -560, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 7: верхний скоростной прогон
-    { x: 720, y: -480, width: 252, elevation: 0 },                 // 8: правый крутой спуск
-    { x: 1060, y: -180, width: 254, elevation: 0 },                // 9: затяжная правая дуга
-    { x: 1040, y: 140, width: 244, elevation: 0 },                 // 10: внутренняя техничная шикана (сглаженная)
-    { x: 960, y: 440, width: 248, elevation: 0 },                  // 11: внешний дрифт-поворот
-    { x: 600, y: 590, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 12: выход на финишную прямую
+    { x: -1020, y: -40, width: 248, elevation: 0 }, // 0: старт/финиш (вверх, -90°)
+    { x: -1020, y: -480, width: 246, elevation: 0 },// 1: западная стартовая прямая
+    { x: -740, y: -860, width: 262, elevation: 0 }, // 2: северо-западная дуга
+    { x: -260, y: -900, width: 256, elevation: 0 }, // 3: выход из 1-й дуги (трамплин 1 влево)
+    { x: 40, y: -1030, width: 254, elevation: 0 },  // 4: верхнее крыло подковы
+    { x: 350, y: -970, width: 264, elevation: 0 }, // 5: вход в верхний наконечник C
+    { x: 470, y: -690, width: 260, elevation: 0 }, // 6: верхний наконечник C
+    { x: 330, y: -430, width: 242, elevation: 0 }, // 7: разворот во внутренний залив
+    { x: 40, y: -330, width: 234, elevation: 0 },  // 8: прогон в залив
+    { x: -200, y: -130, width: 228, elevation: 0 },// 9: дно залива (левый поворот)
+    { x: -180, y: 190, width: 232, elevation: 0 }, // 10: апекс левого разворота
+    { x: 20, y: 440, width: 240, elevation: 0 },   // 11: выход из залива
+    { x: 320, y: 530, width: 252, elevation: 0 },  // 12: обратная прямая (трамплин 2 центр, высокий)
+    { x: 510, y: 770, width: 262, elevation: 0 },  // 13: вход в нижний наконечник C
+    { x: 430, y: 1070, width: 264, elevation: 0 }, // 14: нижний наконечник C
+    { x: 120, y: 1170, width: 254, elevation: 0 }, // 15: нижний прогон (трамплин 3 вправо)
+    { x: -260, y: 940, width: 252, elevation: 0 }, // 16: перед финальным виражом
+    { x: -820, y: 760, width: 258, elevation: 0 }, // 17: юго-западный вираж
+    { x: -1020, y: 360, width: 248, elevation: 0 },// 18: подход к старту снизу
   ];
 
   return buildCircuitTrack({
@@ -383,16 +444,18 @@ export function createChemViCircuit2(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'chem2-ramp-1', nodeIndex: 10, length: 135, width: 132, height: 30, launchBoost: 255 },
-      { id: 'chem2-ramp-2', nodeIndex: 66, length: 130, width: 126, height: 28, launchBoost: 245 },
+      { id: 'chem2-ramp-1', nodeIndex: 34, lateralOffset: -44, length: 122, width: 94, height: 26, launchBoost: 235 },
+      { id: 'chem2-ramp-2', nodeIndex: 120, lateralOffset: 0, length: 136, width: 136, height: 32, launchBoost: 270 },
+      { id: 'chem2-ramp-3', nodeIndex: 156, lateralOffset: 40, length: 122, width: 96, height: 27, launchBoost: 240 },
     ],
     pickups: [
-      { id: 'chem2-money-1', kind: 'money', nodeIndex: 25, lateralOffset: 26 },
-      { id: 'chem2-repair-1', kind: 'repair', nodeIndex: 44, lateralOffset: -30 },
-      { id: 'chem2-money-2', kind: 'money', nodeIndex: 60, lateralOffset: 24 },
-      { id: 'chem2-money-3', kind: 'money', nodeIndex: 88, lateralOffset: -28 },
-      { id: 'chem2-repair-2', kind: 'repair', nodeIndex: 104, lateralOffset: 28 },
-      { id: 'chem2-money-4', kind: 'money', nodeIndex: 118, lateralOffset: -20 },
+      { id: 'chem2-money-1', kind: 'money', nodeIndex: 34, lateralOffset: 54 },
+      { id: 'chem2-repair-1', kind: 'repair', nodeIndex: 76, lateralOffset: -30 },
+      { id: 'chem2-money-2', kind: 'money', nodeIndex: 98, lateralOffset: 28 },
+      { id: 'chem2-money-3', kind: 'money', nodeIndex: 126, lateralOffset: 0 },
+      { id: 'chem2-repair-2', kind: 'repair', nodeIndex: 144, lateralOffset: -32 },
+      { id: 'chem2-money-4', kind: 'money', nodeIndex: 156, lateralOffset: -52 },
+      { id: 'chem2-money-5', kind: 'money', nodeIndex: 174, lateralOffset: 30 },
     ],
   });
 }

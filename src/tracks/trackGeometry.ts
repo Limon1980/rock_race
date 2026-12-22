@@ -479,3 +479,234 @@ export function analyzeTrackRibbonGeometry(
     firstRightIntersection: rightX.firstPair,
   };
 }
+
+export type RampLateralZone = 'left' | 'center' | 'right';
+
+export interface TrackDiversityMetrics {
+  totalLength: number;
+  startAngleDeg: number;
+  cumulativeRightTurnDeg: number;
+  cumulativeLeftTurnDeg: number;
+  aspectRatio: number;
+  rampZones: RampLateralZone[];
+  rampMinCornerEdgeMargin: number;
+  rampMinLandingEdgeMargin: number;
+  overlappingRampPairs: number;
+}
+
+const RAMP_LATERAL_ZONE_THRESHOLD = 18;
+const RAMP_LANDING_CHECK_DISTANCE = 120;
+const RAMP_OVERLAP_PADDING = 16;
+
+/**
+ * Проверяет пересечение двух ориентированных прямоугольников (OBB) в 2D
+ * методом разделяющих осей (SAT).
+ */
+function orientedBoxesOverlap2D(
+  centerA: Vec2,
+  angleA: number,
+  halfLengthA: number,
+  halfWidthA: number,
+  centerB: Vec2,
+  angleB: number,
+  halfLengthB: number,
+  halfWidthB: number,
+): boolean {
+  const cosA = Math.cos(angleA);
+  const sinA = Math.sin(angleA);
+  const cosB = Math.cos(angleB);
+  const sinB = Math.sin(angleB);
+
+  const ax1: Vec2 = { x: cosA, y: sinA };
+  const ax2: Vec2 = { x: -sinA, y: cosA };
+  const bx1: Vec2 = { x: cosB, y: sinB };
+  const bx2: Vec2 = { x: -sinB, y: cosB };
+
+  const dx = centerB.x - centerA.x;
+  const dy = centerB.y - centerA.y;
+
+  const axes: readonly Vec2[] = [ax1, ax2, bx1, bx2];
+  for (const axis of axes) {
+    const centerDist = Math.abs(dx * axis.x + dy * axis.y);
+    const radiusA =
+      halfLengthA * Math.abs(ax1.x * axis.x + ax1.y * axis.y) +
+      halfWidthA * Math.abs(ax2.x * axis.x + ax2.y * axis.y);
+    const radiusB =
+      halfLengthB * Math.abs(bx1.x * axis.x + bx1.y * axis.y) +
+      halfWidthB * Math.abs(bx2.x * axis.x + bx2.y * axis.y);
+
+    if (centerDist > radiusA + radiusB + EPSILON) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Вычисляет метрики разнообразия и геометрической безопасности трамплинов трассы:
+ * длину круга, направление старта, суммарные правые/левые повороты, соотношение сторон,
+ * поперечные зоны трамплинов (left/center/right), запас 4 углов и зоны приземления до борта.
+ */
+export function analyzeTrackDiversityMetrics(track: Track): TrackDiversityMetrics {
+  const pts = track.centerline;
+  const n = pts.length;
+
+  if (n < 3) {
+    return {
+      totalLength: 0,
+      startAngleDeg: 0,
+      cumulativeRightTurnDeg: 0,
+      cumulativeLeftTurnDeg: 0,
+      aspectRatio: 1,
+      rampZones: [],
+      rampMinCornerEdgeMargin: 0,
+      rampMinLandingEdgeMargin: 0,
+      overlappingRampPairs: 0,
+    };
+  }
+
+  let totalLength = 0;
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  const segTangents: Vec2[] = new Array(n);
+
+  for (let i = 0; i < n; i += 1) {
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+
+    if (curr.x < minX) minX = curr.x;
+    if (curr.x > maxX) maxX = curr.x;
+    if (curr.y < minY) minY = curr.y;
+    if (curr.y > maxY) maxY = curr.y;
+
+    const dx = next.x - curr.x;
+    const dy = next.y - curr.y;
+    totalLength += Math.hypot(dx, dy);
+    segTangents[i] = normalize2D(dx, dy);
+  }
+
+  // Направление старта в узле 0 по сглаженной касательной ленты
+  const ribbon = buildTrackRibbon(pts);
+  const startTangent = ribbon[0]?.tangent ?? segTangents[0];
+  const startAngleDeg = Math.atan2(startTangent.y, startTangent.x) * (180 / Math.PI);
+
+  // Суммируем правые (cross > 0 в системе Y вниз) и левые (cross < 0) повороты
+  let cumulativeRightTurnDeg = 0;
+  let cumulativeLeftTurnDeg = 0;
+  for (let i = 0; i < n; i += 1) {
+    const tPrev = segTangents[(i - 1 + n) % n];
+    const tNext = segTangents[i];
+    const dot = clamp(tPrev.x * tNext.x + tPrev.y * tNext.y, -1, 1);
+    const cross = tPrev.x * tNext.y - tPrev.y * tNext.x;
+    const turnDeg = Math.atan2(Math.abs(cross), dot) * (180 / Math.PI);
+    if (cross > 0) {
+      cumulativeRightTurnDeg += turnDeg;
+    } else if (cross < 0) {
+      cumulativeLeftTurnDeg += turnDeg;
+    }
+  }
+
+  const spanX = Math.max(0, maxX - minX);
+  const spanY = Math.max(0, maxY - minY);
+  const aspectRatio = spanY > EPSILON ? spanX / spanY : 1;
+
+  const rampZones: RampLateralZone[] = [];
+  let rampMinCornerEdgeMargin = Number.POSITIVE_INFINITY;
+  let rampMinLandingEdgeMargin = Number.POSITIVE_INFINITY;
+
+  for (const ramp of track.ramps) {
+    const proj = projectPointOnTrack(ramp.pos, track);
+    const rightNormalX = -proj.tangent.y;
+    const rightNormalY = proj.tangent.x;
+    const signedOffset =
+      (ramp.pos.x - proj.closestPoint.x) * rightNormalX +
+      (ramp.pos.y - proj.closestPoint.y) * rightNormalY;
+
+    if (signedOffset < -RAMP_LATERAL_ZONE_THRESHOLD) {
+      rampZones.push('left');
+    } else if (signedOffset > RAMP_LATERAL_ZONE_THRESHOLD) {
+      rampZones.push('right');
+    } else {
+      rampZones.push('center');
+    }
+
+    const cosA = Math.cos(ramp.angle);
+    const sinA = Math.sin(ramp.angle);
+    const rightX = -sinA;
+    const rightY = cosA;
+    const halfL = ramp.length * 0.5;
+    const halfW = ramp.width * 0.5;
+
+    // 4 угла прямоугольника трамплина
+    for (const sL of [-1, 1]) {
+      for (const sW of [-1, 1]) {
+        const corner: Vec2 = {
+          x: ramp.pos.x + cosA * (sL * halfL) + rightX * (sW * halfW),
+          y: ramp.pos.y + sinA * (sL * halfL) + rightY * (sW * halfW),
+        };
+        const cornerMargin = projectPointOnTrack(corner, track).distanceToEdge;
+        if (cornerMargin < rampMinCornerEdgeMargin) {
+          rampMinCornerEdgeMargin = cornerMargin;
+        }
+      }
+    }
+
+    // 3 контрольные точки зоны приземления на расстоянии halfL + 120 впереди по курсу рампы
+    const landingDist = halfL + RAMP_LANDING_CHECK_DISTANCE;
+    const landingLaterals = [-ramp.width * 0.3, 0, ramp.width * 0.3];
+    for (const lat of landingLaterals) {
+      const landingPt: Vec2 = {
+        x: ramp.pos.x + cosA * landingDist + rightX * lat,
+        y: ramp.pos.y + sinA * landingDist + rightY * lat,
+      };
+      const landingMargin = projectPointOnTrack(landingPt, track).distanceToEdge;
+      if (landingMargin < rampMinLandingEdgeMargin) {
+        rampMinLandingEdgeMargin = landingMargin;
+      }
+    }
+  }
+
+  if (track.ramps.length === 0) {
+    rampMinCornerEdgeMargin = 0;
+    rampMinLandingEdgeMargin = 0;
+  }
+
+  // Проверка перекрытий ориентированных прямоугольников трамплинов с запасом 16 ед.
+  let overlappingRampPairs = 0;
+  for (let i = 0; i < track.ramps.length; i += 1) {
+    const a = track.ramps[i];
+    for (let j = i + 1; j < track.ramps.length; j += 1) {
+      const b = track.ramps[j];
+      if (
+        orientedBoxesOverlap2D(
+          a.pos,
+          a.angle,
+          a.length * 0.5 + RAMP_OVERLAP_PADDING,
+          a.width * 0.5 + RAMP_OVERLAP_PADDING,
+          b.pos,
+          b.angle,
+          b.length * 0.5 + RAMP_OVERLAP_PADDING,
+          b.width * 0.5 + RAMP_OVERLAP_PADDING,
+        )
+      ) {
+        overlappingRampPairs += 1;
+      }
+    }
+  }
+
+  return {
+    totalLength,
+    startAngleDeg,
+    cumulativeRightTurnDeg,
+    cumulativeLeftTurnDeg,
+    aspectRatio,
+    rampZones,
+    rampMinCornerEdgeMargin,
+    rampMinLandingEdgeMargin,
+    overlappingRampPairs,
+  };
+}
