@@ -35,7 +35,8 @@
 │   ├── task-13-backend-setup-and-mysql-done.md     # DONE (бэкенд /server, HTTP API, MySQL 8.0, Nginx, pm2 — развёрнут и проверен)
 │   ├── task-14-player-auth-and-leaderboard-ui-done.md # DONE (вход по никнейму, синхронизация профиля, экран TOP RACERS)
 │   ├── task-15-ws-lobby-and-rooms-done.md          # DONE (WS-сервер комнат, лобби, ?room=XXXX, автозаполнение ботами)
-│   └── task-16-authoritative-race-sync-done.md     # DONE (авторитетная 60 Гц симуляция на сервере, 20 Гц снапшоты, интерполяция)
+│   ├── task-16-authoritative-race-sync-done.md     # DONE (авторитетная 60 Гц симуляция на сервере, 20 Гц снапшоты, интерполяция)
+│   └── task-17-online-lobby-garage-access.md       # TODO (доступ в Гараж прямо из OnlineLobby и внутри комнаты без выхода)
 ├── public/
 │   └── audio/
 │       ├── music/          # 6 MP3-треков гоночного саундтрека
@@ -595,7 +596,7 @@ export interface GameState {
   - HTTP API и БД (`task-13`): `config.ts`, `validation/profileValidation.ts`, `PlayerRepository` (`MySqlRepository` на `mysql2/promise` с авто-DDL и транзакционным `recordOnlineRaceResults` + `MemoryRepository`), `http/router.ts` (`/api/health`, `/api/auth/register`, `/api/auth/me`, `/api/profile`, `/api/leaderboard`), `jsonUtils.ts` (`32 KB`), `rateLimit.ts` (`60 req/min`);
   - WebSocket и комнаты (`task-15`): `ws/WsServer.ts` (`/ws`, `maxPayload: 16 KB`, авторизация по `token` за 10 с, heartbeat `ping/pong` 25 с, rate limit `60 msg/sec`), `rooms/RoomManager.ts` (коды из 4 однозначных символов, `MAX_ROOMS = 50`, janitor 30 с / TTL 30 мин), `rooms/Room.ts` (4 слота, смена хоста, выбор из 16 трасс, автозаполнение `BotAI`);
   - авторитетная гонка (`task-16`): `game/RoomRaceEngine.ts` (фиксированный цикл 60 Гц поверх `src/physics/*` и `src/tracks/*`, защёлка одиночных команд `input`, подмена отключившихся игроков `BotAI`, рассылка `race_snapshot` 20 Гц + `race_events`, 15-секундный таймер финиша, транзакционная запись наград и `race_history` в MySQL).
-- **`src/net/ApiClient.ts`, `WsClient.ts`, `OnlineRaceController.ts`, `src/ui/OnlineLobbyScreen.ts`** (`DONE`, `task-14` + `task-15` + `task-16`) — клиентский сетевой стек и онлайн-лобби: типизированные HTTP (`./api/`) и WebSocket (`./ws`) клиенты с автологином и измерением `pingMs`, экран `OnlineLobbyScreen` (`CREATE ROOM`, `JOIN BY CODE`, `COPY INVITE LINK` с `?room=XXXX`, выбор трассы хостом, статусы `READY`, автозаполнение ботами) и контроллер `OnlineRaceController` (буфер снапшотов с `INTERP_DELAY_MS = 70`, кратчайшая угловая интерполяция, защита от телепорта при респавне, отправка `input` edge + 20 Гц, локальные частицы, SFX и реплики Ларри по `OnlineRaceEvent[]`).
+- **`src/net/ApiClient.ts`, `WsClient.ts`, `OnlineRaceController.ts`, `src/ui/OnlineLobbyScreen.ts`** (`DONE`, `task-14` + `task-15` + `task-16`; расширение в `task-17`) — клиентский сетевой стек и онлайн-лобби: типизированные HTTP (`./api/`) и WebSocket (`./ws`) клиенты с автологином и измерением `pingMs`, экран `OnlineLobbyScreen` (`CREATE ROOM`, `JOIN BY CODE`, `COPY INVITE LINK` с `?room=XXXX`, выбор трассы хостом, статусы `READY`, автозаполнение ботами, переход в `GarageScreen` как до входа в комнату, так и внутри комнаты в фазе `waiting` с сохранением слота и немедленной синхронизацией `PUT /api/profile` → `sync_loadout` при возврате) и контроллер `OnlineRaceController` (буфер снапшотов с `INTERP_DELAY_MS = 70`, кратчайшая угловая интерполяция, защита от телепорта при респавне, отправка `input` edge + 20 Гц, локальные частицы, SFX и реплики Ларри по `OnlineRaceEvent[]`).
 
 ---
 

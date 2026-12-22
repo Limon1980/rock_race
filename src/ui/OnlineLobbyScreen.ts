@@ -26,6 +26,7 @@ export interface OnlineLobbyCallbacks {
   onBack: (returnScreen: OnlineLobbyReturnScreen) => void;
   onUiClick?: () => void;
   onRaceStart?: (init: OnlineRaceInit) => void;
+  onOpenGarage?: (roomCode: string | null) => void;
 }
 
 function hitTest(pt: Vec2 | null, rect: Rect): boolean {
@@ -120,6 +121,7 @@ export class OnlineLobbyScreen {
   // Прямоугольники кнопок в логической сетке 960×540
   private readonly backBtnRect: Rect = { x: 34, y: 24, w: 112, h: 36 };
   private readonly retryBtnRect: Rect = { x: 794, y: 24, w: 132, h: 36 };
+  private readonly entryGarageBtnRect: Rect = { x: 674, y: 96, w: 162, h: 40 };
   private readonly createRoomBtnRect: Rect = { x: 108, y: 176, w: 320, h: 176 };
 
   // Кнопки внутри комнаты
@@ -129,8 +131,9 @@ export class OnlineLobbyScreen {
   private readonly trackPrevRect: Rect = { x: 584, y: 120, w: 34, h: 34 };
   private readonly trackNextRect: Rect = { x: 892, y: 120, w: 34, h: 34 };
 
-  private readonly primaryActionBtnRect: Rect = { x: 250, y: 454, w: 280, h: 52 };
-  private readonly leaveRoomBtnRect: Rect = { x: 556, y: 454, w: 200, h: 52 };
+  private readonly roomGarageBtnRect: Rect = { x: 135, y: 454, w: 190, h: 52 };
+  private readonly primaryActionBtnRect: Rect = { x: 345, y: 454, w: 270, h: 52 };
+  private readonly leaveRoomBtnRect: Rect = { x: 635, y: 454, w: 190, h: 52 };
 
   constructor(
     input: InputManager,
@@ -197,6 +200,24 @@ export class OnlineLobbyScreen {
     this.room = null;
     this.raceInitStub = null;
     this.loadoutSyncedForRoom = null;
+  }
+
+  /**
+   * Немедленно отправляет на сервер актуальные данные пилота и машины (после возврата из Гаража).
+   */
+  public syncCurrentLoadout(state: GameState): void {
+    this.currentState = state;
+    if (this.room === null || !this.wsClient.isAuthenticated()) {
+      return;
+    }
+    this.loadoutSyncedForRoom = this.room.code;
+    const { heroId, activeCar, carColor } = state.profile;
+    this.wsClient.send({
+      type: 'sync_loadout',
+      heroId,
+      activeCar,
+      carColor,
+    });
   }
 
   public onEnter(state: GameState): void {
@@ -279,7 +300,10 @@ export class OnlineLobbyScreen {
 
     if (!this.room) {
       const canCreate = wsStatus === 'authenticated';
-      if (!interactive && canCreate && hitTest(pointer, this.createRoomBtnRect)) {
+      if (!interactive && hitTest(pointer, this.entryGarageBtnRect)) {
+        this.hoveredId = 'entry_garage';
+        interactive = true;
+      } else if (!interactive && canCreate && hitTest(pointer, this.createRoomBtnRect)) {
         this.hoveredId = 'create_room';
         interactive = true;
       }
@@ -297,6 +321,11 @@ export class OnlineLobbyScreen {
           if (state.auth?.token) {
             this.wsClient.connect(state.auth.token);
           }
+          return;
+        }
+        if (hitTest(click, this.entryGarageBtnRect)) {
+          this.callbacks.onUiClick?.();
+          this.callbacks.onOpenGarage?.(null);
           return;
         }
         if (canCreate && hitTest(click, this.createRoomBtnRect)) {
@@ -326,6 +355,9 @@ export class OnlineLobbyScreen {
       interactive = true;
     } else if (!interactive && isHost && isWaiting && hitTest(pointer, this.trackNextRect)) {
       this.hoveredId = 'track_next';
+      interactive = true;
+    } else if (!interactive && isWaiting && hitTest(pointer, this.roomGarageBtnRect)) {
+      this.hoveredId = 'room_garage';
       interactive = true;
     } else if (!interactive && hitTest(pointer, this.leaveRoomBtnRect)) {
       this.hoveredId = 'leave_room';
@@ -402,6 +434,10 @@ export class OnlineLobbyScreen {
           });
           return;
         }
+      }
+      if (isWaiting && hitTest(click, this.roomGarageBtnRect)) {
+        this.openGarageFromRoom(state);
+        return;
       }
       if (hitTest(click, this.primaryActionBtnRect)) {
         this.handlePrimaryAction(state);
@@ -509,17 +545,60 @@ export class OnlineLobbyScreen {
   private renderEntryMode(state: GameState, ctx: CanvasRenderingContext2D): void {
     const wsReady = this.wsClient.getStatus() === 'authenticated';
 
-    // Подзаголовок с текущим болидом игрока
+    // Информационная панель текущего болида, баланса и входа в Гараж
     const carEntry = getCarCatalogEntry(state.profile.activeCar);
     const hero = getHeroDefinition(state.profile.heroId);
-    ctx.textAlign = 'center';
+    const palette = CAR_COLOR_PALETTES[state.profile.carColor];
+    const infoPanel: Rect = { x: 108, y: 84, w: 744, h: 64 };
+
+    ctx.fillStyle = '#151221';
+    ctx.fillRect(infoPanel.x, infoPanel.y, infoPanel.w, infoPanel.h);
+    ctx.strokeStyle = '#524364';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(infoPanel.x, infoPanel.y, infoPanel.w, infoPanel.h);
+
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.fillStyle = '#fff3a1';
+    ctx.fillText(
+      `PILOT: ${(state.auth?.nickname ?? hero.name).toUpperCase()}`,
+      infoPanel.x + 18,
+      infoPanel.y + 20,
+    );
+
+    // Цветовой квадрат палитры машины
+    ctx.fillStyle = palette.bodyTop;
+    ctx.fillRect(infoPanel.x + 18, infoPanel.y + 36, 16, 16);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(infoPanel.x + 18, infoPanel.y + 36, 16, 16);
+
+    ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#cbd5e1';
     ctx.fillText(
-      `PILOT: ${(state.auth?.nickname ?? hero.name).toUpperCase()}   |   RIDE: ${carEntry.name} (${state.profile.carColor.toUpperCase()})`,
-      this.canvasWidth * 0.5,
-      102,
+      `RIDE: ${carEntry.name} (${state.profile.carColor.toUpperCase()})`,
+      infoPanel.x + 42,
+      infoPanel.y + 44,
+    );
+
+    // Текущий баланс денег
+    const formattedCash = `$${Math.max(0, Math.round(state.profile.money)).toLocaleString('en-US')}`;
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('CASH BALANCE', this.entryGarageBtnRect.x - 18, infoPanel.y + 20);
+    ctx.font = '900 18px "Courier New", monospace';
+    ctx.fillStyle = '#4ade80';
+    ctx.fillText(formattedCash, this.entryGarageBtnRect.x - 18, infoPanel.y + 42);
+
+    // Кнопка входа в Гараж (доступна при любом статусе WebSocket)
+    this.renderButton(
+      ctx,
+      this.entryGarageBtnRect,
+      'GARAGE',
+      this.hoveredId === 'entry_garage',
+      'accent',
     );
 
     // Левая карточка: CREATE ROOM
@@ -726,7 +805,15 @@ export class OnlineLobbyScreen {
       }
     }
 
-    // Нижние кнопки действий
+    // Нижние кнопки действий: GARAGE | PRIMARY | LEAVE ROOM
+    this.renderButton(
+      ctx,
+      this.roomGarageBtnRect,
+      'GARAGE',
+      this.hoveredId === 'room_garage' && isWaiting,
+      isWaiting ? 'accent' : 'disabled',
+    );
+
     if (room.phase === 'countdown' || room.phase === 'finished') {
       this.renderButton(
         ctx,
@@ -973,6 +1060,23 @@ export class OnlineLobbyScreen {
         this.setBanner(`SHARE LINK: ${link}`, false, 4.0);
       }
     });
+  }
+
+  private openGarageFromRoom(state: GameState): void {
+    if (!this.room || this.room.phase !== 'waiting') {
+      return;
+    }
+    this.callbacks.onUiClick?.();
+    const localPlayerId = state.auth?.playerId ?? null;
+    const isHost = localPlayerId === this.room.hostPlayerId;
+    // Если гость был в статусе READY, снимаем готовность на время визита в Гараж
+    if (!isHost && localPlayerId !== null) {
+      const mySlot = this.room.slots.find((s) => s.playerId === localPlayerId);
+      if (mySlot?.ready) {
+        this.wsClient.send({ type: 'set_ready', ready: false });
+      }
+    }
+    this.callbacks.onOpenGarage?.(this.room.code);
   }
 
   private handlePrimaryAction(state: GameState): void {

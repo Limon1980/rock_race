@@ -67,6 +67,10 @@ export interface GarageActionResult {
   message: string;
 }
 
+export interface GarageLobbyReturnContext {
+  roomCode: string | null;
+}
+
 export interface GarageScreenCallbacks {
   onSelectOrBuyCar: (classId: CarClassId) => GarageActionResult;
   onSelectColor: (color: CarColorId) => GarageActionResult;
@@ -74,6 +78,7 @@ export interface GarageScreenCallbacks {
   onBuyAmmo: (key: AmmoKey) => GarageActionResult;
   onStartRace: () => void;
   onOpenOnlineLobby?: () => void;
+  onReturnToOnlineLobby?: () => void;
   onBackToTitle: () => void;
   onOpenLeaderboard?: () => void;
   onToggleMute?: () => boolean;
@@ -89,6 +94,7 @@ type FocusItem =
   | { kind: 'car_next' }
   | { kind: 'start_race' }
   | { kind: 'online_race' }
+  | { kind: 'return_to_lobby' }
   | { kind: 'color'; color: CarColorId }
   | { kind: 'upgrade'; key: UpgradeKey }
   | { kind: 'ammo'; key: AmmoKey }
@@ -136,6 +142,9 @@ export class GarageScreen {
   private gradCache = new Map<string, CanvasGradient>();
   private gradCacheCtx: CanvasRenderingContext2D | null = null;
 
+  // Контекст возврата в онлайн-лобби (null = обычный режим карьеры)
+  private onlineLobbyContext: GarageLobbyReturnContext | null = null;
+
   // Фиксированные прямоугольники интерактивных элементов в логической сетке 960×540
   private readonly leaderboardBtnRect: Rect = { x: 774, y: 22, w: 76, h: 54 };
   private readonly menuBtnRect: Rect = { x: 856, y: 22, w: 78, h: 25 };
@@ -145,6 +154,7 @@ export class GarageScreen {
   private readonly carActionRect: Rect = { x: 384, y: 214, w: 212, h: 40 };
   private readonly startRaceRect: Rect = { x: 626, y: 242, w: 196, h: 60 };
   private readonly onlineRaceRect: Rect = { x: 828, y: 242, w: 108, h: 60 };
+  private readonly returnToLobbyRect: Rect = { x: 626, y: 242, w: 310, h: 60 };
 
   constructor(
     input: InputManager,
@@ -158,13 +168,21 @@ export class GarageScreen {
     this.canvasHeight = canvasHeight;
   }
 
+  public setOnlineLobbyContext(context: GarageLobbyReturnContext | null): void {
+    this.onlineLobbyContext = context;
+  }
+
   public onEnter(state: GameState): void {
     const idx = CAR_CATALOG.findIndex((c) => c.id === state.profile.activeCar);
     this.showcaseIndex = idx >= 0 ? idx : 0;
     this.focusRow = 0;
     this.focusCol = 3;
     this.hoveredKey = null;
-    this.statusMessage = 'UPGRADE YOUR RIDE OR HIT START RACE!';
+    this.statusMessage = this.onlineLobbyContext
+      ? this.onlineLobbyContext.roomCode
+        ? `TUNE YOUR RIDE & RETURN TO ROOM ${this.onlineLobbyContext.roomCode}!`
+        : 'TUNE YOUR RIDE & RETURN TO ONLINE LOBBY!'
+      : 'UPGRADE YOUR RIDE OR HIT START RACE!';
     this.statusIsError = false;
     this.statusTimer = 3.0;
   }
@@ -219,15 +237,25 @@ export class GarageScreen {
   }
 
   private getFocusGrid(): FocusItem[][] {
+    const topRow: FocusItem[] = this.onlineLobbyContext
+      ? [
+          { kind: 'car_prev' },
+          { kind: 'car_action' },
+          { kind: 'car_next' },
+          { kind: 'return_to_lobby' },
+          { kind: 'leaderboard' },
+        ]
+      : [
+          { kind: 'car_prev' },
+          { kind: 'car_action' },
+          { kind: 'car_next' },
+          { kind: 'start_race' },
+          { kind: 'online_race' },
+          { kind: 'leaderboard' },
+        ];
+
     return [
-      [
-        { kind: 'car_prev' },
-        { kind: 'car_action' },
-        { kind: 'car_next' },
-        { kind: 'start_race' },
-        { kind: 'online_race' },
-        { kind: 'leaderboard' },
-      ],
+      topRow,
       ALL_CAR_COLORS.map((color) => ({ kind: 'color', color })),
       UPGRADE_ORDER.map((key) => ({ kind: 'upgrade', key })),
       AMMO_ORDER.map((key) => ({ kind: 'ammo', key })),
@@ -292,6 +320,11 @@ export class GarageScreen {
       this.callbacks.onOpenOnlineLobby?.();
       return;
     }
+    if (item.kind === 'return_to_lobby') {
+      this.callbacks.onUiClick?.();
+      this.callbacks.onReturnToOnlineLobby?.();
+      return;
+    }
     if (item.kind === 'leaderboard') {
       this.callbacks.onUiClick?.();
       this.callbacks.onOpenLeaderboard?.();
@@ -299,7 +332,11 @@ export class GarageScreen {
     }
     if (item.kind === 'menu') {
       this.callbacks.onUiClick?.();
-      this.callbacks.onBackToTitle();
+      if (this.onlineLobbyContext !== null) {
+        this.callbacks.onReturnToOnlineLobby?.();
+      } else {
+        this.callbacks.onBackToTitle();
+      }
       return;
     }
     if (item.kind === 'mute') {
@@ -321,7 +358,12 @@ export class GarageScreen {
     }
 
     if (this.input.wasJustPressed('Escape')) {
-      this.callbacks.onBackToTitle();
+      if (this.onlineLobbyContext !== null) {
+        this.callbacks.onUiClick?.();
+        this.callbacks.onReturnToOnlineLobby?.();
+      } else {
+        this.callbacks.onBackToTitle();
+      }
       return;
     }
 
@@ -349,6 +391,7 @@ export class GarageScreen {
     const click = this.input.getPointerClick();
     this.hoveredKey = null;
 
+    const isLobbyReturn = this.onlineLobbyContext !== null;
     const hitTargets: Array<{
       key: string;
       rect: Rect;
@@ -356,14 +399,44 @@ export class GarageScreen {
       row?: number;
       col?: number;
     }> = [
-      { key: 'leaderboard', rect: this.leaderboardBtnRect, item: { kind: 'leaderboard' }, row: 0, col: 5 },
+      {
+        key: 'leaderboard',
+        rect: this.leaderboardBtnRect,
+        item: { kind: 'leaderboard' },
+        row: 0,
+        col: isLobbyReturn ? 4 : 5,
+      },
       { key: 'menu', rect: this.menuBtnRect, item: { kind: 'menu' } },
       { key: 'mute', rect: this.muteBtnRect, item: { kind: 'mute' } },
       { key: 'car_prev', rect: this.carPrevRect, item: { kind: 'car_prev' }, row: 0, col: 0 },
       { key: 'car_action', rect: this.carActionRect, item: { kind: 'car_action' }, row: 0, col: 1 },
       { key: 'car_next', rect: this.carNextRect, item: { kind: 'car_next' }, row: 0, col: 2 },
-      { key: 'start_race', rect: this.startRaceRect, item: { kind: 'start_race' }, row: 0, col: 3 },
-      { key: 'online_race', rect: this.onlineRaceRect, item: { kind: 'online_race' }, row: 0, col: 4 },
+      ...(isLobbyReturn
+        ? [
+            {
+              key: 'return_to_lobby',
+              rect: this.returnToLobbyRect,
+              item: { kind: 'return_to_lobby' } as FocusItem,
+              row: 0,
+              col: 3,
+            },
+          ]
+        : [
+            {
+              key: 'start_race',
+              rect: this.startRaceRect,
+              item: { kind: 'start_race' } as FocusItem,
+              row: 0,
+              col: 3,
+            },
+            {
+              key: 'online_race',
+              rect: this.onlineRaceRect,
+              item: { kind: 'online_race' } as FocusItem,
+              row: 0,
+              col: 4,
+            },
+          ]),
     ];
 
     const colorRects = this.getColorRects();
@@ -1159,13 +1232,13 @@ export class GarageScreen {
       fontSize: 12,
     });
 
-    // Кнопка MENU
+    // Кнопка MENU (или LOBBY в режиме возврата в онлайн-лобби)
     const menuHovered = this.hoveredKey === 'menu';
     this.drawMetallicButton(ctx, this.menuBtnRect, {
-      label: 'MENU',
+      label: this.onlineLobbyContext !== null ? 'LOBBY' : 'MENU',
       fillTop: menuHovered ? '#475569' : '#33394a',
       fillBottom: menuHovered ? '#1e293b' : '#1b1f2a',
-      borderColor: '#64748b',
+      borderColor: this.onlineLobbyContext !== null ? '#38bdf8' : '#64748b',
       textColor: '#f8fafc',
       highlighted: menuHovered,
       fontSize: 11,
@@ -1483,37 +1556,55 @@ export class GarageScreen {
       ctx.fillText(displayVal, px + pw - 14, ry);
     }
 
-    // Заметная индустриальная кнопка START RACE >> с hazard stripe + кнопка ONLINE RACE
-    const startSelected = focus.kind === 'start_race' || this.hoveredKey === 'start_race';
-    const onlineSelected = focus.kind === 'online_race' || this.hoveredKey === 'online_race';
+    // Главная зона действий: возврат в онлайн-лобби/комнату или START RACE + ONLINE
     const pulse = 0.5 + Math.sin(this.elapsedTime * 5) * 0.5;
-    const nextTrackLabel =
-      this.callbacks.getNextTrackLabel?.() ?? `${profile.progress.planetName} CIRCUIT`;
+    if (this.onlineLobbyContext !== null) {
+      const returnSelected =
+        focus.kind === 'return_to_lobby' || this.hoveredKey === 'return_to_lobby';
+      const roomCode = this.onlineLobbyContext.roomCode;
+      this.drawMetallicButton(ctx, this.returnToLobbyRect, {
+        label: roomCode ? `RETURN TO ROOM ${roomCode}` : 'BACK TO LOBBY',
+        subLabel: roomCode ? 'SYNC RIDE & GO BACK' : 'ONLINE RACE LOBBY',
+        fillTop: returnSelected ? '#0284c7' : '#0369a1',
+        fillBottom: returnSelected ? '#0c4a6e' : '#082f49',
+        borderColor: `rgba(255, 209, 59, ${(0.75 + pulse * 0.25).toFixed(2)})`,
+        textColor: '#fff3a1',
+        highlighted: returnSelected,
+        fontSize: 18,
+        rivets: true,
+        hazardTrim: true,
+      });
+    } else {
+      const startSelected = focus.kind === 'start_race' || this.hoveredKey === 'start_race';
+      const onlineSelected = focus.kind === 'online_race' || this.hoveredKey === 'online_race';
+      const nextTrackLabel =
+        this.callbacks.getNextTrackLabel?.() ?? `${profile.progress.planetName} CIRCUIT`;
 
-    this.drawMetallicButton(ctx, this.startRaceRect, {
-      label: 'START RACE >>',
-      subLabel: nextTrackLabel,
-      fillTop: startSelected ? '#ea580c' : '#c2410c',
-      fillBottom: startSelected ? '#991b1b' : '#7f1d1d',
-      borderColor: `rgba(255, 209, 59, ${(0.75 + pulse * 0.25).toFixed(2)})`,
-      textColor: '#fff3a1',
-      highlighted: startSelected,
-      fontSize: 18,
-      rivets: true,
-      hazardTrim: true,
-    });
+      this.drawMetallicButton(ctx, this.startRaceRect, {
+        label: 'START RACE >>',
+        subLabel: nextTrackLabel,
+        fillTop: startSelected ? '#ea580c' : '#c2410c',
+        fillBottom: startSelected ? '#991b1b' : '#7f1d1d',
+        borderColor: `rgba(255, 209, 59, ${(0.75 + pulse * 0.25).toFixed(2)})`,
+        textColor: '#fff3a1',
+        highlighted: startSelected,
+        fontSize: 18,
+        rivets: true,
+        hazardTrim: true,
+      });
 
-    this.drawMetallicButton(ctx, this.onlineRaceRect, {
-      label: 'ONLINE',
-      subLabel: 'RACE LOBBY',
-      fillTop: onlineSelected ? '#0284c7' : '#0369a1',
-      fillBottom: onlineSelected ? '#0c4a6e' : '#082f49',
-      borderColor: onlineSelected ? '#ffd633' : '#38bdf8',
-      textColor: '#e0f2fe',
-      highlighted: onlineSelected,
-      fontSize: 16,
-      rivets: true,
-    });
+      this.drawMetallicButton(ctx, this.onlineRaceRect, {
+        label: 'ONLINE',
+        subLabel: 'RACE LOBBY',
+        fillTop: onlineSelected ? '#0284c7' : '#0369a1',
+        fillBottom: onlineSelected ? '#0c4a6e' : '#082f49',
+        borderColor: onlineSelected ? '#ffd633' : '#38bdf8',
+        textColor: '#e0f2fe',
+        highlighted: onlineSelected,
+        fontSize: 16,
+        rivets: true,
+      });
+    }
   }
 
   private renderUpgradesRow(
@@ -1825,7 +1916,11 @@ export class GarageScreen {
 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('ESC: MAIN MENU', this.canvasWidth - 30, 523);
+    ctx.fillText(
+      this.onlineLobbyContext !== null ? 'ESC: BACK TO LOBBY' : 'ESC: MAIN MENU',
+      this.canvasWidth - 30,
+      523,
+    );
   }
 
   private buildPreviewCar(

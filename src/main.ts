@@ -390,6 +390,7 @@ function bootstrap(): void {
   const stateMachine = new StateMachine(state);
 
   let titleScreen: TitleScreen;
+  let garageScreen: GarageScreen;
 
   // Экран онлайн-лобби (OnlineLobby)
   const onlineLobbyScreen = new OnlineLobbyScreen(
@@ -397,11 +398,19 @@ function bootstrap(): void {
     wsClient,
     {
       onBack: (returnScreen) => {
+        if (returnScreen === 'Garage') {
+          garageScreen.setOnlineLobbyContext(null);
+        }
         stateMachine.transitionTo(returnScreen);
+      },
+      onOpenGarage: (roomCode) => {
+        garageScreen.setOnlineLobbyContext({ roomCode });
+        stateMachine.transitionTo('Garage');
       },
       onUiClick: () => audio.playUiClick(),
       onRaceStart: (init) => {
         audio.unlock();
+        garageScreen.setOnlineLobbyContext(null);
         pendingOnlineInit = init;
         stateMachine.transitionTo('Race');
       },
@@ -508,6 +517,7 @@ function bootstrap(): void {
         championship.syncProfileStageMetadata(savedProfile);
         state.profile = savedProfile;
         audio.setMuted(savedProfile.soundMuted);
+        garageScreen.setOnlineLobbyContext(null);
         stateMachine.transitionTo('Garage');
       },
       onOpenOnlineLobby: () => openOnlineLobby('Title'),
@@ -574,6 +584,7 @@ function bootstrap(): void {
         state.profile = freshProfile;
         saveProfile(state.profile);
         void profileSync.syncProfileNow(state.profile);
+        garageScreen.setOnlineLobbyContext(null);
         stateMachine.transitionTo('Garage');
       },
       onBack: () => {
@@ -593,7 +604,7 @@ function bootstrap(): void {
   });
 
   // 3. Экран гаража и экономики (Garage)
-  const garageScreen = new GarageScreen(
+  garageScreen = new GarageScreen(
     input,
     {
       onSelectOrBuyCar: (classId) => handleSelectOrBuyCar(state.profile, classId, audio, profileSync),
@@ -605,6 +616,14 @@ function bootstrap(): void {
         stateMachine.transitionTo('Race');
       },
       onOpenOnlineLobby: () => openOnlineLobby('Garage'),
+      onReturnToOnlineLobby: () => {
+        garageScreen.setOnlineLobbyContext(null);
+        stateMachine.transitionTo('OnlineLobby');
+        // Сначала гарантированно сохраняем профиль в MySQL, затем обновляем лоадаут в комнате
+        void profileSync.syncProfileNow(state.profile).finally(() => {
+          onlineLobbyScreen.syncCurrentLoadout(state);
+        });
+      },
       onBackToTitle: () => {
         stateMachine.transitionTo('Title');
       },
@@ -657,6 +676,7 @@ function bootstrap(): void {
           onlineLobbyScreen.clearRoomState();
           lastRaceWasOnline = false;
         }
+        garageScreen.setOnlineLobbyContext(null);
         stateMachine.transitionTo('Garage');
       },
       onReturnToLobby: () => {
@@ -694,6 +714,7 @@ function bootstrap(): void {
         startFreshCareer();
       },
       onContinueToGarage: () => {
+        garageScreen.setOnlineLobbyContext(null);
         stateMachine.transitionTo('Garage');
       },
       onUiClick: () => audio.playUiClick(),
@@ -860,6 +881,7 @@ function bootstrap(): void {
           wsClient.send({ type: 'leave_room' });
           onlineLobbyScreen.clearRoomState();
           lastRaceWasOnline = false;
+          garageScreen.setOnlineLobbyContext(null);
           stateMachine.transitionTo('Garage');
           return;
         }
