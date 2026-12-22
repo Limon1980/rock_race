@@ -221,6 +221,13 @@ export class MusicPlayer {
   }
 
   /**
+   * Возвращает true, если запуск MP3 был отложен из-за политики автоплея браузера.
+   */
+  public hasPendingPlay(): boolean {
+    return this.pendingPlay;
+  }
+
+  /**
    * Повторно запускает трек после пользовательского жеста, если ранее браузер заблокировал автоплей.
    */
   public retryPendingPlay(): void {

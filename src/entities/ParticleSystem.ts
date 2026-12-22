@@ -469,6 +469,8 @@ export function updateParticles(particles: Particle[], dt: number): void {
   }
 }
 
+const PARTICLE_CULL_MARGIN = 40;
+
 /**
  * Рисует следы шин (skid) непосредственно на дорожном полотне до рендера объектов.
  */
@@ -478,12 +480,20 @@ export function renderGroundSkids(
   camera: Vec2,
   viewportCenter: Vec2,
 ): void {
+  const minX = -PARTICLE_CULL_MARGIN;
+  const maxX = ctx.canvas.width + PARTICLE_CULL_MARGIN;
+  const minY = -PARTICLE_CULL_MARGIN;
+  const maxY = ctx.canvas.height + PARTICLE_CULL_MARGIN;
+
   ctx.save();
   for (const p of particles) {
     if (p.kind !== 'skid' || p.size <= 0.1 || !Number.isFinite(p.size)) {
       continue;
     }
     const screen = worldToIso(p.pos, camera, viewportCenter);
+    if (screen.x < minX || screen.x > maxX || screen.y < minY || screen.y > maxY) {
+      continue;
+    }
     ctx.globalAlpha = p.alpha;
     ctx.fillStyle = p.color;
     ctx.beginPath();
@@ -508,6 +518,15 @@ export function renderParticle(
   }
 
   const screen = worldToIso(particle.pos, camera, viewportCenter);
+  if (
+    screen.x < -PARTICLE_CULL_MARGIN ||
+    screen.x > ctx.canvas.width + PARTICLE_CULL_MARGIN ||
+    screen.y < -PARTICLE_CULL_MARGIN ||
+    screen.y > ctx.canvas.height + PARTICLE_CULL_MARGIN
+  ) {
+    return;
+  }
+
   const prevAlpha = ctx.globalAlpha;
   ctx.globalAlpha = Math.max(0, Math.min(1, particle.alpha));
   ctx.fillStyle = particle.color;

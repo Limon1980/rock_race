@@ -187,7 +187,6 @@ export function fillPoly(
   if (strokeStyle) {
     ctx.strokeStyle = strokeStyle;
     ctx.lineWidth = lineWidth;
-    ctx.lineJoin = 'round';
     ctx.stroke();
   }
 }
@@ -432,8 +431,8 @@ export function drawLocalTube(
   ctx.lineTo(pb.x, pb.y);
   ctx.stroke();
 
-  // Тонкий световой блик вдоль верхней кромки трубы
-  if (highlightColor) {
+  // Тонкий световой блик вдоль верхней кромки трубы (в гонке 1x субпиксельный — только в showcase)
+  if (highlightColor && t.isShowcase) {
     ctx.strokeStyle = highlightColor;
     ctx.lineWidth = Math.max(0.9, thickness * 0.32);
     ctx.beginPath();
@@ -615,29 +614,49 @@ export function draw3DWheel(
 
     // Заливка сегмента без индивидуального stroke по каждому внутреннему стыку
     fillPoly(ctx, [i0, i1, o1, o0], seg.color);
+  }
 
-    // Поперечная контрастная риска/фаска на выступающем грунтозацепе
-    if (seg.isLug) {
-      const mx0 = (i0.x + i1.x) * 0.5;
-      const my0 = (i0.y + i1.y) * 0.5;
-      const mx1 = (o0.x + o1.x) * 0.5;
-      const my1 = (o0.y + o1.y) * 0.5;
+  // Батчинг поперечных рисок грунтозацепов в один beginPath() + stroke()
+  ctx.strokeStyle = '#0c0e14';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  let hasLugGrooves = false;
+  for (let i = 0; i < treadSegments.length; i += 1) {
+    const seg = treadSegments[i];
+    if (!seg.isLug) {
+      continue;
+    }
+    const i0 = innerScreen[seg.k];
+    const i1 = innerScreen[seg.next];
+    const o1 = outerScreen[seg.next];
+    const o0 = outerScreen[seg.k];
+    ctx.moveTo((i0.x + i1.x) * 0.5, (i0.y + i1.y) * 0.5);
+    ctx.lineTo((o0.x + o1.x) * 0.5, (o0.y + o1.y) * 0.5);
+    hasLugGrooves = true;
+  }
+  if (hasLugGrooves) {
+    ctx.stroke();
+  }
 
-      ctx.strokeStyle = '#0c0e14';
-      ctx.lineWidth = 0.9;
-      ctx.beginPath();
-      ctx.moveTo(mx0, my0);
-      ctx.lineTo(mx1, my1);
-      ctx.stroke();
-
-      if (seg.light > 0.36) {
-        ctx.strokeStyle = 'rgba(205, 215, 235, 0.25)';
-        ctx.lineWidth = 0.75;
-        ctx.beginPath();
-        ctx.moveTo(i0.x, i0.y);
-        ctx.lineTo(o0.x, o0.y);
-        ctx.stroke();
+  // Светлые блики на гранях грунтозацепов — только в showcase (единым батчем)
+  if (t.isShowcase) {
+    ctx.strokeStyle = 'rgba(205, 215, 235, 0.25)';
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    let hasLugHighlights = false;
+    for (let i = 0; i < treadSegments.length; i += 1) {
+      const seg = treadSegments[i];
+      if (!seg.isLug || seg.light <= 0.36) {
+        continue;
       }
+      const i0 = innerScreen[seg.k];
+      const o0 = outerScreen[seg.k];
+      ctx.moveTo(i0.x, i0.y);
+      ctx.lineTo(o0.x, o0.y);
+      hasLugHighlights = true;
+    }
+    if (hasLugHighlights) {
+      ctx.stroke();
     }
   }
 

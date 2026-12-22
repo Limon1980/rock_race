@@ -48,13 +48,27 @@ function createOverdriveCurve(drive: number): Float32Array<ArrayBuffer> {
 }
 
 /**
+ * Безопасно отключает массив временных Web Audio узлов после завершения звучания источника.
+ */
+function safeDisconnectNodes(nodes: readonly AudioNode[]): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    try {
+      nodes[i].disconnect();
+    } catch {
+      // Узел уже отключён
+    }
+  }
+}
+
+/**
  * Процедурный 16-битный рок-секвенсор на базе Web Audio lookahead scheduler:
  * синтезирует овердрайв ритм-гитару (квинты), драйвовый бас и ударные (kick/snare/hi-hat).
  */
 export class RockMusicSequencer {
   private readonly ctx: AudioContext;
   private readonly musicBus: GainNode;
-  private readonly overdriveCurve: Float32Array<ArrayBuffer>;
+  private readonly guitarShaper: WaveShaperNode;
+  private readonly guitarCabFilter: BiquadFilterNode;
   private readonly noiseBuffer: AudioBuffer;
 
   private timerId: number | null = null;
@@ -70,7 +84,19 @@ export class RockMusicSequencer {
     this.musicBus.gain.setValueAtTime(0.45, ctx.currentTime);
     this.musicBus.connect(output);
 
-    this.overdriveCurve = createOverdriveCurve(4.2);
+    // Постоянная переиспользуемая гитарная шина (0 новых WaveShaperNode во время игры)
+    this.guitarShaper = ctx.createWaveShaper();
+    this.guitarShaper.curve = createOverdriveCurve(4.2);
+    this.guitarShaper.oversample = 'none';
+
+    this.guitarCabFilter = ctx.createBiquadFilter();
+    this.guitarCabFilter.type = 'lowpass';
+    this.guitarCabFilter.frequency.setValueAtTime(2150, ctx.currentTime);
+    this.guitarCabFilter.Q.setValueAtTime(1.1, ctx.currentTime);
+
+    this.guitarShaper.connect(this.guitarCabFilter);
+    this.guitarCabFilter.connect(this.musicBus);
+
     this.noiseBuffer = this.createNoiseBuffer(0.25);
   }
 
@@ -186,7 +212,7 @@ export class RockMusicSequencer {
   }
 
   /**
-   * Синтезирует power chord (основной тон + квинта 1.5x) через овердрайв и кабинет-фильтр.
+   * Синтезирует power chord (основной тон + квинта 1.5x) через общую овердрайв-шину и кабинет-фильтр.
    */
   private triggerGuitarPowerChord(rootFreq: number, time: number, level: number): void {
     const dur = STEP_DURATION_SEC * 1.75;
@@ -198,25 +224,18 @@ export class RockMusicSequencer {
     oscRoot.frequency.setValueAtTime(rootFreq, time);
     oscFifth.frequency.setValueAtTime(rootFreq * 1.498, time); // темперированная квинта
 
-    const shaper = this.ctx.createWaveShaper();
-    shaper.curve = this.overdriveCurve;
-    shaper.oversample = 'none';
-
-    const cabFilter = this.ctx.createBiquadFilter();
-    cabFilter.type = 'lowpass';
-    cabFilter.frequency.setValueAtTime(2150, time);
-    cabFilter.Q.setValueAtTime(1.1, time);
-
     const env = this.ctx.createGain();
     env.gain.setValueAtTime(0.001, time);
     env.gain.linearRampToValueAtTime(level, time + 0.008);
     env.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
-    oscRoot.connect(shaper);
-    oscFifth.connect(shaper);
-    shaper.connect(cabFilter);
-    cabFilter.connect(env);
-    env.connect(this.musicBus);
+    oscRoot.connect(env);
+    oscFifth.connect(env);
+    env.connect(this.guitarShaper);
+
+    oscRoot.onended = () => {
+      safeDisconnectNodes([oscRoot, oscFifth, env]);
+    };
 
     oscRoot.start(time);
     oscFifth.start(time);
@@ -244,6 +263,10 @@ export class RockMusicSequencer {
     filter.connect(env);
     env.connect(this.musicBus);
 
+    osc.onended = () => {
+      safeDisconnectNodes([osc, filter, env]);
+    };
+
     osc.start(time);
     osc.stop(time + dur + 0.01);
   }
@@ -261,6 +284,11 @@ export class RockMusicSequencer {
 
     osc.connect(env);
     env.connect(this.musicBus);
+
+    osc.onended = () => {
+      safeDisconnectNodes([osc, env]);
+    };
+
     osc.start(time);
     osc.stop(time + 0.13);
   }
@@ -283,6 +311,9 @@ export class RockMusicSequencer {
     noise.connect(filter);
     filter.connect(nEnv);
     nEnv.connect(this.musicBus);
+    noise.onended = () => {
+      safeDisconnectNodes([noise, filter, nEnv]);
+    };
     noise.start(time);
     noise.stop(time + 0.12);
 
@@ -299,6 +330,9 @@ export class RockMusicSequencer {
 
     body.connect(bEnv);
     bEnv.connect(this.musicBus);
+    body.onended = () => {
+      safeDisconnectNodes([body, bEnv]);
+    };
     body.start(time);
     body.stop(time + 0.085);
   }
@@ -319,16 +353,15 @@ export class RockMusicSequencer {
     noise.connect(hp);
     hp.connect(env);
     env.connect(this.musicBus);
+    noise.onended = () => {
+      safeDisconnectNodes([noise, hp, env]);
+    };
     noise.start(time);
     noise.stop(time + 0.048);
   }
 
   public destroy(): void {
     this.stop();
-    try {
-      this.musicBus.disconnect();
-    } catch {
-      // Игнорируем ошибку отключения
-    }
+    safeDisconnectNodes([this.guitarShaper, this.guitarCabFilter, this.musicBus]);
   }
 }

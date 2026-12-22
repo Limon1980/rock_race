@@ -114,6 +114,7 @@ export class OnlineLobbyScreen {
   private readonly codeInput: HTMLInputElement;
   private readonly joinForm: HTMLFormElement;
   private readonly joinSubmitBtn: HTMLButtonElement;
+  private joinOverlayVisible = false;
 
   private readonly unsubMessage: () => void;
   private readonly unsubStatus: () => void;
@@ -179,6 +180,7 @@ export class OnlineLobbyScreen {
 
     this.codeInput.addEventListener('input', this.handleCodeInput);
     this.joinForm.addEventListener('submit', this.handleJoinSubmit);
+    window.addEventListener('resize', this.handleWindowResize);
 
     this.unsubMessage = this.wsClient.onMessage(this.handleServerMessage);
     this.unsubStatus = this.wsClient.onStatusChange(this.handleWsStatusChange);
@@ -200,6 +202,9 @@ export class OnlineLobbyScreen {
     this.room = null;
     this.raceInitStub = null;
     this.loadoutSyncedForRoom = null;
+    if (this.active) {
+      this.syncJoinOverlayVisibility();
+    }
   }
 
   /**
@@ -237,6 +242,9 @@ export class OnlineLobbyScreen {
     }
 
     this.syncJoinOverlayVisibility();
+    if (this.joinOverlayVisible) {
+      this.positionJoinOverlay();
+    }
   }
 
   public onExit(): void {
@@ -248,6 +256,7 @@ export class OnlineLobbyScreen {
   public destroy(): void {
     this.unsubMessage();
     this.unsubStatus();
+    window.removeEventListener('resize', this.handleWindowResize);
     this.codeInput.removeEventListener('input', this.handleCodeInput);
     this.joinForm.removeEventListener('submit', this.handleJoinSubmit);
     this.joinOverlay.remove();
@@ -266,8 +275,6 @@ export class OnlineLobbyScreen {
     if (this.copyFeedbackTimer > 0) {
       this.copyFeedbackTimer = Math.max(0, this.copyFeedbackTimer - dt);
     }
-
-    this.syncJoinOverlayVisibility();
 
     // Если фокус в поле ввода кода — не обрабатываем клавиатурные хоткеи Canvas
     const inputFocused = document.activeElement === this.codeInput;
@@ -1144,18 +1151,32 @@ export class OnlineLobbyScreen {
     }
 
     const wsReady = this.wsClient.getStatus() === 'authenticated';
-    this.joinSubmitBtn.disabled = !wsReady;
-    this.codeInput.disabled = !wsReady;
-    this.joinOverlay.classList.remove('rrr-hidden');
-    this.positionJoinOverlay();
+    if (this.joinSubmitBtn.disabled !== !wsReady) {
+      this.joinSubmitBtn.disabled = !wsReady;
+    }
+    if (this.codeInput.disabled !== !wsReady) {
+      this.codeInput.disabled = !wsReady;
+    }
+    if (!this.joinOverlayVisible) {
+      this.joinOverlay.classList.remove('rrr-hidden');
+      this.joinOverlayVisible = true;
+      this.positionJoinOverlay();
+    }
   }
 
   private hideJoinOverlay(): void {
+    this.joinOverlayVisible = false;
     if (!this.joinOverlay.classList.contains('rrr-hidden')) {
       this.codeInput.blur();
       this.joinOverlay.classList.add('rrr-hidden');
     }
   }
+
+  private readonly handleWindowResize = (): void => {
+    if (this.joinOverlayVisible) {
+      this.positionJoinOverlay();
+    }
+  };
 
   /**
    * Позиционирует DOM-строку ввода кода точно внутри правой карточки JOIN BY CODE на Canvas.

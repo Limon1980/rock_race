@@ -1,5 +1,99 @@
 import type { HeroId } from '../types/index.ts';
 
+const PORTRAIT_BASE_SIZE = 120;
+const heroPortraitCache = new Map<HeroId, HTMLCanvasElement>();
+
+/**
+ * Сбрасывает кэш статических основ портретов пилотов (при потере/восстановлении Canvas).
+ */
+export function invalidateHeroPortraitCache(): void {
+  heroPortraitCache.clear();
+}
+
+function getHeroPortraitBase(heroId: HeroId): HTMLCanvasElement | null {
+  const cached = heroPortraitCache.get(heroId);
+  if (cached) {
+    return cached;
+  }
+  if (typeof document === 'undefined') {
+    return null;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = PORTRAIT_BASE_SIZE;
+  canvas.height = PORTRAIT_BASE_SIZE;
+  const gCtx = canvas.getContext('2d');
+  if (!gCtx) {
+    return null;
+  }
+
+  if (heroId === 'jake') {
+    drawJakePortraitStatic(gCtx);
+  } else if (heroId === 'tarquin') {
+    drawTarquinPortraitStatic(gCtx);
+  } else if (heroId === 'katarina') {
+    drawKatarinaPortraitStatic(gCtx);
+  } else {
+    drawCyberhawkPortraitStatic(gCtx);
+  }
+
+  // Лёгкие ретро-сканлайны запекаются 1 раз в статический спрайт (0 fillRect на кадр)
+  gCtx.fillStyle = 'rgba(0, 0, 0, 0.12)';
+  for (let sy = 0; sy < PORTRAIT_BASE_SIZE; sy += 4) {
+    gCtx.fillRect(0, sy, PORTRAIT_BASE_SIZE, 1);
+  }
+
+  heroPortraitCache.set(heroId, canvas);
+  return canvas;
+}
+
+/**
+ * Рисует только лёгкий анимированный блик/визор поверх кэшированного портрета (0 градиентов).
+ */
+function drawHeroPortraitAnimation(
+  ctx: CanvasRenderingContext2D,
+  heroId: HeroId,
+  time: number,
+): void {
+  if (heroId === 'jake') {
+    const glintShift = (Math.sin(time * 2.5) + 1) * 3;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.fillRect(40 + glintShift, 48, 5, 3);
+    ctx.fillRect(66 + glintShift, 48, 5, 3);
+    return;
+  }
+
+  if (heroId === 'tarquin') {
+    const glow = 0.78 + Math.sin(time * 4) * 0.18;
+    ctx.fillStyle = `rgba(56, 239, 255, ${glow.toFixed(2)})`;
+    ctx.fillRect(39, 47, 42, 7);
+    return;
+  }
+
+  if (heroId === 'katarina') {
+    const shimmer = 38 + ((time * 18) % 40);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.fillRect(shimmer, 31, 4, 8);
+    return;
+  }
+
+  // Cyberhawk: пульсирующий оптический визор и яркое ядро
+  const pulse = 0.72 + Math.sin(time * 6) * 0.28;
+  ctx.fillStyle = `rgba(244, 63, 94, ${pulse.toFixed(2)})`;
+  ctx.beginPath();
+  ctx.moveTo(39, 46);
+  ctx.lineTo(58, 52);
+  ctx.lineTo(81, 46);
+  ctx.lineTo(78, 56);
+  ctx.lineTo(60, 59);
+  ctx.lineTo(42, 56);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#fde047';
+  ctx.fillRect(55, 51, 10, 4);
+}
+
 /**
  * Процедурная отрисовка стилизованного 16-битного портрета пилота
  * в заданном прямоугольнике (x, y, width, height) на Canvas.
@@ -13,37 +107,48 @@ export function renderHeroPortrait(
   height: number,
   time = 0,
 ): void {
+  const baseSprite = getHeroPortraitBase(heroId);
+  if (baseSprite) {
+    ctx.drawImage(baseSprite, x, y, width, height);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(width / PORTRAIT_BASE_SIZE, height / PORTRAIT_BASE_SIZE);
+    drawHeroPortraitAnimation(ctx, heroId, time);
+    ctx.restore();
+    return;
+  }
+
+  // Безопасный fallback, если offscreen-контекст недоступен
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, width, height);
   ctx.clip();
 
-  // Нормируем координаты на базовый квадрат 120×120 для чистого масштабирования
-  const scaleX = width / 120;
-  const scaleY = height / 120;
+  const scaleX = width / PORTRAIT_BASE_SIZE;
+  const scaleY = height / PORTRAIT_BASE_SIZE;
   ctx.translate(x, y);
   ctx.scale(scaleX, scaleY);
 
   if (heroId === 'jake') {
-    drawJakePortrait(ctx, time);
+    drawJakePortraitStatic(ctx);
   } else if (heroId === 'tarquin') {
-    drawTarquinPortrait(ctx, time);
+    drawTarquinPortraitStatic(ctx);
   } else if (heroId === 'katarina') {
-    drawKatarinaPortrait(ctx, time);
+    drawKatarinaPortraitStatic(ctx);
   } else {
-    drawCyberhawkPortrait(ctx, time);
+    drawCyberhawkPortraitStatic(ctx);
   }
+  drawHeroPortraitAnimation(ctx, heroId, time);
 
-  // Лёгкие ретро-сканлайны поверх портрета
   ctx.fillStyle = 'rgba(0, 0, 0, 0.12)';
-  for (let sy = 0; sy < 120; sy += 4) {
-    ctx.fillRect(0, sy, 120, 1);
+  for (let sy = 0; sy < PORTRAIT_BASE_SIZE; sy += 4) {
+    ctx.fillRect(0, sy, PORTRAIT_BASE_SIZE, 1);
   }
 
   ctx.restore();
 }
 
-function drawJakePortrait(ctx: CanvasRenderingContext2D, time: number): void {
+function drawJakePortraitStatic(ctx: CanvasRenderingContext2D): void {
   // Тёплый пустынно-огненный фон Xeno Prime
   const bg = ctx.createLinearGradient(0, 0, 0, 120);
   bg.addColorStop(0, '#4a1b10');
@@ -127,15 +232,11 @@ function drawJakePortrait(ctx: CanvasRenderingContext2D, time: number): void {
   ctx.fillStyle = '#ffd166';
   ctx.fillRect(32, 34, 56, 3);
 
-  // Тёмные солнцезащитные очки с бликом
+  // Тёмные солнцезащитные очки (анимированный блик рисуется поверх в drawHeroPortraitAnimation)
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(36, 46, 22, 12);
   ctx.fillRect(62, 46, 22, 12);
   ctx.fillRect(56, 49, 8, 3);
-  const glintShift = (Math.sin(time * 2.5) + 1) * 3;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
-  ctx.fillRect(40 + glintShift, 48, 5, 3);
-  ctx.fillRect(66 + glintShift, 48, 5, 3);
 
   // Уверенная ухмылка
   ctx.strokeStyle = '#4a2518';
@@ -157,7 +258,7 @@ function drawJakePortrait(ctx: CanvasRenderingContext2D, time: number): void {
   ctx.fill();
 }
 
-function drawTarquinPortrait(ctx: CanvasRenderingContext2D, time: number): void {
+function drawTarquinPortraitStatic(ctx: CanvasRenderingContext2D): void {
   // Космический сине-бирюзовый фон Aurora
   const bg = ctx.createLinearGradient(0, 0, 0, 120);
   bg.addColorStop(0, '#0c2d48');
@@ -223,12 +324,9 @@ function drawTarquinPortrait(ctx: CanvasRenderingContext2D, time: number): void 
   ctx.fillStyle = '#0284c7';
   ctx.fillRect(55, 12, 10, 20);
 
-  // Светящийся голубой визор
-  const glow = 0.78 + Math.sin(time * 4) * 0.18;
+  // Рамка голубого визора (анимированное свечение рисуется поверх в drawHeroPortraitAnimation)
   ctx.fillStyle = '#0c192c';
   ctx.fillRect(36, 44, 48, 13);
-  ctx.fillStyle = `rgba(56, 239, 255, ${glow.toFixed(2)})`;
-  ctx.fillRect(39, 47, 42, 7);
 
   // Спокойная линия рта
   ctx.strokeStyle = '#0c4a6e';
@@ -239,7 +337,7 @@ function drawTarquinPortrait(ctx: CanvasRenderingContext2D, time: number): void 
   ctx.stroke();
 }
 
-function drawKatarinaPortrait(ctx: CanvasRenderingContext2D, time: number): void {
+function drawKatarinaPortraitStatic(ctx: CanvasRenderingContext2D): void {
   // Тёплый пурпурно-алый фон Panis V
   const bg = ctx.createLinearGradient(0, 0, 0, 120);
   bg.addColorStop(0, '#4c102a');
@@ -326,14 +424,9 @@ function drawKatarinaPortrait(ctx: CanvasRenderingContext2D, time: number): void
   ctx.lineTo(38, 32);
   ctx.closePath();
   ctx.fill();
-
-  // Лёгкий блик на повязке
-  const shimmer = 38 + ((time * 18) % 40);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-  ctx.fillRect(shimmer, 31, 4, 8);
 }
 
-function drawCyberhawkPortrait(ctx: CanvasRenderingContext2D, time: number): void {
+function drawCyberhawkPortraitStatic(ctx: CanvasRenderingContext2D): void {
   // Тёмный кибер-фон Serpentis
   const bg = ctx.createLinearGradient(0, 0, 0, 120);
   bg.addColorStop(0, '#2a1242');
@@ -396,24 +489,7 @@ function drawCyberhawkPortrait(ctx: CanvasRenderingContext2D, time: number): voi
   ctx.closePath();
   ctx.fill();
 
-  // Пульсирующий красный/фиолетовый оптический визор
-  const pulse = 0.72 + Math.sin(time * 6) * 0.28;
-  ctx.fillStyle = `rgba(244, 63, 94, ${pulse.toFixed(2)})`;
-  ctx.beginPath();
-  ctx.moveTo(39, 46);
-  ctx.lineTo(58, 52);
-  ctx.lineTo(81, 46);
-  ctx.lineTo(78, 56);
-  ctx.lineTo(60, 59);
-  ctx.lineTo(42, 56);
-  ctx.closePath();
-  ctx.fill();
-
-  // Яркое ядро визора
-  ctx.fillStyle = '#fde047';
-  ctx.fillRect(55, 51, 10, 4);
-
-  // Металлическая решётка-челюсть
+  // Металлическая решётка-челюсть (пульсирующий визор рисуется поверх в drawHeroPortraitAnimation)
   ctx.strokeStyle = '#64748b';
   ctx.lineWidth = 2;
   for (let mx = 48; mx <= 72; mx += 6) {

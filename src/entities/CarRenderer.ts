@@ -1,4 +1,5 @@
 import type { Car, CarClassId, CarColorId, Vec2 } from '../types/index.ts';
+import { worldToIso } from '../tracks/isoProjection.ts';
 import { CAR_COLOR_PALETTES, type CarColorPalette } from './CarFactory.ts';
 import {
   BODY_OUTLINE,
@@ -30,10 +31,18 @@ export interface CarRenderOptions {
   detail?: CarRenderDetail;
 }
 
-const RACE_WHEEL_SEGMENTS = 10;
+const RACE_WHEEL_SEGMENTS = 8;
 const SHOWCASE_WHEEL_SEGMENTS = 14;
+const CAR_CULL_MARGIN = 95;
 
 let airBladeGlowSprite: HTMLCanvasElement | null = null;
+
+/**
+ * Сбрасывает модульный offscreen-кэш спрайта свечения Air Blade (при потере/восстановлении Canvas).
+ */
+export function invalidateCarRendererCache(): void {
+  airBladeGlowSprite = null;
+}
 
 /**
  * Лениво создаёт offscreen-спрайт антиграв-свечения Air Blade (96×96),
@@ -293,6 +302,10 @@ function drawRivets(
   normal: LocalPoint3,
   radius = 1.05,
 ): void {
+  // В гонке 1x микро-заклёпки 1px нечитаемы — рисуем их только в showcase
+  if (!t.isShowcase) {
+    return;
+  }
   if (facingCamera(localNormalToWorld(t, normal)) <= 0.05) {
     return;
   }
@@ -316,7 +329,6 @@ function drawHeadlightBeamsOnGround(
   beamLength: number,
   beamColor: string,
 ): void {
-  ctx.save();
   for (const side of [-1, 1] as const) {
     const baseY = side * yOffset;
     const p0 = projectGround(t, frontX, baseY - 2.2, 0.8);
@@ -325,7 +337,6 @@ function drawHeadlightBeamsOnGround(
     const p3 = projectGround(t, frontX + beamLength, baseY - 8.5, 0.8);
     fillPoly(ctx, [p0, p1, p2, p3], beamColor);
   }
-  ctx.restore();
 }
 
 /**
@@ -2550,6 +2561,18 @@ export function renderCar(
   }
 
   const isShowcase = options?.detail === 'showcase';
+  if (!isShowcase) {
+    // Viewport culling в гонке: не проецируем и не рисуем машины далеко за краем экрана
+    const centerScreen = worldToIso(car.pos, camera, viewportCenter);
+    if (
+      centerScreen.x < -CAR_CULL_MARGIN ||
+      centerScreen.x > ctx.canvas.width + CAR_CULL_MARGIN ||
+      centerScreen.y < -CAR_CULL_MARGIN ||
+      centerScreen.y > ctx.canvas.height + CAR_CULL_MARGIN
+    ) {
+      return;
+    }
+  }
   const wheelSegments = isShowcase ? SHOWCASE_WHEEL_SEGMENTS : RACE_WHEEL_SEGMENTS;
   const palette = CAR_COLOR_PALETTES[car.color];
   const bodyColors = BODY_PRISM_COLORS[car.color];

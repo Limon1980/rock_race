@@ -90,6 +90,8 @@ export function updateProjectiles(
   return events;
 }
 
+const PROJECTILE_CULL_MARGIN = 64;
+
 /**
  * Отрисовывает снаряд (ракету в полёте или шипастую мину на полотне) в изометрии.
  */
@@ -106,6 +108,14 @@ export function renderProjectile(
 
   if (proj.kind === 'mine') {
     const screen = worldToIso(proj.pos, camera, viewportCenter);
+    if (
+      screen.x < -PROJECTILE_CULL_MARGIN ||
+      screen.x > ctx.canvas.width + PROJECTILE_CULL_MARGIN ||
+      screen.y < -PROJECTILE_CULL_MARGIN ||
+      screen.y > ctx.canvas.height + PROJECTILE_CULL_MARGIN
+    ) {
+      return;
+    }
     const isArmed = proj.armDelay <= 0;
     const blinkOn = Math.floor(timeSec * 10) % 2 === 0;
 
@@ -148,6 +158,15 @@ export function renderProjectile(
   }
 
   // Рендер ракеты в полёте
+  const shadow = world2DToIso(proj.pos, camera, viewportCenter, 0);
+  if (
+    shadow.x < -PROJECTILE_CULL_MARGIN ||
+    shadow.x > ctx.canvas.width + PROJECTILE_CULL_MARGIN ||
+    shadow.y < -PROJECTILE_CULL_MARGIN ||
+    shadow.y > ctx.canvas.height + PROJECTILE_CULL_MARGIN
+  ) {
+    return;
+  }
   const cosA = Math.cos(proj.angle);
   const sinA = Math.sin(proj.angle);
   const nose = worldToIso(
@@ -160,7 +179,6 @@ export function renderProjectile(
     camera,
     viewportCenter,
   );
-  const shadow = world2DToIso(proj.pos, camera, viewportCenter, 0);
 
   ctx.save();
   // Тень ракеты на полотне

@@ -1,6 +1,9 @@
 import type {
   Car,
+  Particle,
+  Pickup,
   PlanetVisualTheme,
+  Projectile,
   Track,
   TrackProp,
   TrackRamp,
@@ -18,16 +21,57 @@ export interface DepthRenderable {
 export interface TrackRenderExtras {
   renderGroundLayer?: (ctx: CanvasRenderingContext2D, camera: Vec2, viewportCenter: Vec2) => void;
   depthItems?: readonly DepthRenderable[];
+  pickups?: readonly Pickup[];
+  renderPickupFn?: (
+    ctx: CanvasRenderingContext2D,
+    pickup: Pickup,
+    camera: Vec2,
+    viewportCenter: Vec2,
+    timeSec: number,
+  ) => void;
+  projectiles?: readonly Projectile[];
+  renderProjectileFn?: (
+    ctx: CanvasRenderingContext2D,
+    projectile: Projectile,
+    camera: Vec2,
+    viewportCenter: Vec2,
+    timeSec: number,
+  ) => void;
+  particles?: readonly Particle[];
+  renderParticleFn?: (
+    ctx: CanvasRenderingContext2D,
+    particle: Particle,
+    camera: Vec2,
+    viewportCenter: Vec2,
+  ) => void;
 }
+
+type DepthQueueEntry =
+  | { kind: 'barrier'; depth: number; segmentIndex: number; side: -1 | 1 }
+  | { kind: 'prop'; depth: number; prop: TrackProp; screen: Vec2 }
+  | { kind: 'car'; depth: number; car: Car }
+  | { kind: 'pickup'; depth: number; pickup: Pickup }
+  | { kind: 'projectile'; depth: number; projectile: Projectile }
+  | { kind: 'particle'; depth: number; particle: Particle }
+  | { kind: 'custom'; depth: number; draw: () => void };
 
 const DECK_THICKNESS = 22;
 const BARRIER_HEIGHT = 17;
 const BARRIER_THICKNESS = 11;
 const CURB_WIDTH = 14;
 const VIEWPORT_MARGIN = 170;
+const ENTITY_CULL_MARGIN = 64;
+const PARTICLE_CULL_MARGIN = 40;
 
 type PropGlowKind = 'torch' | 'crystal';
 const propGlowCache = new Map<PropGlowKind, HTMLCanvasElement>();
+
+/**
+ * Сбрасывает модульный offscreen-кэш спрайтов свечения пропсов (при потере/восстановлении Canvas).
+ */
+export function invalidateTrackGlowCache(): void {
+  propGlowCache.clear();
+}
 
 /**
  * Лениво создаёт кэшированный offscreen-спрайт 64×64 для радиального свечения факела или кристалла.
@@ -70,14 +114,19 @@ function getPropGlowSprite(kind: PropGlowKind): HTMLCanvasElement | null {
 }
 
 /**
- * Проверяет, попадает ли экранная точка в расширенную область видимости Canvas.
+ * Проверяет, попадает ли экранная точка в расширенную область видимости Canvas с заданным отступом.
  */
-function isNearViewport(pt: Vec2, width: number, height: number): boolean {
+function isNearViewport(
+  pt: Vec2,
+  width: number,
+  height: number,
+  margin = VIEWPORT_MARGIN,
+): boolean {
   return (
-    pt.x >= -VIEWPORT_MARGIN &&
-    pt.x <= width + VIEWPORT_MARGIN &&
-    pt.y >= -VIEWPORT_MARGIN &&
-    pt.y <= height + VIEWPORT_MARGIN
+    pt.x >= -margin &&
+    pt.x <= width + margin &&
+    pt.y >= -margin &&
+    pt.y <= height + margin
   );
 }
 
@@ -125,6 +174,9 @@ export class TrackRenderer {
   private bgGradient: CanvasGradient | null = null;
   private bgGradientHeight = -1;
   private bgGradientCtx: CanvasRenderingContext2D | null = null;
+  // Переиспользуемые буферы на кадр для устранения сотен аллокаций и замыканий
+  private readonly depthQueue: DepthQueueEntry[] = [];
+  private readonly visibleSegmentIndices: number[] = [];
 
   constructor(track: Track, theme?: PlanetVisualTheme) {
     this.track = track;
@@ -164,7 +216,7 @@ export class TrackRenderer {
 
     this.renderIndustrialBackground(ctx, camera, viewportCenter, width, height);
     this.renderTrackDeckAndSurface(ctx, camera, viewportCenter, width, height);
-    this.renderStartFinishLine(ctx, camera, viewportCenter);
+    this.renderStartFinishLine(ctx, camera, viewportCenter, width, height);
     this.renderRamps(ctx, camera, viewportCenter, width, height);
 
     // Наземные эффекты (следы шин) рисуются непосредственно на полотне
@@ -172,31 +224,123 @@ export class TrackRenderer {
       extras.renderGroundLayer(ctx, camera, viewportCenter);
     }
 
-    // Собираем отбойники, пропсы, машины и боевые объекты в единую очередь сортировки по глубине
-    const queue: DepthRenderable[] = [];
-    this.collectBarrierSegments(queue, ctx, camera, viewportCenter, width, height);
-    this.collectProps(queue, ctx, camera, viewportCenter, width, height, timeSec);
+    // Собираем отбойники, пропсы, машины и боевые объекты в переиспользуемую очередь глубины
+    const queue = this.depthQueue;
+    queue.length = 0;
 
-    if (extras?.depthItems) {
-      for (const item of extras.depthItems) {
-        queue.push(item);
+    this.collectBarrierSegments(queue);
+    this.collectProps(queue, camera, viewportCenter, width, height);
+
+    if (extras?.pickups && extras.renderPickupFn) {
+      for (let i = 0; i < extras.pickups.length; i += 1) {
+        const pickup = extras.pickups[i];
+        if (!pickup.active) {
+          continue;
+        }
+        const screen = world2DToIso(pickup.pos, camera, viewportCenter, 0);
+        if (!isNearViewport(screen, width, height, ENTITY_CULL_MARGIN)) {
+          continue;
+        }
+        queue.push({
+          kind: 'pickup',
+          depth: isoDepth(pickup.pos),
+          pickup,
+        });
       }
     }
 
-    for (const car of cars) {
+    if (extras?.projectiles && extras.renderProjectileFn) {
+      for (let i = 0; i < extras.projectiles.length; i += 1) {
+        const proj = extras.projectiles[i];
+        if (!proj.active) {
+          continue;
+        }
+        const screen = worldToIso(proj.pos, camera, viewportCenter);
+        if (!isNearViewport(screen, width, height, ENTITY_CULL_MARGIN)) {
+          continue;
+        }
+        const zBias = proj.kind === 'missile' ? 4 + proj.pos.z * 0.15 : -1;
+        queue.push({
+          kind: 'projectile',
+          depth: isoDepth(proj.pos) + zBias,
+          projectile: proj,
+        });
+      }
+    }
+
+    if (extras?.particles && extras.renderParticleFn) {
+      for (let i = 0; i < extras.particles.length; i += 1) {
+        const particle = extras.particles[i];
+        if (particle.kind === 'skid') {
+          continue;
+        }
+        const screen = worldToIso(particle.pos, camera, viewportCenter);
+        if (!isNearViewport(screen, width, height, PARTICLE_CULL_MARGIN)) {
+          continue;
+        }
+        queue.push({
+          kind: 'particle',
+          depth: isoDepth(particle.pos) + particle.pos.z * 0.15 + 2,
+          particle,
+        });
+      }
+    }
+
+    if (extras?.depthItems) {
+      for (let i = 0; i < extras.depthItems.length; i += 1) {
+        const item = extras.depthItems[i];
+        queue.push({
+          kind: 'custom',
+          depth: item.depth,
+          draw: item.draw,
+        });
+      }
+    }
+
+    for (let i = 0; i < cars.length; i += 1) {
+      const car = cars[i];
       if (!car.isDestroyed) {
         // Небольшая поправка по высоте гарантирует, что летящая машина рисуется поверх наземных мин
         const altitudeBias = Math.max(0, car.pos.z - car.groundZ) * 0.15;
         queue.push({
+          kind: 'car',
           depth: isoDepth(car.pos) + altitudeBias,
-          draw: () => renderCarFn(ctx, car, camera, viewportCenter, timeSec),
+          car,
         });
       }
     }
 
     queue.sort((a, b) => a.depth - b.depth);
-    for (const item of queue) {
-      item.draw();
+
+    const renderPickupFn = extras?.renderPickupFn;
+    const renderProjectileFn = extras?.renderProjectileFn;
+    const renderParticleFn = extras?.renderParticleFn;
+
+    for (let i = 0; i < queue.length; i += 1) {
+      const entry = queue[i];
+      switch (entry.kind) {
+        case 'barrier':
+          this.renderBarrierSegment(ctx, entry.segmentIndex, entry.side, camera, viewportCenter);
+          break;
+        case 'prop':
+          this.renderProp(ctx, entry.prop, entry.screen, timeSec);
+          break;
+        case 'car':
+          renderCarFn(ctx, entry.car, camera, viewportCenter, timeSec);
+          break;
+        case 'pickup':
+          renderPickupFn?.(ctx, entry.pickup, camera, viewportCenter, timeSec);
+          break;
+        case 'projectile':
+          renderProjectileFn?.(ctx, entry.projectile, camera, viewportCenter, timeSec);
+          break;
+        case 'particle':
+          renderParticleFn?.(ctx, entry.particle, camera, viewportCenter);
+          break;
+        case 'custom':
+          entry.draw();
+          break;
+      }
     }
   }
 
@@ -267,7 +411,7 @@ export class TrackRenderer {
   }
 
   /**
-   * Рисует объёмную боковину эстакады, дорожное полотно, следы шин и жёлто-чёрную кромку.
+   * Рисует объёмную боковину эстакады, дорожное полотно, кромку безопасности и осевую разметку батчами.
    */
   private renderTrackDeckAndSurface(
     ctx: CanvasRenderingContext2D,
@@ -281,105 +425,176 @@ export class TrackRenderer {
       return;
     }
 
-    // 1. Нижняя металлическая боковина эстакады (объём трассы)
+    // За один проход собираем индексы видимых сегментов (переиспользуются также в collectBarrierSegments)
+    const visible = this.visibleSegmentIndices;
+    visible.length = 0;
     for (let i = 0; i < count; i += 1) {
       const a = this.ribbon[i];
-      const b = this.ribbon[(i + 1) % count];
-
       const centerIso = world2DToIso(a.center, camera, viewportCenter, a.elevation);
-      if (!isNearViewport(centerIso, width, height)) {
-        continue;
-      }
-
-      // Левая и правая нижние грани эстакады
-      for (const side of ['left', 'right'] as const) {
-        const p0Top = world2DToIso(a[side], camera, viewportCenter, a.elevation);
-        const p1Top = world2DToIso(b[side], camera, viewportCenter, b.elevation);
-        const p1Bot = world2DToIso(b[side], camera, viewportCenter, b.elevation - DECK_THICKNESS);
-        const p0Bot = world2DToIso(a[side], camera, viewportCenter, a.elevation - DECK_THICKNESS);
-
-        drawPolygon(
-          ctx,
-          [p0Top, p1Top, p1Bot, p0Bot],
-          this.theme.deckSideFill,
-          this.theme.deckSideStroke,
-          1,
-        );
+      if (isNearViewport(centerIso, width, height)) {
+        visible.push(i);
       }
     }
 
-    // 2. Полотно трассы + контрастная кромка безопасности
-    for (let i = 0; i < count; i += 1) {
+    if (visible.length === 0) {
+      return;
+    }
+
+    // 1. Все видимые боковины эстакады — единый path (1 fill + 1 stroke)
+    ctx.beginPath();
+    for (let v = 0; v < visible.length; v += 1) {
+      const i = visible[v];
       const a = this.ribbon[i];
       const b = this.ribbon[(i + 1) % count];
 
-      const centerIso = world2DToIso(a.center, camera, viewportCenter, a.elevation);
-      if (!isNearViewport(centerIso, width, height)) {
-        continue;
+      const l0Top = world2DToIso(a.left, camera, viewportCenter, a.elevation);
+      const l1Top = world2DToIso(b.left, camera, viewportCenter, b.elevation);
+      const l1Bot = world2DToIso(b.left, camera, viewportCenter, b.elevation - DECK_THICKNESS);
+      const l0Bot = world2DToIso(a.left, camera, viewportCenter, a.elevation - DECK_THICKNESS);
+      ctx.moveTo(l0Top.x, l0Top.y);
+      ctx.lineTo(l1Top.x, l1Top.y);
+      ctx.lineTo(l1Bot.x, l1Bot.y);
+      ctx.lineTo(l0Bot.x, l0Bot.y);
+      ctx.closePath();
+
+      const r0Top = world2DToIso(a.right, camera, viewportCenter, a.elevation);
+      const r1Top = world2DToIso(b.right, camera, viewportCenter, b.elevation);
+      const r1Bot = world2DToIso(b.right, camera, viewportCenter, b.elevation - DECK_THICKNESS);
+      const r0Bot = world2DToIso(a.right, camera, viewportCenter, a.elevation - DECK_THICKNESS);
+      ctx.moveTo(r0Top.x, r0Top.y);
+      ctx.lineTo(r1Top.x, r1Top.y);
+      ctx.lineTo(r1Bot.x, r1Bot.y);
+      ctx.lineTo(r0Bot.x, r0Bot.y);
+      ctx.closePath();
+    }
+    ctx.fillStyle = this.theme.deckSideFill;
+    ctx.fill();
+    ctx.strokeStyle = this.theme.deckSideStroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 2. Чётные и нечётные плиты асфальта — по 1 fill + 1 stroke на оттенок
+    ctx.strokeStyle = this.theme.asphaltStroke;
+    ctx.lineWidth = 0.6;
+    for (let parity = 0; parity <= 1; parity += 1) {
+      ctx.beginPath();
+      let hasPath = false;
+      for (let v = 0; v < visible.length; v += 1) {
+        const i = visible[v];
+        if ((i & 1) !== parity) {
+          continue;
+        }
+        const a = this.ribbon[i];
+        const b = this.ribbon[(i + 1) % count];
+        const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
+        const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
+        const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
+        const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
+        ctx.moveTo(aL.x, aL.y);
+        ctx.lineTo(aR.x, aR.y);
+        ctx.lineTo(bR.x, bR.y);
+        ctx.lineTo(bL.x, bL.y);
+        ctx.closePath();
+        hasPath = true;
       }
-
-      const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
-      const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
-      const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
-      const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
-
-      // Чередуем оттенок плит полотна для ощущения скорости и текстуры
-      const asphaltColor = i % 2 === 0 ? this.theme.asphaltEven : this.theme.asphaltOdd;
-      drawPolygon(ctx, [aL, aR, bR, bL], asphaltColor, this.theme.asphaltStroke, 0.6);
-
-      // Внутренние границы кромки безопасности
-      const curbColor = i % 2 === 0 ? this.theme.curbAccent : this.theme.curbDark;
-      const aLeftInner = world2DToIso(
-        {
-          x: a.left.x + a.rightNormal.x * CURB_WIDTH,
-          y: a.left.y + a.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        a.elevation,
-      );
-      const bLeftInner = world2DToIso(
-        {
-          x: b.left.x + b.rightNormal.x * CURB_WIDTH,
-          y: b.left.y + b.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        b.elevation,
-      );
-      drawPolygon(ctx, [aL, aLeftInner, bLeftInner, bL], curbColor);
-
-      const aRightInner = world2DToIso(
-        {
-          x: a.right.x - a.rightNormal.x * CURB_WIDTH,
-          y: a.right.y - a.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        a.elevation,
-      );
-      const bRightInner = world2DToIso(
-        {
-          x: b.right.x - b.rightNormal.x * CURB_WIDTH,
-          y: b.right.y - b.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        b.elevation,
-      );
-      drawPolygon(ctx, [aRightInner, aR, bR, bRightInner], curbColor);
-
-      // Прерывистая центральная разметка полотна (в цвете темы планеты)
-      if (i % 3 === 0) {
-        const c0 = world2DToIso(a.center, camera, viewportCenter, a.elevation);
-        const c1 = world2DToIso(b.center, camera, viewportCenter, b.elevation);
-        ctx.strokeStyle = this.theme.centerLineColor;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(c0.x, c0.y);
-        ctx.lineTo(c1.x, c1.y);
+      if (hasPath) {
+        ctx.fillStyle = parity === 0 ? this.theme.asphaltEven : this.theme.asphaltOdd;
+        ctx.fill();
         ctx.stroke();
       }
+    }
+
+    // 3. Чётные и нечётные сегменты кромки безопасности — по 1 fill на цвет
+    for (let parity = 0; parity <= 1; parity += 1) {
+      ctx.beginPath();
+      let hasPath = false;
+      for (let v = 0; v < visible.length; v += 1) {
+        const i = visible[v];
+        if ((i & 1) !== parity) {
+          continue;
+        }
+        const a = this.ribbon[i];
+        const b = this.ribbon[(i + 1) % count];
+
+        const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
+        const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
+        const aLeftInner = world2DToIso(
+          {
+            x: a.left.x + a.rightNormal.x * CURB_WIDTH,
+            y: a.left.y + a.rightNormal.y * CURB_WIDTH,
+          },
+          camera,
+          viewportCenter,
+          a.elevation,
+        );
+        const bLeftInner = world2DToIso(
+          {
+            x: b.left.x + b.rightNormal.x * CURB_WIDTH,
+            y: b.left.y + b.rightNormal.y * CURB_WIDTH,
+          },
+          camera,
+          viewportCenter,
+          b.elevation,
+        );
+        ctx.moveTo(aL.x, aL.y);
+        ctx.lineTo(aLeftInner.x, aLeftInner.y);
+        ctx.lineTo(bLeftInner.x, bLeftInner.y);
+        ctx.lineTo(bL.x, bL.y);
+        ctx.closePath();
+
+        const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
+        const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
+        const aRightInner = world2DToIso(
+          {
+            x: a.right.x - a.rightNormal.x * CURB_WIDTH,
+            y: a.right.y - a.rightNormal.y * CURB_WIDTH,
+          },
+          camera,
+          viewportCenter,
+          a.elevation,
+        );
+        const bRightInner = world2DToIso(
+          {
+            x: b.right.x - b.rightNormal.x * CURB_WIDTH,
+            y: b.right.y - b.rightNormal.y * CURB_WIDTH,
+          },
+          camera,
+          viewportCenter,
+          b.elevation,
+        );
+        ctx.moveTo(aRightInner.x, aRightInner.y);
+        ctx.lineTo(aR.x, aR.y);
+        ctx.lineTo(bR.x, bR.y);
+        ctx.lineTo(bRightInner.x, bRightInner.y);
+        ctx.closePath();
+        hasPath = true;
+      }
+      if (hasPath) {
+        ctx.fillStyle = parity === 0 ? this.theme.curbAccent : this.theme.curbDark;
+        ctx.fill();
+      }
+    }
+
+    // 4. Прерывистая центральная разметка — единый beginPath() + stroke()
+    ctx.strokeStyle = this.theme.centerLineColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    let hasCenterLine = false;
+    for (let v = 0; v < visible.length; v += 1) {
+      const i = visible[v];
+      if (i % 3 !== 0) {
+        continue;
+      }
+      const a = this.ribbon[i];
+      const b = this.ribbon[(i + 1) % count];
+      const c0 = world2DToIso(a.center, camera, viewportCenter, a.elevation);
+      const c1 = world2DToIso(b.center, camera, viewportCenter, b.elevation);
+      ctx.moveTo(c0.x, c0.y);
+      ctx.lineTo(c1.x, c1.y);
+      hasCenterLine = true;
+    }
+    if (hasCenterLine) {
+      ctx.stroke();
     }
   }
 
@@ -390,9 +605,16 @@ export class TrackRenderer {
     ctx: CanvasRenderingContext2D,
     camera: Vec2,
     viewportCenter: Vec2,
+    width: number,
+    height: number,
   ): void {
     const startNode = this.ribbon[0];
     if (!startNode) {
+      return;
+    }
+
+    const startIso = world2DToIso(startNode.center, camera, viewportCenter, startNode.elevation);
+    if (!isNearViewport(startIso, width, height)) {
       return;
     }
 
@@ -586,117 +808,121 @@ export class TrackRenderer {
   }
 
   /**
-   * Добавляет сегменты шипастых отбойников в очередь сортировки по глубине.
+   * Добавляет видимые сегменты шипастых отбойников в очередь сортировки по глубине (без аллокации замыканий).
    */
-  private collectBarrierSegments(
-    queue: DepthRenderable[],
-    ctx: CanvasRenderingContext2D,
-    camera: Vec2,
-    viewportCenter: Vec2,
-    width: number,
-    height: number,
-  ): void {
+  private collectBarrierSegments(queue: DepthQueueEntry[]): void {
     const count = this.ribbon.length;
+    const visible = this.visibleSegmentIndices;
 
-    for (let i = 0; i < count; i += 1) {
+    for (let v = 0; v < visible.length; v += 1) {
+      const i = visible[v];
       const a = this.ribbon[i];
       const b = this.ribbon[(i + 1) % count];
-
-      const centerIso = world2DToIso(a.center, camera, viewportCenter, a.elevation);
-      if (!isNearViewport(centerIso, width, height)) {
-        continue;
-      }
 
       for (const side of [-1, 1] as const) {
         const innerA = side < 0 ? a.left : a.right;
         const innerB = side < 0 ? b.left : b.right;
-        const outerA: Vec2 = {
-          x: innerA.x + a.rightNormal.x * side * BARRIER_THICKNESS,
-          y: innerA.y + a.rightNormal.y * side * BARRIER_THICKNESS,
-        };
-        const outerB: Vec2 = {
-          x: innerB.x + b.rightNormal.x * side * BARRIER_THICKNESS,
-          y: innerB.y + b.rightNormal.y * side * BARRIER_THICKNESS,
-        };
+        const outerAX = innerA.x + a.rightNormal.x * side * BARRIER_THICKNESS;
+        const outerAY = innerA.y + a.rightNormal.y * side * BARRIER_THICKNESS;
+        const outerBX = innerB.x + b.rightNormal.x * side * BARRIER_THICKNESS;
+        const outerBY = innerB.y + b.rightNormal.y * side * BARRIER_THICKNESS;
 
-        const midX = (innerA.x + innerB.x + outerA.x + outerB.x) * 0.25;
-        const midY = (innerA.y + innerB.y + outerA.y + outerB.y) * 0.25;
-        const depth = isoDepth({ x: midX, y: midY });
-        const hasSpike = i % 2 === 0;
+        const midX = (innerA.x + innerB.x + outerAX + outerBX) * 0.25;
+        const midY = (innerA.y + innerB.y + outerAY + outerBY) * 0.25;
 
         queue.push({
-          depth,
-          draw: () => {
-            const b0 = world2DToIso(innerA, camera, viewportCenter, a.elevation);
-            const b1 = world2DToIso(innerB, camera, viewportCenter, b.elevation);
-            const t0 = world2DToIso(innerA, camera, viewportCenter, a.elevation + BARRIER_HEIGHT);
-            const t1 = world2DToIso(innerB, camera, viewportCenter, b.elevation + BARRIER_HEIGHT);
-            const ot0 = world2DToIso(outerA, camera, viewportCenter, a.elevation + BARRIER_HEIGHT);
-            const ot1 = world2DToIso(outerB, camera, viewportCenter, b.elevation + BARRIER_HEIGHT);
-            const ob0 = world2DToIso(outerA, camera, viewportCenter, a.elevation);
-            const ob1 = world2DToIso(outerB, camera, viewportCenter, b.elevation);
-
-            // Внешняя и внутренняя стенки металлического отбойника в правильном порядке глубины
-            const innerDepth = isoDepth({
-              x: (innerA.x + innerB.x) * 0.5,
-              y: (innerA.y + innerB.y) * 0.5,
-            });
-            const outerDepth = isoDepth({
-              x: (outerA.x + outerB.x) * 0.5,
-              y: (outerA.y + outerB.y) * 0.5,
-            });
-
-            if (outerDepth <= innerDepth) {
-              drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
-              drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
-            } else {
-              drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
-              drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
-            }
-            // Верхняя грань отбойника
-            drawPolygon(ctx, [t0, t1, ot1, ot0], this.theme.barrierTop, '#221e24', 1);
-
-            // Стальные шипы, направленные внутрь трассы (знаковая деталь Rock n' Roll Racing)
-            if (hasSpike) {
-              const spikeBaseX = (innerA.x + innerB.x) * 0.5;
-              const spikeBaseY = (innerA.y + innerB.y) * 0.5;
-              const spikeZ = (a.elevation + b.elevation) * 0.5 + BARRIER_HEIGHT * 0.62;
-              const spikeTipX = spikeBaseX - a.rightNormal.x * side * 12;
-              const spikeTipY = spikeBaseY - a.rightNormal.y * side * 12;
-
-              const baseUp = world2DToIso({ x: spikeBaseX, y: spikeBaseY }, camera, viewportCenter, spikeZ + 4);
-              const baseDown = world2DToIso({ x: spikeBaseX, y: spikeBaseY }, camera, viewportCenter, spikeZ - 4);
-              const tip = world2DToIso({ x: spikeTipX, y: spikeTipY }, camera, viewportCenter, spikeZ);
-
-              drawPolygon(ctx, [baseUp, tip, baseDown], '#cfd4de', '#2d3038', 0.9);
-            }
-          },
+          kind: 'barrier',
+          depth: midX + midY,
+          segmentIndex: i,
+          side,
         });
       }
     }
   }
 
+  private renderBarrierSegment(
+    ctx: CanvasRenderingContext2D,
+    segmentIndex: number,
+    side: -1 | 1,
+    camera: Vec2,
+    viewportCenter: Vec2,
+  ): void {
+    const count = this.ribbon.length;
+    const a = this.ribbon[segmentIndex];
+    const b = this.ribbon[(segmentIndex + 1) % count];
+
+    const innerA = side < 0 ? a.left : a.right;
+    const innerB = side < 0 ? b.left : b.right;
+    const outerA: Vec2 = {
+      x: innerA.x + a.rightNormal.x * side * BARRIER_THICKNESS,
+      y: innerA.y + a.rightNormal.y * side * BARRIER_THICKNESS,
+    };
+    const outerB: Vec2 = {
+      x: innerB.x + b.rightNormal.x * side * BARRIER_THICKNESS,
+      y: innerB.y + b.rightNormal.y * side * BARRIER_THICKNESS,
+    };
+
+    const b0 = world2DToIso(innerA, camera, viewportCenter, a.elevation);
+    const b1 = world2DToIso(innerB, camera, viewportCenter, b.elevation);
+    const t0 = world2DToIso(innerA, camera, viewportCenter, a.elevation + BARRIER_HEIGHT);
+    const t1 = world2DToIso(innerB, camera, viewportCenter, b.elevation + BARRIER_HEIGHT);
+    const ot0 = world2DToIso(outerA, camera, viewportCenter, a.elevation + BARRIER_HEIGHT);
+    const ot1 = world2DToIso(outerB, camera, viewportCenter, b.elevation + BARRIER_HEIGHT);
+    const ob0 = world2DToIso(outerA, camera, viewportCenter, a.elevation);
+    const ob1 = world2DToIso(outerB, camera, viewportCenter, b.elevation);
+
+    // Внешняя и внутренняя стенки металлического отбойника в правильном порядке глубины
+    const innerDepth = (innerA.x + innerB.x + innerA.y + innerB.y) * 0.5;
+    const outerDepth = (outerA.x + outerB.x + outerA.y + outerB.y) * 0.5;
+
+    if (outerDepth <= innerDepth) {
+      drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
+      drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
+    } else {
+      drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
+      drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
+    }
+    // Верхняя грань отбойника
+    drawPolygon(ctx, [t0, t1, ot1, ot0], this.theme.barrierTop, '#221e24', 1);
+
+    // Стальные шипы, направленные внутрь трассы (знаковая деталь Rock n' Roll Racing)
+    if (segmentIndex % 2 === 0) {
+      const spikeBaseX = (innerA.x + innerB.x) * 0.5;
+      const spikeBaseY = (innerA.y + innerB.y) * 0.5;
+      const spikeZ = (a.elevation + b.elevation) * 0.5 + BARRIER_HEIGHT * 0.62;
+      const spikeTipX = spikeBaseX - a.rightNormal.x * side * 12;
+      const spikeTipY = spikeBaseY - a.rightNormal.y * side * 12;
+
+      const baseUp = world2DToIso({ x: spikeBaseX, y: spikeBaseY }, camera, viewportCenter, spikeZ + 4);
+      const baseDown = world2DToIso({ x: spikeBaseX, y: spikeBaseY }, camera, viewportCenter, spikeZ - 4);
+      const tip = world2DToIso({ x: spikeTipX, y: spikeTipY }, camera, viewportCenter, spikeZ);
+
+      drawPolygon(ctx, [baseUp, tip, baseDown], '#cfd4de', '#2d3038', 0.9);
+    }
+  }
+
   /**
-   * Добавляет индустриальные пропсы (факелы, бочки, трубы, турели) в очередь глубины.
+   * Добавляет индустриальные пропсы (факелы, бочки, трубы, турели) в очередь глубины (без замыканий).
    */
   private collectProps(
-    queue: DepthRenderable[],
-    ctx: CanvasRenderingContext2D,
+    queue: DepthQueueEntry[],
     camera: Vec2,
     viewportCenter: Vec2,
     width: number,
     height: number,
-    timeSec: number,
   ): void {
-    for (const prop of this.track.props) {
+    for (let i = 0; i < this.track.props.length; i += 1) {
+      const prop = this.track.props[i];
       const screen = worldToIso(prop.pos, camera, viewportCenter);
       if (!isNearViewport(screen, width, height)) {
         continue;
       }
 
       queue.push({
+        kind: 'prop',
         depth: isoDepth(prop.pos),
-        draw: () => this.renderProp(ctx, prop, screen, timeSec),
+        prop,
+        screen,
       });
     }
   }

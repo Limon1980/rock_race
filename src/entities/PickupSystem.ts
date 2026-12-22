@@ -16,7 +16,15 @@ export {
   respawnPickupsForLap,
 };
 
+const PICKUP_CULL_MARGIN = 64;
 const pickupGlowCache = new Map<PickupKind, HTMLCanvasElement>();
+
+/**
+ * Сбрасывает модульный offscreen-кэш ореолов свечения пикапов (при потере/восстановлении Canvas).
+ */
+export function invalidatePickupGlowCache(): void {
+  pickupGlowCache.clear();
+}
 
 /**
  * Лениво создаёт кэшированный offscreen-спрайт 64×64 для ореола свечения пикапа.
@@ -101,6 +109,14 @@ export function renderPickup(
   const hoverZ = 10 + Math.sin(phase) * 4;
 
   const shadow = world2DToIso(pickup.pos, camera, viewportCenter, 0);
+  if (
+    shadow.x < -PICKUP_CULL_MARGIN ||
+    shadow.x > ctx.canvas.width + PICKUP_CULL_MARGIN ||
+    shadow.y < -PICKUP_CULL_MARGIN ||
+    shadow.y > ctx.canvas.height + PICKUP_CULL_MARGIN
+  ) {
+    return;
+  }
   const center = worldToIso(
     { x: pickup.pos.x, y: pickup.pos.y, z: hoverZ },
     camera,

@@ -141,6 +141,7 @@ export class GarageScreen {
   private rivetSprite: HTMLCanvasElement | null = null;
   private gradCache = new Map<string, CanvasGradient>();
   private gradCacheCtx: CanvasRenderingContext2D | null = null;
+  private renderingStaticBg = false;
 
   // Контекст возврата в онлайн-лобби (null = обычный режим карьеры)
   private onlineLobbyContext: GarageLobbyReturnContext | null = null;
@@ -629,7 +630,12 @@ export class GarageScreen {
       return null;
     }
 
-    this.renderStaticLayer(bgCtx, this.canvasWidth, this.canvasHeight);
+    this.renderingStaticBg = true;
+    try {
+      this.renderStaticLayer(bgCtx, this.canvasWidth, this.canvasHeight);
+    } finally {
+      this.renderingStaticBg = false;
+    }
     this.staticBgCanvas = canvas;
     return canvas;
   }
@@ -980,30 +986,37 @@ export class GarageScreen {
     cy: number,
     radius: number,
   ): void {
-    const sprite = this.ensureRivetSprite();
-    if (sprite) {
-      // Масштабируем предрендеренный спрайт 24×24 (радиус шляпки в спрайте = 8.5)
-      const scale = radius / 8.5;
-      const drawSize = sprite.width * scale;
-      ctx.drawImage(sprite, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
-      return;
+    // На статическом фоне (1 раз за сессию) используем детализированный спрайт заклёпки
+    if (this.renderingStaticBg) {
+      const sprite = this.ensureRivetSprite();
+      if (sprite) {
+        const scale = radius / 8.5;
+        const drawSize = sprite.width * scale;
+        ctx.drawImage(sprite, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
+        return;
+      }
     }
 
-    // Безопасный fallback без градиента, если offscreen-контекст недоступен
+    // Для динамических панелей/кнопок — лёгкая 2-слойная векторная заклёпка + 1px блик
+    // (0 CanvasGradient и 0 дробных drawImage на кадр)
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
     ctx.beginPath();
-    ctx.arc(cx + 0.6, cy + 0.8, radius + 0.6, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.arc(cx + 0.5, cy + 0.7, radius + 0.55, 0, Math.PI * 2);
     ctx.fill();
 
+    ctx.fillStyle = '#94a3b8';
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = '#94a3b8';
     ctx.fill();
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 0.9;
-    ctx.stroke();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(cx - radius * 0.45, cy - radius * 0.45, 1.1, 1.1);
   }
 
+  /**
+   * Рисует диагональную жёлто-чёрную полосу безопасности без ctx.clip(),
+   * аналитически обрезая каждую наклонную полосу по горизонтальным границам [x, x + w].
+   */
   private drawHazardStripe(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -1012,26 +1025,86 @@ export class GarageScreen {
     h: number,
     stripeWidth = 8,
   ): void {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y, w, h);
-    ctx.clip();
+    if (w <= 0 || h <= 0) {
+      return;
+    }
 
     ctx.fillStyle = '#18181b';
     ctx.fillRect(x, y, w, h);
 
-    ctx.fillStyle = '#eab308';
+    const xMin = x;
+    const xMax = x + w;
+    const yTop = y;
+    const yBot = y + h;
     const step = stripeWidth * 2;
-    for (let sx = x - h; sx < x + w + h; sx += step) {
-      ctx.beginPath();
-      ctx.moveTo(sx, y + h);
-      ctx.lineTo(sx + stripeWidth, y + h);
-      ctx.lineTo(sx + stripeWidth + h, y);
-      ctx.lineTo(sx + h, y);
-      ctx.closePath();
-      ctx.fill();
+
+    // Отсечение выпуклого полигона по вертикальной границе (Sutherland-Hodgman)
+    const clipVertical = (
+      pts: Vec2[],
+      bound: number,
+      keepRight: boolean,
+    ): Vec2[] => {
+      const out: Vec2[] = [];
+      const len = pts.length;
+      if (len === 0) {
+        return out;
+      }
+      for (let i = 0; i < len; i += 1) {
+        const a = pts[i];
+        const b = pts[(i + 1) % len];
+        const aIn = keepRight ? a.x >= bound : a.x <= bound;
+        const bIn = keepRight ? b.x >= bound : b.x <= bound;
+        if (aIn) {
+          out.push(a);
+        }
+        if (aIn !== bIn) {
+          const dx = b.x - a.x;
+          const t = Math.abs(dx) > 1e-6 ? (bound - a.x) / dx : 0;
+          out.push({ x: bound, y: a.y + (b.y - a.y) * t });
+        }
+      }
+      return out;
+    };
+
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath();
+    for (let sx = xMin - h; sx < xMax; sx += step) {
+      const rightMost = sx + stripeWidth + h;
+      if (rightMost <= xMin) {
+        continue;
+      }
+
+      if (sx >= xMin && rightMost <= xMax) {
+        // Полоса полностью внутри [xMin, xMax] — быстрая ветка без отсечения
+        ctx.moveTo(sx, yBot);
+        ctx.lineTo(sx + stripeWidth, yBot);
+        ctx.lineTo(rightMost, yTop);
+        ctx.lineTo(sx + h, yTop);
+        ctx.closePath();
+        continue;
+      }
+
+      let poly: Vec2[] = [
+        { x: sx, y: yBot },
+        { x: sx + stripeWidth, y: yBot },
+        { x: rightMost, y: yTop },
+        { x: sx + h, y: yTop },
+      ];
+      if (sx < xMin) {
+        poly = clipVertical(poly, xMin, true);
+      }
+      if (rightMost > xMax) {
+        poly = clipVertical(poly, xMax, false);
+      }
+      if (poly.length >= 3) {
+        ctx.moveTo(poly[0].x, poly[0].y);
+        for (let k = 1; k < poly.length; k += 1) {
+          ctx.lineTo(poly[k].x, poly[k].y);
+        }
+        ctx.closePath();
+      }
     }
-    ctx.restore();
+    ctx.fill();
   }
 
   private drawMetallicButton(

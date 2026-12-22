@@ -15,6 +15,9 @@ export class SfxSynth {
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
   private engineStarted = false;
+  private lastEngineUpdateTime = -Infinity;
+  private lastEngineNitro = false;
+  private lastEngineAirborne = false;
 
   constructor(ctx: AudioContext, output: AudioNode) {
     this.ctx = ctx;
@@ -102,10 +105,31 @@ export class SfxSynth {
     const clamped = Number.isFinite(speedRatio) ? Math.max(0, Math.min(1.5, speedRatio)) : 0;
     const now = this.ctx.currentTime;
 
+    // Троттлинг до ~20 Гц (45 мс), если не сменились флаги нитро или полёта
+    if (
+      now - this.lastEngineUpdateTime < 0.045 &&
+      isNitro === this.lastEngineNitro &&
+      isAirborne === this.lastEngineAirborne
+    ) {
+      return;
+    }
+    this.lastEngineUpdateTime = now;
+    this.lastEngineNitro = isNitro;
+    this.lastEngineAirborne = isAirborne;
+
     // Обороты двигателя: холостой ход ~56 Гц, максималка ~175 Гц, нитро и воздух поднимают тон
     const baseFreq = 56 + clamped * 116 + (isNitro ? 36 : 0) + (isAirborne ? 18 : 0);
     const cutoff = 280 + clamped * 1050 + (isNitro ? 820 : 0);
     const targetGain = 0.065 + Math.min(1, clamped) * 0.075 + (isNitro ? 0.03 : 0);
+
+    try {
+      this.engineOsc.frequency.cancelScheduledValues(now);
+      this.engineSubOsc.frequency.cancelScheduledValues(now);
+      this.engineFilter.frequency.cancelScheduledValues(now);
+      this.engineGain.gain.cancelScheduledValues(now);
+    } catch {
+      // Безопасный fallback для браузеров с ограничениями автоматизации AudioParam
+    }
 
     this.engineOsc.frequency.setTargetAtTime(baseFreq, now, 0.045);
     this.engineSubOsc.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.045);
@@ -117,6 +141,7 @@ export class SfxSynth {
    * Плавно заглушает звук двигателя без щелчков.
    */
   public stopEngine(): void {
+    this.lastEngineUpdateTime = -Infinity;
     if (!this.engineGain) {
       return;
     }

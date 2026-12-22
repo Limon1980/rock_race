@@ -62,6 +62,11 @@ export class AudioEngine {
    * а также повторяет отложенный запуск MP3-плеера после блокировки автоплея.
    */
   public unlock(): void {
+    // Быстрый выход: AudioContext уже активен и нет отложенного старта MP3 (исключает спам на удержании клавиш)
+    if (this.ctx !== null && this.ctx.state === 'running' && !this.musicPlayer.hasPendingPlay()) {
+      return;
+    }
+
     if (!this.unavailable && !this.ctx) {
       try {
         const AudioCtxCtor =

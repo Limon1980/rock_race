@@ -47,12 +47,11 @@ import {
   initRaceProgress,
   updateRaceProgress,
 } from './core/RaceProgress.ts';
-import { isoDepth } from './tracks/isoProjection.ts';
-import { TrackRenderer, type DepthRenderable } from './tracks/TrackRenderer.ts';
+import { TrackRenderer, invalidateTrackGlowCache } from './tracks/TrackRenderer.ts';
 import { stepCarPhysics } from './physics/carPhysics.ts';
 import { resolveCarCollisions } from './physics/carCollisions.ts';
 import { createRaceCars } from './entities/CarFactory.ts';
-import { renderCar } from './entities/CarRenderer.ts';
+import { invalidateCarRendererCache, renderCar } from './entities/CarRenderer.ts';
 import { BotAIController } from './entities/botAI.ts';
 import {
   applyWallSpikeDamage,
@@ -75,11 +74,14 @@ import {
 } from './entities/ProjectileSystem.ts';
 import {
   createPickupsForTrack,
+  invalidatePickupGlowCache,
   renderPickup,
   respawnPickupsForLap,
   updatePickups,
 } from './entities/PickupSystem.ts';
 import { RaceHudRenderer, type TrackToastState } from './ui/RaceHudRenderer.ts';
+import { invalidateAmmoIconCache } from './ui/AmmoIconRenderer.ts';
+import { invalidateHeroPortraitCache } from './ui/HeroPortraitRenderer.ts';
 import { TitleScreen } from './ui/TitleScreen.ts';
 import { HeroSelectScreen } from './ui/HeroSelectScreen.ts';
 import { GarageScreen, type GarageActionResult } from './ui/GarageScreen.ts';
@@ -109,6 +111,12 @@ const GO_BANNER_DURATION = 0.75;
 const FINISH_DELAY_SEC = 1.0;
 const FINISH_SLOWMO_SCALE = 0.35;
 const TRACK_TOAST_DURATION_SEC = 2.4;
+
+// Параметры self-healing восстановления Canvas 2D при потере GPU-контекста
+const CONTEXT_LOST_RECREATE_DELAY_MS = 1200;
+const CANVAS_RECREATE_COOLDOWN_MS = 3000;
+const CANVAS_MAX_RECREATE_ATTEMPTS = 5;
+const CANVAS_HEALTHY_RESET_MS = 10000;
 
 /**
  * Нейтральное управление для плавного выката машины игрока после пересечения финишной черты.
@@ -279,20 +287,28 @@ function handleBuyAmmo(
  * ChampionshipManager, StateMachine и GameLoop.
  */
 function bootstrap(): void {
-  const canvas = document.getElementById('game-canvas');
-  if (!(canvas instanceof HTMLCanvasElement)) {
+  const initialCanvas = document.getElementById('game-canvas');
+  if (!(initialCanvas instanceof HTMLCanvasElement)) {
     throw new Error('Не найден элемент <canvas id="game-canvas"> в index.html');
   }
 
+  let canvas: HTMLCanvasElement = initialCanvas;
   canvas.width = CANVAS_WIDTH;
   canvas.height = CANVAS_HEIGHT;
 
-  const ctx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
-  if (!ctx) {
+  // Стандартный 2D-контекст без { alpha: false } исключает форматный конфликт с RGBA offscreen-кэшами
+  const initialCtx = canvas.getContext('2d');
+  if (!initialCtx) {
     throw new Error('Браузер не поддерживает 2D-контекст HTML5 Canvas');
   }
+  let ctx: CanvasRenderingContext2D = initialCtx;
 
-  let isContextLost = false;
+  let contextLostFlag = false;
+  let simulatedContextLoss = false;
+  let contextLostSinceMs: number | null = null;
+  let lastRecreateAttemptMs = -Infinity;
+  let recreateAttempts = 0;
+  let healthyRenderSinceMs: number | null = null;
 
   const input = new InputManager(window);
   input.attachCanvas(canvas, CANVAS_WIDTH, CANVAS_HEIGHT);
@@ -309,8 +325,11 @@ function bootstrap(): void {
 
   const audio = new AudioEngine(initialProfile.soundMuted);
 
-  // Ленивая разблокировка AudioContext по первому жесту пользователя
-  const handleUserGesture = (): void => {
+  // Ленивая разблокировка AudioContext по первому жесту пользователя (игнорируем автоповтор клавиш)
+  const handleUserGesture = (event: Event): void => {
+    if (event instanceof KeyboardEvent && event.repeat) {
+      return;
+    }
     audio.unlock();
   };
   window.addEventListener('keydown', handleUserGesture, { passive: true });
@@ -1238,37 +1257,6 @@ function bootstrap(): void {
         y: viewportCenter.y + shakeY,
       };
 
-      // Собираем пикапы, снаряды и воздушные частицы в общую очередь сортировки глубины
-      const depthItems: DepthRenderable[] = [];
-
-      for (const pickup of race.pickups) {
-        if (pickup.active) {
-          depthItems.push({
-            depth: isoDepth(pickup.pos),
-            draw: () => renderPickup(context, pickup, race.cameraPos, renderCenter, race.elapsedTime),
-          });
-        }
-      }
-
-      for (const proj of race.projectiles) {
-        if (proj.active) {
-          const zBias = proj.kind === 'missile' ? 4 + proj.pos.z * 0.15 : -1;
-          depthItems.push({
-            depth: isoDepth(proj.pos) + zBias,
-            draw: () => renderProjectile(context, proj, race.cameraPos, renderCenter, race.elapsedTime),
-          });
-        }
-      }
-
-      for (const particle of race.particles) {
-        if (particle.kind !== 'skid') {
-          depthItems.push({
-            depth: isoDepth(particle.pos) + particle.pos.z * 0.15 + 2,
-            draw: () => renderParticle(context, particle, race.cameraPos, renderCenter),
-          });
-        }
-      }
-
       trackRenderer.render(
         context,
         race.cameraPos,
@@ -1278,7 +1266,12 @@ function bootstrap(): void {
         renderCar,
         {
           renderGroundLayer: (c, cam, center) => renderGroundSkids(c, race.particles, cam, center),
-          depthItems,
+          pickups: race.pickups,
+          renderPickupFn: renderPickup,
+          projectiles: race.projectiles,
+          renderProjectileFn: renderProjectile,
+          particles: race.particles,
+          renderParticleFn: renderParticle,
         },
       );
 
@@ -1304,18 +1297,100 @@ function bootstrap(): void {
     },
   });
 
-  // Защита от потери GPU-контекста Canvas (contextlost / contextrestored)
-  canvas.addEventListener('contextlost', (event) => {
-    event.preventDefault();
-    isContextLost = true;
-    console.warn('[Canvas] GPU context lost — pausing render');
-  });
-  canvas.addEventListener('contextrestored', () => {
-    isContextLost = false;
+  // Единая инвалидация всех 7 offscreen/градиентных кэшей при восстановлении или пересоздании Canvas
+  const invalidateAllRenderCaches = (): void => {
     trackRenderer?.invalidateCache();
     garageScreen.invalidateCache();
-    console.info('[Canvas] GPU context restored — resuming render');
-  });
+    invalidateTrackGlowCache();
+    invalidatePickupGlowCache();
+    invalidateCarRendererCache();
+    invalidateAmmoIconCache();
+    invalidateHeroPortraitCache();
+  };
+
+  const handleContextLost = (event: Event): void => {
+    contextLostFlag = true;
+    simulatedContextLoss = !event.isTrusted;
+    if (contextLostSinceMs === null) {
+      contextLostSinceMs = performance.now();
+    }
+    healthyRenderSinceMs = null;
+    console.warn('[Canvas] GPU context lost — waiting for restore or self-heal');
+  };
+
+  const handleContextRestored = (): void => {
+    contextLostFlag = false;
+    simulatedContextLoss = false;
+    contextLostSinceMs = null;
+    invalidateAllRenderCaches();
+    console.info('[Canvas] GPU context restored — caches invalidated, resuming render');
+  };
+
+  const attachCanvasContextListeners = (target: HTMLCanvasElement): void => {
+    target.addEventListener('contextlost', handleContextLost);
+    target.addEventListener('contextrestored', handleContextRestored);
+  };
+
+  const detachCanvasContextListeners = (target: HTMLCanvasElement): void => {
+    target.removeEventListener('contextlost', handleContextLost);
+    target.removeEventListener('contextrestored', handleContextRestored);
+  };
+
+  /**
+   * Автоматически пересоздаёт элемент <canvas> и 2D-контекст, если браузер не прислал contextrestored.
+   */
+  const recreateCanvas = (nowMs: number): boolean => {
+    if (
+      recreateAttempts >= CANVAS_MAX_RECREATE_ATTEMPTS ||
+      nowMs - lastRecreateAttemptMs < CANVAS_RECREATE_COOLDOWN_MS
+    ) {
+      return false;
+    }
+
+    lastRecreateAttemptMs = nowMs;
+    recreateAttempts += 1;
+
+    const oldCanvas = canvas;
+    detachCanvasContextListeners(oldCanvas);
+
+    const newCanvas = document.createElement('canvas');
+    newCanvas.id = 'game-canvas';
+    newCanvas.width = CANVAS_WIDTH;
+    newCanvas.height = CANVAS_HEIGHT;
+    const ariaLabel = oldCanvas.getAttribute('aria-label');
+    if (ariaLabel !== null) {
+      newCanvas.setAttribute('aria-label', ariaLabel);
+    }
+    if (oldCanvas.className) {
+      newCanvas.className = oldCanvas.className;
+    }
+
+    oldCanvas.replaceWith(newCanvas);
+
+    const newCtx = newCanvas.getContext('2d');
+    if (!newCtx) {
+      attachCanvasContextListeners(newCanvas);
+      canvas = newCanvas;
+      console.error('[Canvas] Failed to acquire 2D context on recreated canvas');
+      return false;
+    }
+
+    canvas = newCanvas;
+    ctx = newCtx;
+    input.attachCanvas(newCanvas, CANVAS_WIDTH, CANVAS_HEIGHT);
+    attachCanvasContextListeners(newCanvas);
+    invalidateAllRenderCaches();
+    contextLostFlag = false;
+    simulatedContextLoss = false;
+    contextLostSinceMs = null;
+    healthyRenderSinceMs = nowMs;
+    console.info(
+      `[Canvas] Self-healed canvas (attempt ${recreateAttempts}/${CANVAS_MAX_RECREATE_ATTEMPTS})`,
+    );
+    return true;
+  };
+
+  attachCanvasContextListeners(canvas);
 
   // Запуск с титульного экрана: Title -> SelectHero -> Garage -> Race -> RaceResults -> Garage
   stateMachine.start('Title');
@@ -1366,13 +1441,54 @@ function bootstrap(): void {
       input.flushJustPressed();
     },
     render: () => {
-      if (isContextLost) {
-        return;
+      const nowMs = performance.now();
+      const contextCurrentlyLost =
+        simulatedContextLoss ||
+        (typeof ctx.isContextLost === 'function' ? ctx.isContextLost() : contextLostFlag);
+
+      // Если событие contextlost приходило, но нативный контекст уже восстановлен — сразу возвращаем рендер
+      if (contextLostFlag && !contextCurrentlyLost) {
+        contextLostFlag = false;
+        simulatedContextLoss = false;
+        contextLostSinceMs = null;
+        invalidateAllRenderCaches();
       }
-      // Сбрасываем базовое состояние контекста, чтобы исключить утечку transform/alpha после сбоя
+
+      if (contextCurrentlyLost) {
+        healthyRenderSinceMs = null;
+        if (contextLostSinceMs === null) {
+          contextLostSinceMs = nowMs;
+        }
+        if (nowMs - contextLostSinceMs >= CONTEXT_LOST_RECREATE_DELAY_MS) {
+          const recovered = recreateCanvas(nowMs);
+          if (!recovered) {
+            return;
+          }
+        } else {
+          return;
+        }
+      }
+
+      if (healthyRenderSinceMs === null) {
+        healthyRenderSinceMs = nowMs;
+      } else if (recreateAttempts > 0 && nowMs - healthyRenderSinceMs >= CANVAS_HEALTHY_RESET_MS) {
+        recreateAttempts = 0;
+      }
+
+      // Сбрасываем базовое состояние контекста и защищаем стек save/restore + clip от утечек при ошибке
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = 1;
-      stateMachine.render(ctx);
+      ctx.save();
+      try {
+        stateMachine.render(ctx);
+      } catch (err) {
+        if (typeof ctx.reset === 'function') {
+          ctx.reset();
+        }
+        throw err;
+      } finally {
+        ctx.restore();
+      }
     },
   });
 

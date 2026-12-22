@@ -42,9 +42,87 @@ export const AMMO_VISUAL_PALETTES: Record<AmmoKey, AmmoVisualPalette> = {
   },
 };
 
+const ICON_SPRITE_SIZE = 48;
+const ICON_LOGICAL_SIZE = 30;
+const ICON_SPRITE_SCALE = ICON_SPRITE_SIZE / ICON_LOGICAL_SIZE;
+
+const ammoIconCache = new Map<AmmoKey, HTMLCanvasElement>();
+const upgradeIconCache = new Map<UpgradeKey, HTMLCanvasElement>();
+
+/**
+ * Сбрасывает кэш предрендеренных иконок боеприпасов и апгрейдов (при потере/восстановлении Canvas).
+ */
+export function invalidateAmmoIconCache(): void {
+  ammoIconCache.clear();
+  upgradeIconCache.clear();
+}
+
+function createIconSprite(drawFn: (ctx: CanvasRenderingContext2D) => void): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = ICON_SPRITE_SIZE;
+  canvas.height = ICON_SPRITE_SIZE;
+  const gCtx = canvas.getContext('2d');
+  if (!gCtx) {
+    return null;
+  }
+  gCtx.save();
+  gCtx.translate(ICON_SPRITE_SIZE * 0.5, ICON_SPRITE_SIZE * 0.5);
+  gCtx.scale(ICON_SPRITE_SCALE, ICON_SPRITE_SCALE);
+  drawFn(gCtx);
+  gCtx.restore();
+  return canvas;
+}
+
+function getAmmoIconSprite(kind: AmmoKey): HTMLCanvasElement | null {
+  const cached = ammoIconCache.get(kind);
+  if (cached) {
+    return cached;
+  }
+  const sprite = createIconSprite((gCtx) => {
+    if (kind === 'missiles') {
+      drawMissileIcon(gCtx);
+    } else if (kind === 'mines') {
+      drawMineIcon(gCtx);
+    } else if (kind === 'nitro') {
+      drawNitroIcon(gCtx);
+    } else {
+      drawJumpIcon(gCtx);
+    }
+  });
+  if (sprite) {
+    ammoIconCache.set(kind, sprite);
+  }
+  return sprite;
+}
+
+function getUpgradeIconSprite(kind: UpgradeKey): HTMLCanvasElement | null {
+  const cached = upgradeIconCache.get(kind);
+  if (cached) {
+    return cached;
+  }
+  const sprite = createIconSprite((gCtx) => {
+    if (kind === 'engine') {
+      drawEngineIcon(gCtx);
+    } else if (kind === 'tires') {
+      drawTiresIcon(gCtx);
+    } else if (kind === 'suspension') {
+      drawSuspensionIcon(gCtx);
+    } else {
+      drawArmorIcon(gCtx);
+    }
+  });
+  if (sprite) {
+    upgradeIconCache.set(kind, sprite);
+  }
+  return sprite;
+}
+
 /**
  * Рисует процедурную 16-битную иконку боеприпаса в точке (cx, cy) с масштабом scale.
- * Базовый размер иконки при scale = 1: ~24×24 пикселя.
+ * Использует предрендеренный offscreen-спрайт 48×48 (0 CanvasGradient на кадр).
  */
 export function drawAmmoIcon(
   ctx: CanvasRenderingContext2D,
@@ -53,6 +131,13 @@ export function drawAmmoIcon(
   cy: number,
   scale = 1,
 ): void {
+  const sprite = getAmmoIconSprite(kind);
+  if (sprite) {
+    const drawSize = ICON_LOGICAL_SIZE * scale;
+    ctx.drawImage(sprite, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
+    return;
+  }
+
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(scale, scale);
@@ -72,7 +157,7 @@ export function drawAmmoIcon(
 
 /**
  * Рисует процедурную индустриальную иконку узла апгрейда в точке (cx, cy) с масштабом scale.
- * Базовый размер иконки при scale = 1: ~20×20 пикселей.
+ * Использует предрендеренный offscreen-спрайт 48×48 (0 CanvasGradient на кадр).
  */
 export function drawUpgradeIcon(
   ctx: CanvasRenderingContext2D,
@@ -81,6 +166,13 @@ export function drawUpgradeIcon(
   cy: number,
   scale = 1,
 ): void {
+  const sprite = getUpgradeIconSprite(kind);
+  if (sprite) {
+    const drawSize = ICON_LOGICAL_SIZE * scale;
+    ctx.drawImage(sprite, cx - drawSize * 0.5, cy - drawSize * 0.5, drawSize, drawSize);
+    return;
+  }
+
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(scale, scale);
