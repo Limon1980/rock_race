@@ -10,7 +10,12 @@ import {
   createDraconisObsidianRing,
 } from './draconisTracks.ts';
 import { getPlanetById, getPlanetByIndex, PLANETS } from './planets.ts';
-import { isTrackClockwise, projectPointOnTrack } from './trackGeometry.ts';
+import {
+  analyzeTrackRibbonGeometry,
+  isTrackClockwise,
+  projectPointOnTrack,
+  TRACK_BARRIER_OFFSET,
+} from './trackGeometry.ts';
 
 export interface TrackCatalogEntry {
   id: string;
@@ -42,10 +47,10 @@ function createChemViRefineryLoop(): Track {
     { x: -540, y: -640, width: 236, elevation: 0 }, // 5: выход на скоростной север (трамплин 2)
     { x: 120, y: -660, width: 244, elevation: 0 },  // 6: северная прямая
     { x: 740, y: -600, width: 240, elevation: 0 },  // 7: северо-восточный поворот
-    { x: 1100, y: -240, width: 236, elevation: 0 }, // 8: вход в восточную S-шикану
-    { x: 840, y: 80, width: 212, elevation: 0 },    // 9: внутренняя перекладка S-шиканы
-    { x: 1080, y: 420, width: 246, elevation: 0 },  // 10: выход из шиканы (трамплин 3)
-    { x: 660, y: 590, width: 244, elevation: 0 },   // 11: финишная прямая
+    { x: 1120, y: -240, width: 236, elevation: 0 }, // 8: вход в восточную S-шикану
+    { x: 1070, y: 100, width: 214, elevation: 0 },  // 9: внутренняя перекладка S-шиканы (сглаженная)
+    { x: 970, y: 430, width: 244, elevation: 0 },   // 10: выход из шиканы (трамплин 3)
+    { x: 610, y: 590, width: 244, elevation: 0 },   // 11: финишная прямая
   ];
 
   return buildCircuitTrack({
@@ -83,9 +88,9 @@ function createChemViSmelterGauntlet(): Track {
     { x: -1080, y: 540, width: 260, elevation: 0 }, // 2: широкий юго-западный вираж
     { x: -1320, y: 120, width: 258, elevation: 0 }, // 3: западная дуга
     { x: -1200, y: -340, width: 248, elevation: 0 },// 4: северо-западный поворот
-    { x: -720, y: -580, width: 220, elevation: 0 }, // 5: вход во внутреннюю секцию
-    { x: -240, y: -260, width: 210, elevation: 0 }, // 6: техничная внутренняя шпилька
-    { x: 240, y: -620, width: 232, elevation: 0 },  // 7: выход на северную дугу
+    { x: -720, y: -580, width: 222, elevation: 0 }, // 5: вход во внутреннюю секцию
+    { x: -240, y: -340, width: 214, elevation: 0 }, // 6: техничная внутренняя шпилька (сглаженная)
+    { x: 240, y: -600, width: 232, elevation: 0 },  // 7: выход на северную дугу
     { x: 820, y: -580, width: 246, elevation: 0 },  // 8: северо-восточный прогон
     { x: 1240, y: -220, width: 260, elevation: 0 }, // 9: широкая восточная дуга
     { x: 1260, y: 260, width: 254, elevation: 0 },  // 10: юго-восточный дрифт
@@ -130,11 +135,11 @@ function createDraconisMagmaGorge(): Track {
     { x: 160, y: 640, width: 238, elevation: 0 },   // 0: старт/финиш
     { x: -440, y: 640, width: 236, elevation: 0 },  // 1: стартовая прямая
     { x: -1020, y: 520, width: 246, elevation: 0 }, // 2: юго-западная дуга
-    { x: -1160, y: 40, width: 208, elevation: 0 },  // 3: вход в ущелье
-    { x: -840, y: -220, width: 200, elevation: 0 }, // 4: узкий лавовый перешеек
-    { x: -1100, y: -620, width: 236, elevation: 0 },// 5: резкий выход на север
-    { x: -500, y: -740, width: 242, elevation: 0 }, // 6: северный прогон
-    { x: 140, y: -520, width: 210, elevation: 0 },  // 7: центральная перекладка
+    { x: -1180, y: 80, width: 212, elevation: 0 },  // 3: вход в ущелье
+    { x: -1120, y: -260, width: 204, elevation: 0 },// 4: узкий лавовый перешеек (сглаженный)
+    { x: -940, y: -610, width: 236, elevation: 0 }, // 5: выход на север
+    { x: -480, y: -740, width: 242, elevation: 0 }, // 6: северный прогон
+    { x: 140, y: -580, width: 212, elevation: 0 },  // 7: центральная перекладка (сглаженная)
     { x: 740, y: -680, width: 242, elevation: 0 },  // 8: северо-восточный гребень
     { x: 1160, y: -240, width: 248, elevation: 0 }, // 9: восточный вираж
     { x: 1080, y: 340, width: 212, elevation: 0 },  // 10: узкий спуск к финишу
@@ -266,15 +271,15 @@ function createNhoCryoChicane(): Track {
     { x: 180, y: 640, width: 246, elevation: 0 },   // 0: старт/финиш
     { x: -460, y: 640, width: 244, elevation: 0 },  // 1: стартовый прогон
     { x: -1060, y: 520, width: 254, elevation: 0 }, // 2: юго-западный вираж
-    { x: -1240, y: 60, width: 250, elevation: 0 },  // 3: вход в 1-ю S-перекладку
-    { x: -920, y: -220, width: 232, elevation: 0 }, // 4: апекс 1-й перекладки
-    { x: -1160, y: -620, width: 244, elevation: 0 },// 5: выход на север
-    { x: -540, y: -720, width: 246, elevation: 0 }, // 6: северная дуга
+    { x: -1260, y: 100, width: 248, elevation: 0 }, // 3: вход в 1-ю S-перекладку
+    { x: -1200, y: -260, width: 232, elevation: 0 },// 4: апекс 1-й перекладки (сглаженный)
+    { x: -990, y: -600, width: 244, elevation: 0 }, // 5: выход на север
+    { x: -520, y: -720, width: 246, elevation: 0 }, // 6: северная дуга
     { x: 180, y: -700, width: 242, elevation: 0 },  // 7: скоростной прогон
     { x: 860, y: -560, width: 248, elevation: 0 },  // 8: вход во 2-ю S-перекладку
-    { x: 1180, y: -120, width: 234, elevation: 0 }, // 9: восточная дуга
-    { x: 860, y: 220, width: 214, elevation: 0 },   // 10: суженный выход из шиканы
-    { x: 960, y: 580, width: 246, elevation: 0 },   // 11: выход на финишную прямую
+    { x: 1200, y: -140, width: 238, elevation: 0 }, // 9: восточная дуга
+    { x: 1050, y: 240, width: 220, elevation: 0 },  // 10: суженный выход из шиканы (сглаженный)
+    { x: 840, y: 580, width: 246, elevation: 0 },   // 11: выход на финишную прямую
   ];
 
   return buildCircuitTrack({
@@ -309,9 +314,9 @@ function createNhoFrostbiteRidge(): Track {
   const waypoints: ControlWaypoint[] = [
     { x: 240, y: 620, width: 246, elevation: 0 },   // 0: старт/финиш
     { x: -460, y: 620, width: 244, elevation: 0 },  // 1: длинный южный прогон
-    { x: -1160, y: 580, width: 248, elevation: 0 }, // 2: подход к западной шпильке
-    { x: -1460, y: 240, width: 262, elevation: 0 }, // 3: крутая западная шпилька
-    { x: -1120, y: -140, width: 246, elevation: 0 },// 4: выход из шпильки
+    { x: -1080, y: 580, width: 248, elevation: 0 }, // 2: подход к западной шпильке
+    { x: -1380, y: 220, width: 256, elevation: 0 }, // 3: западная шпилька (расширенный радиус)
+    { x: -1200, y: -180, width: 246, elevation: 0 },// 4: выход из шпильки
     { x: -640, y: -380, width: 236, elevation: 0 }, // 5: диагональный хребет
     { x: -160, y: -680, width: 240, elevation: 0 }, // 6: северный пик
     { x: 460, y: -740, width: 248, elevation: 0 },  // 7: скоростной верхний прогон
@@ -354,16 +359,16 @@ function createNhoPolarVortex(): Track {
     { x: 200, y: 720, width: 248, elevation: 0 },   // 0: старт/финиш
     { x: -460, y: 720, width: 246, elevation: 0 },  // 1: южная прямая
     { x: -1080, y: 620, width: 258, elevation: 0 }, // 2: широкий юго-запад
-    { x: -1400, y: 180, width: 244, elevation: 0 }, // 3: западный вход
-    { x: -1120, y: -160, width: 210, elevation: 0 },// 4: узкая ледяная перемычка
-    { x: -1360, y: -580, width: 248, elevation: 0 },// 5: северо-западный вираж
-    { x: -780, y: -820, width: 256, elevation: 0 }, // 6: верхняя дуга
-    { x: -120, y: -620, width: 212, elevation: 0 }, // 7: центральный узкий перелом
-    { x: 520, y: -800, width: 252, elevation: 0 },  // 8: северо-восточный гребень
-    { x: 1160, y: -600, width: 258, elevation: 0 }, // 9: широкий восточный заход
-    { x: 1400, y: -120, width: 242, elevation: 0 }, // 10: восточный прогон
-    { x: 1040, y: 200, width: 210, elevation: 0 },  // 11: узкая южная шпилька
-    { x: 1200, y: 600, width: 250, elevation: 0 },  // 12: финальный дрифт
+    { x: -1420, y: 180, width: 244, elevation: 0 }, // 3: западный вход
+    { x: -1340, y: -200, width: 214, elevation: 0 },// 4: узкая ледяная перемычка (сглаженная)
+    { x: -1190, y: -590, width: 246, elevation: 0 },// 5: северо-западный вираж
+    { x: -760, y: -820, width: 252, elevation: 0 }, // 6: верхняя дуга
+    { x: -120, y: -670, width: 216, elevation: 0 }, // 7: центральный узкий перелом (сглаженный)
+    { x: 520, y: -800, width: 250, elevation: 0 },  // 8: северо-восточный гребень
+    { x: 1160, y: -580, width: 254, elevation: 0 }, // 9: широкий восточный заход
+    { x: 1420, y: -120, width: 242, elevation: 0 }, // 10: восточный прогон
+    { x: 1240, y: 240, width: 214, elevation: 0 },  // 11: узкая южная шпилька (сглаженная)
+    { x: 1120, y: 590, width: 248, elevation: 0 },  // 12: финальный дрифт
     { x: 680, y: 720, width: 248, elevation: 0 },   // 13: финишная прямая
   ];
 
@@ -449,14 +454,14 @@ function createInfernoNeonOverdrive(): Track {
     { x: 180, y: 640, width: 238, elevation: 0 },   // 0: старт/финиш
     { x: -460, y: 640, width: 236, elevation: 0 },  // 1: стартовая прямая
     { x: -1060, y: 520, width: 242, elevation: 0 }, // 2: вход в западную шикану
-    { x: -1240, y: 60, width: 206, elevation: 0 },  // 3: узкая западная перекладка
-    { x: -880, y: -240, width: 202, elevation: 0 }, // 4: внутренняя узкая шикана
-    { x: -1120, y: -640, width: 238, elevation: 0 },// 5: северо-западный вираж
-    { x: -480, y: -740, width: 240, elevation: 0 }, // 6: верхний прогон
-    { x: 160, y: -480, width: 208, elevation: 0 },  // 7: центральная неоновая перекладка
+    { x: -1260, y: 100, width: 210, elevation: 0 }, // 3: узкая западная перекладка
+    { x: -1180, y: -270, width: 206, elevation: 0 },// 4: внутренняя узкая шикана (сглаженная)
+    { x: -970, y: -620, width: 238, elevation: 0 }, // 5: северо-западный вираж
+    { x: -460, y: -740, width: 240, elevation: 0 }, // 6: верхний прогон
+    { x: 160, y: -560, width: 210, elevation: 0 },  // 7: центральная неоновая перекладка (сглаженная)
     { x: 780, y: -680, width: 242, elevation: 0 },  // 8: северо-восточный пик
     { x: 1200, y: -220, width: 246, elevation: 0 }, // 9: восточная дуга
-    { x: 960, y: 260, width: 212, elevation: 0 },   // 10: узкий выход на финиш
+    { x: 1040, y: 260, width: 214, elevation: 0 },  // 10: узкий выход на финиш
     { x: 660, y: 620, width: 238, elevation: 0 },   // 11: финишная прямая
   ];
 
@@ -501,8 +506,8 @@ function createInfernoOrbitalReactor(): Track {
     { x: 1020, y: -680, width: 252, elevation: 0 }, // 8: северо-восточный вираж
     { x: 1440, y: -240, width: 254, elevation: 0 }, // 9: восточный прогон
     { x: 1360, y: 300, width: 248, elevation: 0 },  // 10: юго-восточный поворот (трамплин 4)
-    { x: 960, y: 500, width: 226, elevation: 0 },   // 11: внутренний излом
-    { x: 760, y: 740, width: 246, elevation: 0 },   // 12: подход к финишу
+    { x: 1080, y: 580, width: 230, elevation: 0 },  // 11: внутренний излом (сглаженный)
+    { x: 760, y: 730, width: 246, elevation: 0 },   // 12: подход к финишу
     { x: 480, y: 740, width: 246, elevation: 0 },   // 13: финишная прямая
   ];
 
@@ -542,11 +547,11 @@ function createInfernoFinalHorizon(): Track {
     { x: -520, y: 780, width: 242, elevation: 0 },  // 1: стартовая прямая (трамплин 1)
     { x: -1220, y: 680, width: 252, elevation: 0 }, // 2: юго-западная дуга
     { x: -1560, y: 200, width: 244, elevation: 0 }, // 3: западный прогон (трамплин 2)
-    { x: -1260, y: -180, width: 204, elevation: 0 },// 4: узкий западный перелом
-    { x: -1480, y: -640, width: 246, elevation: 0 },// 5: северо-западная шпилька
-    { x: -860, y: -880, width: 248, elevation: 0 }, // 6: верхняя скоростная прямая (трамплин 3)
+    { x: -1470, y: -220, width: 208, elevation: 0 },// 4: узкий западный перелом (сглаженный)
+    { x: -1320, y: -620, width: 246, elevation: 0 },// 5: северо-западная шпилька
+    { x: -840, y: -880, width: 248, elevation: 0 }, // 6: верхняя скоростная прямая (трамплин 3)
     { x: -100, y: -840, width: 236, elevation: 0 }, // 7: северный перегон
-    { x: 460, y: -560, width: 204, elevation: 0 },  // 8: узкая внутренняя перекладка
+    { x: 460, y: -620, width: 208, elevation: 0 },  // 8: узкая внутренняя перекладка (сглаженная)
     { x: 1120, y: -760, width: 248, elevation: 0 }, // 9: северо-восточный пик
     { x: 1540, y: -260, width: 254, elevation: 0 }, // 10: восточная дуга (трамплин 4)
     { x: 1460, y: 340, width: 244, elevation: 0 },  // 11: юго-восточный вираж
@@ -852,6 +857,35 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       issues.push({
         trackId: track.id,
         reason: `Наложение/слишком близкие ветви полотна (узлы ${worstPair}, запас ${worstMargin.toFixed(1)})`,
+      });
+    }
+
+    // Проверка локальной плавности поворотов, отсутствия заломов и самопересечений кромок (с учётом отбойника)
+    const ribbonMetrics = analyzeTrackRibbonGeometry(track.centerline, TRACK_BARRIER_OFFSET);
+    if (ribbonMetrics.minEdgeProj < 0.2) {
+      issues.push({
+        trackId: track.id,
+        reason: `Залом/сжатие кромки (${ribbonMetrics.minEdgeProjSide}, узел ${ribbonMetrics.minEdgeProjNode}, edgeProj=${ribbonMetrics.minEdgeProj.toFixed(3)} < 0.20, folds=${ribbonMetrics.foldCount})`,
+      });
+    }
+    if (ribbonMetrics.minCurvatureRatio < 1.35) {
+      issues.push({
+        trackId: track.id,
+        reason: `Слишком малый радиус кривизны (узел ${ribbonMetrics.minCurvatureNode}, R/halfWidth=${ribbonMetrics.minCurvatureRatio.toFixed(2)} < 1.35)`,
+      });
+    }
+    if (ribbonMetrics.leftSelfIntersections > 0) {
+      const pair = ribbonMetrics.firstLeftIntersection?.join('-') ?? '?';
+      issues.push({
+        trackId: track.id,
+        reason: `Самопересечение левой кромки/отбойника (${ribbonMetrics.leftSelfIntersections} шт., первая пара сегментов ${pair})`,
+      });
+    }
+    if (ribbonMetrics.rightSelfIntersections > 0) {
+      const pair = ribbonMetrics.firstRightIntersection?.join('-') ?? '?';
+      issues.push({
+        trackId: track.id,
+        reason: `Самопересечение правой кромки/отбойника (${ribbonMetrics.rightSelfIntersections} шт., первая пара сегментов ${pair})`,
       });
     }
 

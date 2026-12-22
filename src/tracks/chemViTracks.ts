@@ -53,22 +53,42 @@ const DEFAULT_TRACK_WIDTH = 240;
 const SPLINE_SUBDIVISIONS = 10;
 
 /**
- * Вычисляет точку на замкнутом сплайне Catmull-Rom для плавной кольцевой трассы.
+ * Линейная интерполяция значения на узловом интервале [ta, tb] с защитой от деления на ноль.
  */
-function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
-  const t2 = t * t;
-  const t3 = t2 * t;
-  return (
-    0.5 *
-    (2 * p1 +
-      (-p0 + p2) * t +
-      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
-  );
+function lerpKnot(va: number, vb: number, ta: number, tb: number, t: number): number {
+  const denom = tb - ta;
+  if (Math.abs(denom) < 1e-6) {
+    return va;
+  }
+  return ((tb - t) * va + (t - ta) * vb) / denom;
 }
 
 /**
- * Генерирует замкнутую осевую линию трассы по набору контрольных точек.
+ * Вычисляет значение центрипетального сплайна Catmull-Rom (алгоритм Barry-Goldman)
+ * по узловым параметрам [t0, t1, t2, t3] в точке t ∈ [t1, t2].
+ */
+function evalCentripetalCatmullRom(
+  v0: number,
+  v1: number,
+  v2: number,
+  v3: number,
+  t0: number,
+  t1: number,
+  t2: number,
+  t3: number,
+  t: number,
+): number {
+  const a1 = lerpKnot(v0, v1, t0, t1, t);
+  const a2 = lerpKnot(v1, v2, t1, t2, t);
+  const a3 = lerpKnot(v2, v3, t2, t3, t);
+  const b1 = lerpKnot(a1, a2, t0, t2, t);
+  const b2 = lerpKnot(a2, a3, t1, t3, t);
+  return lerpKnot(b1, b2, t1, t2, t);
+}
+
+/**
+ * Генерирует замкнутую осевую линию трассы по контрольным точкам с помощью
+ * центрипетального Catmull-Rom сплайна (alpha = 0.5), исключающего петли на неравных шагах.
  */
 function sampleClosedSpline(
   waypoints: readonly ControlWaypoint[],
@@ -83,13 +103,51 @@ function sampleClosedSpline(
     const p2 = waypoints[(i + 1) % n];
     const p3 = waypoints[(i + 2) % n];
 
+    // Центрипетальная параметризация узлов: t_{k+1} = t_k + ||P_{k+1} - P_k||^0.5
+    const d01 = Math.max(1e-4, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+    const d12 = Math.max(1e-4, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+    const d23 = Math.max(1e-4, Math.hypot(p3.x - p2.x, p3.y - p2.y));
+
+    const t0 = 0;
+    const t1 = t0 + Math.sqrt(d01);
+    const t2 = t1 + Math.sqrt(d12);
+    const t3 = t2 + Math.sqrt(d23);
+
+    const minW = Math.min(p0.width, p1.width, p2.width, p3.width);
+    const maxW = Math.max(p0.width, p1.width, p2.width, p3.width);
+
     for (let step = 0; step < subdivisions; step += 1) {
-      const t = step / subdivisions;
+      const u = step / subdivisions;
+      const t = t1 + u * (t2 - t1);
+
+      const rawWidth = evalCentripetalCatmullRom(
+        p0.width,
+        p1.width,
+        p2.width,
+        p3.width,
+        t0,
+        t1,
+        t2,
+        t3,
+        t,
+      );
+      const safeWidth = Math.max(160, Math.min(maxW, Math.max(minW, rawWidth)));
+
       points.push({
-        x: catmullRom(p0.x, p1.x, p2.x, p3.x, t),
-        y: catmullRom(p0.y, p1.y, p2.y, p3.y, t),
-        width: catmullRom(p0.width, p1.width, p2.width, p3.width, t),
-        elevation: catmullRom(p0.elevation, p1.elevation, p2.elevation, p3.elevation, t),
+        x: evalCentripetalCatmullRom(p0.x, p1.x, p2.x, p3.x, t0, t1, t2, t3, t),
+        y: evalCentripetalCatmullRom(p0.y, p1.y, p2.y, p3.y, t0, t1, t2, t3, t),
+        width: safeWidth,
+        elevation: evalCentripetalCatmullRom(
+          p0.elevation,
+          p1.elevation,
+          p2.elevation,
+          p3.elevation,
+          t0,
+          t1,
+          t2,
+          t3,
+          t,
+        ),
       });
     }
   }
@@ -263,8 +321,8 @@ export function createChemViCircuit1(): Track {
     { x: -980, y: 120, width: 256, elevation: 0 },                 // 3: левая шпилька
     { x: -880, y: -320, width: 256, elevation: 0 },                // 4: затяжная левая дуга
     { x: -460, y: -480, width: 252, elevation: 0 },                // 5: верхний левый вираж
-    { x: -80, y: -270, width: 252, elevation: 0 },                 // 6: внутренняя S-шикана
-    { x: 240, y: -490, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 7: выход на верхнюю прямую (трамплин 2)
+    { x: -80, y: -370, width: 248, elevation: 0 },                 // 6: внутренняя S-шикана (сглаженная)
+    { x: 260, y: -490, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 7: выход на верхнюю прямую (трамплин 2)
     { x: 640, y: -470, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 8: верхний правый поворот
     { x: 940, y: -160, width: 252, elevation: 0 },                 // 9: правая скоростная дуга
     { x: 960, y: 260, width: 256, elevation: 0 },                  // 10: широкий правый дрифт-поворот
@@ -310,10 +368,10 @@ export function createChemViCircuit2(): Track {
     { x: -240, y: -560, width: 244, elevation: 0 },                // 6: северный гребень
     { x: 240, y: -560, width: DEFAULT_TRACK_WIDTH, elevation: 0 }, // 7: верхний скоростной прогон
     { x: 720, y: -480, width: 252, elevation: 0 },                 // 8: правый крутой спуск
-    { x: 1040, y: -140, width: 260, elevation: 0 },                // 9: затяжная правая дуга
-    { x: 760, y: 120, width: 248, elevation: 0 },                  // 10: внутренняя техничная шпилька
-    { x: 1060, y: 380, width: 256, elevation: 0 },                 // 11: внешний дрифт-поворот
-    { x: 680, y: 590, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 12: выход на финишную прямую
+    { x: 1060, y: -180, width: 254, elevation: 0 },                // 9: затяжная правая дуга
+    { x: 1040, y: 140, width: 244, elevation: 0 },                 // 10: внутренняя техничная шикана (сглаженная)
+    { x: 960, y: 440, width: 248, elevation: 0 },                  // 11: внешний дрифт-поворот
+    { x: 600, y: 590, width: DEFAULT_TRACK_WIDTH, elevation: 0 },  // 12: выход на финишную прямую
   ];
 
   return buildCircuitTrack({

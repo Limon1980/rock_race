@@ -249,3 +249,233 @@ export function buildTrackRibbon(centerline: TrackPoint[]): TrackRibbonNode[] {
 
   return nodes;
 }
+
+/** Внешнее смещение отбойника от кромки полотна для проверки заломов и самопересечений. */
+export const TRACK_BARRIER_OFFSET = 12;
+
+export interface TrackRibbonMetrics {
+  minEdgeProj: number;
+  minEdgeProjNode: number;
+  minEdgeProjSide: 'left' | 'right';
+  foldCount: number;
+  minCurvatureRatio: number;
+  minCurvatureNode: number;
+  leftSelfIntersections: number;
+  rightSelfIntersections: number;
+  firstLeftIntersection: [number, number] | null;
+  firstRightIntersection: [number, number] | null;
+}
+
+/**
+ * Определяет знак векторного произведения (b - a) × (c - a) для проверки пересечения отрезков.
+ */
+function cross2D(a: Vec2, b: Vec2, c: Vec2): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+/**
+ * Проверяет, лежит ли точка p внутри ограничивающего прямоугольника отрезка ab.
+ */
+function pointOnSegmentBounds(a: Vec2, b: Vec2, p: Vec2): boolean {
+  return (
+    p.x >= Math.min(a.x, b.x) - EPSILON &&
+    p.x <= Math.max(a.x, b.x) + EPSILON &&
+    p.y >= Math.min(a.y, b.y) - EPSILON &&
+    p.y <= Math.max(a.y, b.y) + EPSILON
+  );
+}
+
+/**
+ * Проверяет пересечение двух замкнутых 2D-отрезков [a1, a2] и [b1, b2].
+ */
+export function segmentsIntersect2D(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2): boolean {
+  // Быстрая отсечка по AABB
+  if (
+    Math.max(a1.x, a2.x) < Math.min(b1.x, b2.x) - EPSILON ||
+    Math.max(b1.x, b2.x) < Math.min(a1.x, a2.x) - EPSILON ||
+    Math.max(a1.y, a2.y) < Math.min(b1.y, b2.y) - EPSILON ||
+    Math.max(b1.y, b2.y) < Math.min(a1.y, a2.y) - EPSILON
+  ) {
+    return false;
+  }
+
+  const d1 = cross2D(a1, a2, b1);
+  const d2 = cross2D(a1, a2, b2);
+  const d3 = cross2D(b1, b2, a1);
+  const d4 = cross2D(b1, b2, a2);
+
+  if (((d1 > EPSILON && d2 < -EPSILON) || (d1 < -EPSILON && d2 > EPSILON)) &&
+      ((d3 > EPSILON && d4 < -EPSILON) || (d3 < -EPSILON && d4 > EPSILON))) {
+    return true;
+  }
+
+  if (Math.abs(d1) <= EPSILON && pointOnSegmentBounds(a1, a2, b1)) return true;
+  if (Math.abs(d2) <= EPSILON && pointOnSegmentBounds(a1, a2, b2)) return true;
+  if (Math.abs(d3) <= EPSILON && pointOnSegmentBounds(b1, b2, a1)) return true;
+  if (Math.abs(d4) <= EPSILON && pointOnSegmentBounds(b1, b2, a2)) return true;
+
+  return false;
+}
+
+/**
+ * Считает количество пар несмежных пересекающихся сегментов замкнутого контура.
+ */
+function countClosedContourSelfIntersections(
+  contour: readonly Vec2[],
+): { count: number; firstPair: [number, number] | null } {
+  const n = contour.length;
+  let count = 0;
+  let firstPair: [number, number] | null = null;
+
+  for (let i = 0; i < n; i += 1) {
+    const a1 = contour[i];
+    const a2 = contour[(i + 1) % n];
+    for (let j = i + 2; j < n; j += 1) {
+      // Исключаем смежный стык первого и последнего сегментов
+      if (i === 0 && j === n - 1) {
+        continue;
+      }
+      const b1 = contour[j];
+      const b2 = contour[(j + 1) % n];
+      if (segmentsIntersect2D(a1, a2, b1, b2)) {
+        count += 1;
+        if (!firstPair) {
+          firstPair = [i, j];
+        }
+      }
+    }
+  }
+
+  return { count, firstPair };
+}
+
+/**
+ * Анализирует геометрию ленты трассы с учётом толщины отбойника:
+ * проверяет сжатие/заломы кромок, локальный радиус кривизны и самопересечения контуров.
+ */
+export function analyzeTrackRibbonGeometry(
+  centerline: TrackPoint[],
+  barrierOffset = TRACK_BARRIER_OFFSET,
+): TrackRibbonMetrics {
+  const ribbon = buildTrackRibbon(centerline);
+  const n = ribbon.length;
+  if (n < 3) {
+    return {
+      minEdgeProj: 1,
+      minEdgeProjNode: 0,
+      minEdgeProjSide: 'left',
+      foldCount: 0,
+      minCurvatureRatio: Number.POSITIVE_INFINITY,
+      minCurvatureNode: 0,
+      leftSelfIntersections: 0,
+      rightSelfIntersections: 0,
+      firstLeftIntersection: null,
+      firstRightIntersection: null,
+    };
+  }
+
+  const leftContour: Vec2[] = new Array(n);
+  const rightContour: Vec2[] = new Array(n);
+
+  for (let i = 0; i < n; i += 1) {
+    const node = ribbon[i];
+    const offset = node.halfWidth + barrierOffset;
+    leftContour[i] = {
+      x: node.center.x - node.rightNormal.x * offset,
+      y: node.center.y - node.rightNormal.y * offset,
+    };
+    rightContour[i] = {
+      x: node.center.x + node.rightNormal.x * offset,
+      y: node.center.y + node.rightNormal.y * offset,
+    };
+  }
+
+  let minEdgeProj = Number.POSITIVE_INFINITY;
+  let minEdgeProjNode = 0;
+  let minEdgeProjSide: 'left' | 'right' = 'left';
+  let foldCount = 0;
+
+  let minCurvatureRatio = Number.POSITIVE_INFINITY;
+  let minCurvatureNode = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const nextIdx = (i + 1) % n;
+    const prevIdx = (i - 1 + n) % n;
+
+    // 1. Проверка проекции сегментов левой и правой кромок (с учётом борта) на осевой сегмент
+    const cDx = ribbon[nextIdx].center.x - ribbon[i].center.x;
+    const cDy = ribbon[nextIdx].center.y - ribbon[i].center.y;
+    const cLenSq = cDx * cDx + cDy * cDy;
+
+    if (cLenSq > EPSILON) {
+      const lDx = leftContour[nextIdx].x - leftContour[i].x;
+      const lDy = leftContour[nextIdx].y - leftContour[i].y;
+      const lProj = (lDx * cDx + lDy * cDy) / cLenSq;
+
+      const rDx = rightContour[nextIdx].x - rightContour[i].x;
+      const rDy = rightContour[nextIdx].y - rightContour[i].y;
+      const rProj = (rDx * cDx + rDy * cDy) / cLenSq;
+
+      if (lProj < minEdgeProj) {
+        minEdgeProj = lProj;
+        minEdgeProjNode = i;
+        minEdgeProjSide = 'left';
+      }
+      if (rProj < minEdgeProj) {
+        minEdgeProj = rProj;
+        minEdgeProjNode = i;
+        minEdgeProjSide = 'right';
+      }
+      if (lProj <= 0) {
+        foldCount += 1;
+      }
+      if (rProj <= 0) {
+        foldCount += 1;
+      }
+    }
+
+    // 2. Оценка локального радиуса кривизны R = ds / dTheta и отношения R / halfWidth
+    const pPrev = centerline[prevIdx];
+    const pCurr = centerline[i];
+    const pNext = centerline[nextIdx];
+
+    const v1x = pCurr.x - pPrev.x;
+    const v1y = pCurr.y - pPrev.y;
+    const v2x = pNext.x - pCurr.x;
+    const v2y = pNext.y - pCurr.y;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+
+    if (len1 > EPSILON && len2 > EPSILON) {
+      const cosTheta = clamp((v1x * v2x + v1y * v2y) / (len1 * len2), -1, 1);
+      const dTheta = Math.acos(cosTheta);
+      if (dTheta > 1e-4) {
+        const ds = 0.5 * (len1 + len2);
+        const radius = ds / dTheta;
+        const halfWidth = Math.max(EPSILON, pCurr.width * 0.5);
+        const ratio = radius / halfWidth;
+        if (ratio < minCurvatureRatio) {
+          minCurvatureRatio = ratio;
+          minCurvatureNode = i;
+        }
+      }
+    }
+  }
+
+  // 3. Проверка самопересечений внешнего контура левой и правой кромок
+  const leftX = countClosedContourSelfIntersections(leftContour);
+  const rightX = countClosedContourSelfIntersections(rightContour);
+
+  return {
+    minEdgeProj,
+    minEdgeProjNode,
+    minEdgeProjSide,
+    foldCount,
+    minCurvatureRatio,
+    minCurvatureNode,
+    leftSelfIntersections: leftX.count,
+    rightSelfIntersections: rightX.count,
+    firstLeftIntersection: leftX.firstPair,
+    firstRightIntersection: rightX.firstPair,
+  };
+}

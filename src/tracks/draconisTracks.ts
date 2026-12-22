@@ -13,10 +13,10 @@ export function createDraconisLavaFoundry(): Track {
     { x: 160, y: 620, width: DRAKONIS_WIDTH, elevation: 0 },  // 0: старт/финиш
     { x: -420, y: 620, width: DRAKONIS_WIDTH, elevation: 0 }, // 1: длинный стартовый прогон (трамплин 1)
     { x: -940, y: 500, width: 252, elevation: 0 },            // 2: юго-западный вираж
-    { x: -1140, y: 80, width: 256, elevation: 0 },            // 3: западная дуга
-    { x: -820, y: -180, width: 246, elevation: 0 },           // 4: внутренняя лавовая шикана
-    { x: -1020, y: -520, width: 252, elevation: 0 },          // 5: северо-западный поворот
-    { x: -480, y: -640, width: DRAKONIS_WIDTH, elevation: 0 }, // 6: верхняя прямая (трамплин 2)
+    { x: -1160, y: 120, width: 252, elevation: 0 },           // 3: западная дуга
+    { x: -1090, y: -220, width: 242, elevation: 0 },          // 4: внутренняя лавовая шикана (сглаженная)
+    { x: -900, y: -530, width: 248, elevation: 0 },           // 5: северо-западный поворот
+    { x: -440, y: -640, width: DRAKONIS_WIDTH, elevation: 0 }, // 6: верхняя прямая (трамплин 2)
     { x: 180, y: -620, width: DRAKONIS_WIDTH, elevation: 0 }, // 7: верхний скоростной участок
     { x: 760, y: -500, width: 250, elevation: 0 },            // 8: северо-восточная дуга
     { x: 1100, y: -120, width: 256, elevation: 0 },           // 9: правый дрифт-поворот
@@ -62,8 +62,8 @@ export function createDraconisObsidianRing(): Track {
     { x: -1080, y: -40, width: 256, elevation: 0 },           // 3: затяжная западная дуга
     { x: -780, y: -480, width: 252, elevation: 0 },           // 4: верхний левый угол
     { x: -260, y: -580, width: DRAKONIS_WIDTH, elevation: 0 }, // 5: верхняя прямая (трамплин 1)
-    { x: 260, y: -380, width: 248, elevation: 0 },            // 6: центральный перелом
-    { x: 760, y: -520, width: 252, elevation: 0 },            // 7: восточный пик
+    { x: 260, y: -440, width: 244, elevation: 0 },            // 6: центральный перелом (сглаженный)
+    { x: 760, y: -500, width: 248, elevation: 0 },            // 7: восточный пик
     { x: 1080, y: -120, width: 256, elevation: 0 },           // 8: правый вираж
     { x: 960, y: 360, width: 252, elevation: 0 },             // 9: финальный дрифт
     { x: 600, y: 550, width: DRAKONIS_WIDTH, elevation: 0 },  // 10: финишная прямая
