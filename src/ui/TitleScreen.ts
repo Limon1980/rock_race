@@ -1,10 +1,11 @@
 import type { GameState, PlayerProfile, Vec2 } from '../types/index.ts';
 import type { InputManager } from '../core/InputManager.ts';
+import type { SyncStatus } from '../core/ProfileSync.ts';
 import { getHeroDefinition } from '../core/GameData.ts';
 import { loadProfile } from '../core/ProfileStorage.ts';
 
 interface ButtonRect {
-  id: 'new_career' | 'continue';
+  id: 'continue' | 'new_career' | 'leaderboard';
   x: number;
   y: number;
   w: number;
@@ -16,6 +17,10 @@ interface ButtonRect {
 export interface TitleScreenCallbacks {
   onNewCareer: () => void;
   onContinue: (savedProfile: PlayerProfile) => void;
+  onOpenLeaderboard: () => void;
+  onOpenSignIn: () => void;
+  getSyncStatus: () => SyncStatus;
+  isModalOpen?: () => boolean;
 }
 
 function hitTest(pt: Vec2 | null, rect: { x: number; y: number; w: number; h: number }): boolean {
@@ -27,7 +32,8 @@ function hitTest(pt: Vec2 | null, rect: { x: number; y: number; w: number; h: nu
 
 /**
  * Титульный экран Rock n' Roll Racing:
- * ретро-логотип, кнопки NEW CAREER / CONTINUE (при наличии сохранения) и подсказка управления.
+ * ретро-логотип, бейдж пилота (ONLINE/OFFLINE + SIGN IN), кнопки CONTINUE / NEW CAREER / TOP RACERS
+ * и подсказка управления.
  */
 export class TitleScreen {
   private readonly input: InputManager;
@@ -37,8 +43,10 @@ export class TitleScreen {
 
   private savedProfile: PlayerProfile | null = null;
   private selectedIndex = 0;
-  private hoveredId: ButtonRect['id'] | null = null;
+  private hoveredId: ButtonRect['id'] | 'sign_in' | null = null;
   private elapsedTime = 0;
+
+  private readonly signInBtnRect = { x: 830, y: 24, w: 98, h: 28 };
 
   constructor(
     input: InputManager,
@@ -53,10 +61,17 @@ export class TitleScreen {
   }
 
   public onEnter(): void {
-    this.savedProfile = loadProfile();
-    this.selectedIndex = this.savedProfile ? 0 : 0;
+    this.refreshSavedProfile();
+    this.selectedIndex = this.savedProfile ? 0 : 1;
     this.hoveredId = null;
     this.elapsedTime = 0;
+  }
+
+  public refreshSavedProfile(): void {
+    this.savedProfile = loadProfile();
+    if (!this.savedProfile && this.selectedIndex === 0) {
+      this.selectedIndex = 1;
+    }
   }
 
   public onExit(): void {
@@ -65,7 +80,7 @@ export class TitleScreen {
 
   private getButtons(): ButtonRect[] {
     const btnW = 300;
-    const btnH = 54;
+    const btnH = 46;
     const cx = Math.round((this.canvasWidth - btnW) * 0.5);
     const hasSave = this.savedProfile !== null;
 
@@ -73,7 +88,7 @@ export class TitleScreen {
       {
         id: 'continue',
         x: cx,
-        y: 282,
+        y: 266,
         w: btnW,
         h: btnH,
         label: 'CONTINUE CAREER',
@@ -82,27 +97,56 @@ export class TitleScreen {
       {
         id: 'new_career',
         x: cx,
-        y: 350,
+        y: 322,
         w: btnW,
         h: btnH,
         label: 'NEW CAREER',
         enabled: true,
       },
+      {
+        id: 'leaderboard',
+        x: cx,
+        y: 378,
+        w: btnW,
+        h: btnH,
+        label: 'TOP RACERS',
+        enabled: true,
+      },
     ];
   }
 
-  public update(_state: GameState, dt: number): void {
+  public update(state: GameState, dt: number): void {
     this.elapsedTime += dt;
-    const buttons = this.getButtons();
-    const hasSave = this.savedProfile !== null;
 
-    if (!hasSave) {
-      this.selectedIndex = 1;
+    // Пока открыто модальное окно ввода никнейма, фон анимируется, но ввод не перехватывается
+    if (this.callbacks.isModalOpen?.()) {
+      this.hoveredId = null;
+      this.input.setPointerCursor(false);
+      return;
     }
 
-    // Навигация клавиатурой
-    if (hasSave && this.input.wasAnyJustPressed(['ArrowUp', 'KeyW', 'ArrowDown', 'KeyS'])) {
-      this.selectedIndex = this.selectedIndex === 0 ? 1 : 0;
+    const buttons = this.getButtons();
+    const enabledIndices: number[] = [];
+    for (let i = 0; i < buttons.length; i += 1) {
+      if (buttons[i].enabled) {
+        enabledIndices.push(i);
+      }
+    }
+
+    if (!buttons[this.selectedIndex]?.enabled && enabledIndices.length > 0) {
+      this.selectedIndex = enabledIndices[0];
+    }
+
+    // Навигация клавиатурой по доступным кнопкам
+    if (enabledIndices.length > 1) {
+      const currentPos = Math.max(0, enabledIndices.indexOf(this.selectedIndex));
+      if (this.input.wasAnyJustPressed(['ArrowUp', 'KeyW'])) {
+        const nextPos = (currentPos - 1 + enabledIndices.length) % enabledIndices.length;
+        this.selectedIndex = enabledIndices[nextPos];
+      } else if (this.input.wasAnyJustPressed(['ArrowDown', 'KeyS'])) {
+        const nextPos = (currentPos + 1) % enabledIndices.length;
+        this.selectedIndex = enabledIndices[nextPos];
+      }
     }
 
     // Hover и клики мышью
@@ -110,18 +154,30 @@ export class TitleScreen {
     this.hoveredId = null;
     let cursorInteractive = false;
 
-    for (let i = 0; i < buttons.length; i += 1) {
-      const btn = buttons[i];
-      if (btn.enabled && hitTest(pointer, btn)) {
-        this.hoveredId = btn.id;
-        this.selectedIndex = i;
-        cursorInteractive = true;
+    const showSignIn = !state.auth;
+    if (showSignIn && hitTest(pointer, this.signInBtnRect)) {
+      this.hoveredId = 'sign_in';
+      cursorInteractive = true;
+    }
+
+    if (!cursorInteractive) {
+      for (let i = 0; i < buttons.length; i += 1) {
+        const btn = buttons[i];
+        if (btn.enabled && hitTest(pointer, btn)) {
+          this.hoveredId = btn.id;
+          this.selectedIndex = i;
+          cursorInteractive = true;
+        }
       }
     }
     this.input.setPointerCursor(cursorInteractive);
 
     const click = this.input.getPointerClick();
     if (click) {
+      if (showSignIn && hitTest(click, this.signInBtnRect)) {
+        this.callbacks.onOpenSignIn();
+        return;
+      }
       for (const btn of buttons) {
         if (btn.enabled && hitTest(click, btn)) {
           this.activateButton(btn.id);
@@ -145,10 +201,14 @@ export class TitleScreen {
     }
     if (id === 'new_career') {
       this.callbacks.onNewCareer();
+      return;
+    }
+    if (id === 'leaderboard') {
+      this.callbacks.onOpenLeaderboard();
     }
   }
 
-  public render(_state: GameState, ctx: CanvasRenderingContext2D): void {
+  public render(state: GameState, ctx: CanvasRenderingContext2D): void {
     const w = this.canvasWidth;
     const h = this.canvasHeight;
 
@@ -194,6 +254,9 @@ export class TitleScreen {
       ctx.fill();
     }
 
+    // Бейдж пилота и статуса синхронизации в верхней части экрана
+    this.renderPilotBadge(state, ctx);
+
     // Стилизованный логотип ROCK N' ROLL RACING
     this.renderLogo(ctx, w * 0.5, 134);
 
@@ -208,17 +271,17 @@ export class TitleScreen {
       ctx.fillText(
         `SAVED: ${hero.name}  |  $${this.savedProfile.money.toLocaleString('en-US')}  |  ${prog.planetName} DIV ${prog.division}  |  SCORE ${prog.score}/${prog.scoreNeeded}`,
         w * 0.5,
-        250,
+        242,
       );
     } else {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = 'bold 13px "Courier New", monospace';
       ctx.fillStyle = '#94a3b8';
-      ctx.fillText('16-BIT ISOMETRIC COMBAT RACING', w * 0.5, 250);
+      ctx.fillText('16-BIT ISOMETRIC COMBAT RACING', w * 0.5, 242);
     }
 
-    // Кнопки NEW CAREER / CONTINUE
+    // Кнопки CONTINUE / NEW CAREER / TOP RACERS
     const buttons = this.getButtons();
     for (let i = 0; i < buttons.length; i += 1) {
       const btn = buttons[i];
@@ -248,6 +311,74 @@ export class TitleScreen {
       w * 0.5,
       h - 42,
     );
+  }
+
+  private renderPilotBadge(state: GameState, ctx: CanvasRenderingContext2D): void {
+    const syncStatus = this.callbacks.getSyncStatus();
+    const isOnline = syncStatus === 'online' && state.auth !== null && state.auth !== undefined;
+
+    ctx.save();
+    ctx.textBaseline = 'middle';
+
+    if (state.auth) {
+      const badgeW = 310;
+      const badgeH = 28;
+      const bx = this.canvasWidth - badgeW - 32;
+      const by = 24;
+
+      ctx.fillStyle = 'rgba(18, 14, 26, 0.88)';
+      ctx.fillRect(bx, by, badgeW, badgeH);
+      ctx.strokeStyle = isOnline ? '#22c55e' : '#64748b';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx, by, badgeW, badgeH);
+
+      // Индикатор ONLINE / OFFLINE
+      ctx.beginPath();
+      ctx.arc(bx + 14, by + badgeH * 0.5, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = isOnline ? '#4ade80' : '#94a3b8';
+      ctx.fill();
+
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 12px "Courier New", monospace';
+      ctx.fillStyle = '#fff3a1';
+      ctx.fillText(`PILOT: ${state.auth.nickname.toUpperCase()}`, bx + 26, by + badgeH * 0.5);
+
+      ctx.textAlign = 'right';
+      ctx.font = 'bold 11px "Courier New", monospace';
+      ctx.fillStyle = isOnline ? '#4ade80' : '#94a3b8';
+      ctx.fillText(isOnline ? 'ONLINE' : 'OFFLINE', bx + badgeW - 10, by + badgeH * 0.5);
+    } else {
+      // Статус OFFLINE + кликабельная кнопка SIGN IN
+      const statusX = 720;
+      const statusY = 38;
+      ctx.beginPath();
+      ctx.arc(statusX, statusY, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fill();
+
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 12px "Courier New", monospace';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText('OFFLINE MODE', statusX + 10, statusY);
+
+      const rect = this.signInBtnRect;
+      const hovered = this.hoveredId === 'sign_in';
+      const grad = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+      grad.addColorStop(0, hovered ? '#ea580c' : '#9a3412');
+      grad.addColorStop(1, hovered ? '#9a3412' : '#431407');
+      ctx.fillStyle = grad;
+      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+      ctx.strokeStyle = hovered ? '#ffd633' : '#ff7b1a';
+      ctx.lineWidth = hovered ? 2 : 1.5;
+      ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 12px "Courier New", monospace';
+      ctx.fillStyle = hovered ? '#fff3a1' : '#fed7aa';
+      ctx.fillText('SIGN IN', rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    }
+
+    ctx.restore();
   }
 
   private renderLogo(ctx: CanvasRenderingContext2D, cx: number, cy: number): void {
@@ -314,8 +445,8 @@ export class TitleScreen {
 
     const grad = ctx.createLinearGradient(btn.x, btn.y, btn.x, btn.y + btn.h);
     if (isSelected) {
-      grad.addColorStop(0, '#b91c1c');
-      grad.addColorStop(1, '#7f1d1d');
+      grad.addColorStop(0, btn.id === 'leaderboard' ? '#b45309' : '#b91c1c');
+      grad.addColorStop(1, btn.id === 'leaderboard' ? '#78350f' : '#7f1d1d');
     } else {
       grad.addColorStop(0, '#2a1d24');
       grad.addColorStop(1, '#171117');
@@ -324,13 +455,17 @@ export class TitleScreen {
     ctx.fillStyle = grad;
     ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
 
-    ctx.strokeStyle = isSelected ? '#ffd633' : '#6b3b34';
+    ctx.strokeStyle = isSelected
+      ? '#ffd633'
+      : btn.id === 'leaderboard'
+        ? '#b45309'
+        : '#6b3b34';
     ctx.lineWidth = isSelected ? 3 : 2;
     ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 21px "Courier New", monospace';
+    ctx.font = 'bold 20px "Courier New", monospace';
     ctx.fillStyle = isSelected ? '#fff3a1' : '#e2e8f0';
     ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
 

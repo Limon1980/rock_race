@@ -74,6 +74,7 @@ export interface GarageScreenCallbacks {
   onBuyAmmo: (key: AmmoKey) => GarageActionResult;
   onStartRace: () => void;
   onBackToTitle: () => void;
+  onOpenLeaderboard?: () => void;
   onToggleMute?: () => boolean;
   isMuted?: () => boolean;
   getNextTrackLabel?: () => string;
@@ -88,6 +89,7 @@ type FocusItem =
   | { kind: 'color'; color: CarColorId }
   | { kind: 'upgrade'; key: UpgradeKey }
   | { kind: 'ammo'; key: AmmoKey }
+  | { kind: 'leaderboard' }
   | { kind: 'menu' }
   | { kind: 'mute' };
 
@@ -132,6 +134,7 @@ export class GarageScreen {
   private gradCacheCtx: CanvasRenderingContext2D | null = null;
 
   // Фиксированные прямоугольники интерактивных элементов в логической сетке 960×540
+  private readonly leaderboardBtnRect: Rect = { x: 774, y: 22, w: 76, h: 54 };
   private readonly menuBtnRect: Rect = { x: 856, y: 22, w: 78, h: 25 };
   private readonly muteBtnRect: Rect = { x: 856, y: 51, w: 78, h: 25 };
   private readonly carPrevRect: Rect = { x: 28, y: 158, w: 42, h: 72 };
@@ -218,6 +221,7 @@ export class GarageScreen {
         { kind: 'car_action' },
         { kind: 'car_next' },
         { kind: 'start_race' },
+        { kind: 'leaderboard' },
       ],
       ALL_CAR_COLORS.map((color) => ({ kind: 'color', color })),
       UPGRADE_ORDER.map((key) => ({ kind: 'upgrade', key })),
@@ -278,6 +282,11 @@ export class GarageScreen {
       this.callbacks.onStartRace();
       return;
     }
+    if (item.kind === 'leaderboard') {
+      this.callbacks.onUiClick?.();
+      this.callbacks.onOpenLeaderboard?.();
+      return;
+    }
     if (item.kind === 'menu') {
       this.callbacks.onUiClick?.();
       this.callbacks.onBackToTitle();
@@ -331,6 +340,7 @@ export class GarageScreen {
       row?: number;
       col?: number;
     }> = [
+      { key: 'leaderboard', rect: this.leaderboardBtnRect, item: { kind: 'leaderboard' }, row: 0, col: 4 },
       { key: 'menu', rect: this.menuBtnRect, item: { kind: 'menu' } },
       { key: 'mute', rect: this.muteBtnRect, item: { kind: 'mute' } },
       { key: 'car_prev', rect: this.carPrevRect, item: { kind: 'car_prev' }, row: 0, col: 0 },
@@ -410,7 +420,7 @@ export class GarageScreen {
     }
 
     // 2. Верхняя консоль: динамические данные пилота, MONEY, PLANET/DIVISION + LEDs, SCORE
-    this.renderTopBar(ctx, profile);
+    this.renderTopBar(ctx, state, focus);
 
     // 3. Шоурум: вращающиеся метки подиума, 3D-машина (showcase), кнопки и 5 цветов
     this.renderShowcase(ctx, profile, focus);
@@ -552,21 +562,21 @@ export class GarageScreen {
     });
     this.drawHazardStripe(ctx, 24, 18, 912, 3, 7);
 
-    this.drawBeveledPanel(ctx, 268, 24, 176, 52, {
+    this.drawBeveledPanel(ctx, 250, 24, 152, 52, {
       fillTop: '#16141d',
       fillBottom: '#231f2c',
       borderColor: '#4b4459',
       borderWidth: 1.5,
       inset: true,
     });
-    this.drawBeveledPanel(ctx, 452, 24, 200, 52, {
+    this.drawBeveledPanel(ctx, 408, 24, 192, 52, {
       fillTop: '#16141d',
       fillBottom: '#231f2c',
       borderColor: '#4b4459',
       borderWidth: 1.5,
       inset: true,
     });
-    this.drawBeveledPanel(ctx, 660, 24, 186, 52, {
+    this.drawBeveledPanel(ctx, 606, 24, 160, 52, {
       fillTop: '#16141d',
       fillBottom: '#231f2c',
       borderColor: '#4b4459',
@@ -991,7 +1001,8 @@ export class GarageScreen {
   // Секции экрана Гаража
   // ===========================================================================
 
-  private renderTopBar(ctx: CanvasRenderingContext2D, profile: PlayerProfile): void {
+  private renderTopBar(ctx: CanvasRenderingContext2D, state: GameState, focus: FocusItem): void {
+    const profile = state.profile;
     const hero = getHeroDefinition(profile.heroId);
     const prog = profile.progress;
 
@@ -999,24 +1010,38 @@ export class GarageScreen {
     renderHeroPortrait(ctx, profile.heroId, 28, 23, 56, 56, this.elapsedTime);
     this.drawMetalFrame(ctx, 28, 23, 56, 56, hero.accentColor, 2);
 
-    // Имя и планета героя
+    // Никнейм игрока (если авторизован), имя и планета героя
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 16px "Courier New", monospace';
-    ctx.fillStyle = '#fff3a1';
-    ctx.fillText(hero.name, 94, 40);
+    if (state.auth?.nickname) {
+      ctx.font = 'bold 10px "Courier New", monospace';
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillText(`PILOT: ${state.auth.nickname.toUpperCase().slice(0, 14)}`, 92, 30);
 
-    ctx.font = 'bold 11px "Courier New", monospace';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText(`HOME: ${hero.homeworld}`, 94, 61);
+      ctx.font = 'bold 15px "Courier New", monospace';
+      ctx.fillStyle = '#fff3a1';
+      ctx.fillText(hero.name, 92, 48);
+
+      ctx.font = 'bold 10px "Courier New", monospace';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`HOME: ${hero.homeworld}`, 92, 66);
+    } else {
+      ctx.font = 'bold 16px "Courier New", monospace';
+      ctx.fillStyle = '#fff3a1';
+      ctx.fillText(hero.name, 92, 40);
+
+      ctx.font = 'bold 11px "Courier New", monospace';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`HOME: ${hero.homeworld}`, 92, 61);
+    }
 
     // Блок MONEY (текст поверх кэшированного дисплея)
     ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('CASH BALANCE', 278, 37);
-    ctx.font = '900 21px "Courier New", monospace';
+    ctx.fillText('CASH BALANCE', 259, 37);
+    ctx.font = '900 20px "Courier New", monospace';
     ctx.fillStyle = '#4ade80';
-    ctx.fillText(formatMoney(profile.money), 278, 59);
+    ctx.fillText(formatMoney(profile.money), 259, 59);
 
     // Блок PLANET / DIVISION / RACES RUN + LED-индикаторы серии
     const safeRacesTotal = Math.max(1, prog.racesTotal);
@@ -1026,11 +1051,11 @@ export class GarageScreen {
 
     ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#ffd13b';
-    ctx.fillText(`${prog.planetName} — TRACK ${nextTrackNum}/${safeRacesTotal}`, 462, 38);
+    ctx.fillText(`${prog.planetName} — TRACK ${nextTrackNum}/${safeRacesTotal}`, 417, 38);
 
     ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = '#e2e8f0';
-    ctx.fillText(`PLANET ${displayPlanetNum}/4`, 462, 57);
+    ctx.fillText(`PLANET ${displayPlanetNum}/4`, 417, 57);
 
     // Компактные LED-индикаторы пройденных гонок серии (плоская многослойная заливка без градиентов)
     const ledCount = safeRacesTotal;
@@ -1038,7 +1063,7 @@ export class GarageScreen {
     const ledW = ledCount > 5 ? 8 : 11;
     const ledH = 8;
     const totalLedsW = ledCount * ledW + (ledCount - 1) * ledGap;
-    const ledStartX = 644 - totalLedsW;
+    const ledStartX = 592 - totalLedsW;
     const ledY = 53;
 
     for (let i = 0; i < ledCount; i += 1) {
@@ -1066,14 +1091,14 @@ export class GarageScreen {
 
     ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('SCORE HAVE / NEEDED', 670, 36);
+    ctx.fillText('SCORE HAVE / NEEDED', 615, 36);
     ctx.font = 'bold 15px "Courier New", monospace';
     ctx.fillStyle = nearTarget ? '#4ade80' : '#38bdf8';
-    ctx.fillText(`${prog.score} / ${prog.scoreNeeded}`, 670, 52);
+    ctx.fillText(`${prog.score} / ${prog.scoreNeeded}`, 615, 52);
 
-    const barX = 670;
+    const barX = 615;
     const barY = 63;
-    const barW = 166;
+    const barW = 142;
     const barH = 8;
     ctx.fillStyle = '#090d16';
     ctx.fillRect(barX, barY, barW, barH);
@@ -1103,6 +1128,19 @@ export class GarageScreen {
     ctx.strokeStyle = nearTarget ? '#4ade80' : '#3b4256';
     ctx.lineWidth = 1;
     ctx.strokeRect(barX, barY, barW, barH);
+
+    // Кнопка TOP RACERS (таблица рейтинга)
+    const lbHovered = this.hoveredKey === 'leaderboard' || focus.kind === 'leaderboard';
+    this.drawMetallicButton(ctx, this.leaderboardBtnRect, {
+      label: 'TOP',
+      subLabel: 'RACERS',
+      fillTop: lbHovered ? '#d97706' : '#92400e',
+      fillBottom: lbHovered ? '#78350f' : '#451a03',
+      borderColor: lbHovered ? '#fde047' : '#f59e0b',
+      textColor: '#fff3a1',
+      highlighted: lbHovered,
+      fontSize: 12,
+    });
 
     // Кнопка MENU
     const menuHovered = this.hoveredKey === 'menu';

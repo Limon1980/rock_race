@@ -32,7 +32,7 @@
 │   ├── task-10-planets-and-tracks-done.md        # DONE (4 планеты, 16 трасс, темы, физика льда, Victory)
 │   ├── task-11-detailed-3d-cars-and-wheels-done.md # DONE (честные 3D-колёса, backface culling, детализация 4 классов)
 │   ├── task-12-render-performance-and-stability-done.md # DONE (оптимизация Canvas 2D, offscreen-кэш, защита от белого экрана)
-│   ├── task-13-backend-setup-and-mysql.md          # TODO (бэкенд /server, HTTP API, MySQL, Nginx, pm2)
+│   ├── task-13-backend-setup-and-mysql-done.md     # DONE (бэкенд /server, HTTP API, MySQL 8.0, Nginx, pm2 — развёрнут и проверен)
 │   ├── task-14-player-auth-and-leaderboard-ui.md   # TODO (вход по никнейму, синхронизация профиля, экран TOP RACERS)
 │   ├── task-15-ws-lobby-and-rooms.md               # TODO (WS-сервер комнат, лобби, ?room=XXXX, автозаполнение ботами)
 │   └── task-16-authoritative-race-sync.md          # TODO (авторитетная 60 Гц симуляция на сервере, 20 Гц снапшоты, интерполяция)
@@ -40,23 +40,25 @@
 │   └── audio/
 │       ├── music/          # 6 MP3-треков гоночного саундтрека
 │       └── voice/          # Реплики комментатора Ларри (.mp3/.wav)
-├── server/                 # Лёгкий бэкенд (Node.js + TS + http + ws + mysql2, отдельный package.json)
-│   ├── package.json        # Изолированные зависимости сервера (ws, mysql2, dotenv; dev: tsx, esbuild)
+├── server/                 # Лёгкий бэкенд (Node.js + TS + http + mysql2 + ws, отдельный package.json)
+│   ├── package.json        # Изолированные зависимости сервера (mysql2, dotenv; ws в task-15; dev: tsx, esbuild)
 │   ├── tsconfig.json       # Строгий TS для Node.js без DOM-типов (lib: ES2022, types: node)
-│   ├── ecosystem.config.cjs # Конфигурация pm2 (1 инстанс, graceful shutdown, лимит памяти)
-│   ├── .env.example        # Шаблон переменных окружения (PORT, DB_HOST, DB_USER, DB_PASSWORD, DB_NAME)
+│   ├── ecosystem.config.cjs # Конфигурация pm2 (1 инстанс, graceful shutdown, лимит памяти 300M)
+│   ├── .env.example        # Шаблон переменных окружения (PORT, DB_DRIVER, DB_HOST, DB_USER, DB_PASSWORD, DB_NAME, DB_ALLOW_PUBLIC_KEY_RETRIEVAL)
+│   ├── README.md           # Инструкция настройки MySQL/phpMyAdmin, Docker-сети, pm2 и Nginx
 │   ├── sql/
 │   │   └── schema.sql      # DDL-схема MySQL 8.0 (players, race_history, индексы лидерборда)
 │   ├── deploy/
 │   │   └── nginx-rock-race.conf # Фрагмент конфигурации Nginx (/rock_race/api/ и /rock_race/ws)
 │   └── src/
-│       ├── index.ts        # Точка входа HTTP + WS сервера, graceful shutdown
-│       ├── config.ts       # Загрузка и валидация env-переменных
-│       ├── db/             # pool.ts (mysql2/promise), repository.ts, MySqlRepository.ts, MemoryRepository.ts
-│       ├── http/           # router.ts, authRoutes.ts, profileRoutes.ts, leaderboardRoutes.ts, rateLimit.ts
-│       ├── ws/             # WsServer.ts (аутентификация, heartbeat ping/pong, роутинг WS-сообщений)
-│       ├── rooms/          # RoomManager.ts, Room.ts (коды комнат, слоты, хост, автоочистка)
-│       └── game/           # RoomRaceEngine.ts (авторитетный 60 Гц цикл гонки, 20 Гц снапшоты)
+│       ├── index.ts        # Точка входа HTTP (+ WS в task-15) сервера, graceful shutdown (SIGINT/SIGTERM)
+│       ├── config.ts       # Загрузка и валидация env-переменных из server/.env
+│       ├── validation/     # profileValidation.ts (валидация никнейма/токена и санитизация PlayerProfile)
+│       ├── db/             # repository.ts, MySqlRepository.ts (mysql2/promise), MemoryRepository.ts
+│       ├── http/           # router.ts, jsonUtils.ts (лимит 32 KB), rateLimit.ts (60 req/min)
+│       ├── ws/             # (task-15) WsServer.ts (аутентификация, heartbeat ping/pong, роутинг WS-сообщений)
+│       ├── rooms/          # (task-15) RoomManager.ts, Room.ts (коды комнат, слоты, хост, автоочистка)
+│       └── game/           # (task-16) RoomRaceEngine.ts (авторитетный 60 Гц цикл гонки, 20 Гц снапшоты)
 ├── src/
 │   ├── main.ts             # Точка входа, инициализация Canvas, StateMachine, AudioEngine, контроллеров и камеры
 │   ├── style.css           # Стили контейнера, холста и ретро-оверлеев ввода
@@ -590,28 +592,29 @@ export interface GameState {
   - `RockMusicSequencer.ts` — 16-битный процедурный рок-секвенсор (136 BPM) для экранов `Garage` / `RaceResults` / `Victory` и fallback для `Race`, если MP3 недоступны;
   - `MusicPlayer.ts` — плеер гоночного MP3-плейлиста (`public/audio/music/` через `import.meta.env.BASE_URL`), автопереход по `ended`, ручное переключение (`nextTrack()`), пауза/резюм и плавный `ducking` (`-30%`) при репликах комментатора;
   - `VoicePlayer.ts` — озвучка комментатора Ларри (`playVoice(event: VoiceEvent)` из `public/audio/voice/`) с приоритетами, защитой от наложения и cooldowns.
+- **`src/types/multiplayer.ts`, `server/src/*`** (`DONE`, `task-13`) — общие DOM-free сетевые контракты (`AuthSession`, `LeaderboardEntry`, `LeaderboardResponse`, `RoomSnapshot`, `OnlineRaceInit`, `RaceSnapshot`, `OnlineRaceEvent`, `ClientWsMessage`, `ServerWsMessage`) и изолированный Node.js-бэкенд: `config.ts` (поддержка `DB_DRIVER=mysql|memory` и `DB_ALLOW_PUBLIC_KEY_RETRIEVAL` для MySQL 8 `caching_sha2_password`), `validation/profileValidation.ts`, слой БД `PlayerRepository` (`MySqlRepository` на `mysql2/promise` с пулом соединений, авто-DDL и транзакционным `recordOnlineRaceResults`, плюс `MemoryRepository`), HTTP-роутер `http/router.ts` (`/api/health`, `/api/auth/register`, `/api/auth/me`, `/api/profile`, `/api/leaderboard`), `http/jsonUtils.ts` (лимит тела `32 KB`), `http/rateLimit.ts` (`60 req/min`), graceful shutdown в `index.ts`, dev-прокси в `vite.config.ts`, конфиги `pm2` (`ecosystem.config.cjs`) и Nginx (`deploy/nginx-rock-race.conf`).
 
 ---
 
 ## 6. Развёртывание (Production)
 
-Проект развёрнут на сервере `n8robot.ru` как статический SPA/Canvas-бандл под подпутём `/rock_race/` + лёгкий Node.js-бэкенд (HTTP API + WebSocket) под управлением `pm2` с базой данных MySQL 8.0:
+Проект развёрнут и работает на сервере `n8robot.ru` как статический SPA/Canvas-бандл под подпутём `/rock_race/` + лёгкий Node.js-бэкенд (HTTP API + WebSocket) под управлением `pm2` с базой данных MySQL 8.0:
 
 | Параметр | Значение |
 |---|---|
 | Публичный URL | `https://n8robot.ru/rock_race/` |
-| HTTP API (прокси Nginx) | `https://n8robot.ru/rock_race/api/*` → `http://127.0.0.1:3001/api/*` |
-| WebSocket (прокси Nginx) | `wss://n8robot.ru/rock_race/ws` → `http://127.0.0.1:3001/ws` |
+| HTTP API (прокси Nginx) | `https://n8robot.ru/rock_race/api/*` → `http://127.0.0.1:3001/api/*` *(развёрнуто и проверено: `/api/health` → `{"ok":true,"db":"mysql","rooms":0}`)* |
+| WebSocket (прокси Nginx) | `wss://n8robot.ru/rock_race/ws` → `http://127.0.0.1:3001/ws` *(подключается в `task-15`)* |
 | Сервер (SSH) | `user2@82.202.141.21` (владелец каталога `user2:user2`) |
 | Директория репозитория | `/var/www/html/rock_race` |
 | Раздаваемая статика | `/var/www/html/rock_race/dist/` |
-| Процесс бэкенда | `pm2` (`rock-race-server`, `server/dist/index.js`, порт `127.0.0.1:3001`, 1 инстанс) |
-| База данных | Существующий MySQL 8.0.44 (`rock_race`, `utf8mb4_unicode_ci`, доступ через phpMyAdmin) |
-| Конфигурация Nginx | `/etc/nginx/sites-enabled/n8n` |
+| Процесс бэкенда | `pm2` (`rock-race-server`, `server/dist/index.js`, порт `127.0.0.1:3001`, 1 инстанс, `max_memory_restart: 300M`) |
+| База данных | Существующий MySQL 8.0.44: БД `rock_race` (`utf8mb4_unicode_ci`) и выделенный пользователь `rock_race` (управление через phpMyAdmin) |
+| Конфигурация Nginx | `/etc/nginx/sites-enabled/n8n` (блоки из `server/deploy/nginx-rock-race.conf`) |
 
 ### Архитектурные инварианты деплоя
 1. **Относительный `base: './'` в `vite.config.ts` и trailing slash в Nginx:** правило `location = /rock_race { return 301 /rock_race/; }` гарантирует завершающий слэш в URL. Благодаря этому все относительные пути бандла, медиафайлов (`${import.meta.env.BASE_URL}audio/...`), HTTP API (`./api/...`) и WebSocket (`./ws`) разрешаются строго внутри `/rock_race/` и одинаково работают как на локальном Vite dev-сервере, так и на `https://n8robot.ru/rock_race/`.
-2. **Изоляция медиафайлов и секретов от Git:** `public/audio/*` и `server/.env` находятся в `.gitignore`. Учётные данные MySQL задаются строго через `server/.env` (отдельный пользователь `rock_race` с правами только на БД `rock_race`).
+2. **Изоляция медиафайлов и секретов от Git:** `public/audio/*` и `server/.env` находятся в `.gitignore`. Учётные данные MySQL задаются строго через `server/.env` (отдельный пользователь `rock_race` с правами только на БД `rock_race`; для MySQL 8 `caching_sha2_password` без TLS по `127.0.0.1` используется `DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true`).
 3. **Отказоустойчивость аудио и офлайн-режим:** при отсутствии медиафайлов клиент переключается на встроенный `RockMusicSequencer` и Web Audio SFX; при временной недоступности бэкенда карьера продолжает работать локально через `localStorage` без блокировки игры.
 
 ---

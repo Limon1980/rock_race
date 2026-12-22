@@ -17,6 +17,8 @@ import { InputManager } from './core/InputManager.ts';
 import { StateMachine } from './core/StateMachine.ts';
 import { Announcer } from './core/Announcer.ts';
 import { ChampionshipManager } from './core/ChampionshipManager.ts';
+import { ProfileSync } from './core/ProfileSync.ts';
+import { ApiClient } from './net/ApiClient.ts';
 import {
   AMMO_SHOP_CONFIG,
   getCarCatalogEntry,
@@ -79,6 +81,11 @@ import { HeroSelectScreen } from './ui/HeroSelectScreen.ts';
 import { GarageScreen, type GarageActionResult } from './ui/GarageScreen.ts';
 import { RaceResultsScreen } from './ui/RaceResultsScreen.ts';
 import { VictoryScreen } from './ui/VictoryScreen.ts';
+import { NicknameModal } from './ui/NicknameModal.ts';
+import {
+  LeaderboardScreen,
+  type LeaderboardReturnScreen,
+} from './ui/LeaderboardScreen.ts';
 
 /**
  * Базовое логическое разрешение игрового холста (16:9).
@@ -143,13 +150,14 @@ function createRaceSession(
 }
 
 /**
- * Контроллеры экономики гаража — валидируют покупки, не допускают ухода в минус
- * и немедленно сохраняют профиль в localStorage.
+ * Контроллеры экономики гаража — валидируют покупки, не допускают ухода в минус,
+ * немедленно сохраняют профиль в localStorage и планируют фоновую синхронизацию с сервером.
  */
 function handleSelectOrBuyCar(
   profile: PlayerProfile,
   classId: CarClassId,
   audio: AudioEngine,
+  profileSync: ProfileSync,
 ): GarageActionResult {
   const entry = getCarCatalogEntry(classId);
   if (profile.activeCar === classId) {
@@ -160,6 +168,7 @@ function handleSelectOrBuyCar(
   if (profile.ownedCars.includes(classId)) {
     profile.activeCar = classId;
     saveProfile(profile);
+    profileSync.scheduleProfileSync(profile);
     audio.playUiClick();
     return { ok: true, message: `${entry.name} EQUIPPED!` };
   }
@@ -176,6 +185,7 @@ function handleSelectOrBuyCar(
   profile.ownedCars.push(classId);
   profile.activeCar = classId;
   saveProfile(profile);
+  profileSync.scheduleProfileSync(profile);
   audio.playPurchase();
   return { ok: true, message: `PURCHASED ${entry.name}!` };
 }
@@ -184,9 +194,11 @@ function handleSelectColor(
   profile: PlayerProfile,
   color: CarColorId,
   audio: AudioEngine,
+  profileSync: ProfileSync,
 ): GarageActionResult {
   profile.carColor = color;
   saveProfile(profile);
+  profileSync.scheduleProfileSync(profile);
   audio.playUiClick();
   return { ok: true, message: `PAINT COLOR SET TO ${color.toUpperCase()}!` };
 }
@@ -195,6 +207,7 @@ function handleBuyUpgrade(
   profile: PlayerProfile,
   key: UpgradeKey,
   audio: AudioEngine,
+  profileSync: ProfileSync,
 ): GarageActionResult {
   const upgrades = profile.upgradesByCar[profile.activeCar];
   const cfg = UPGRADE_CONFIG[key];
@@ -216,6 +229,7 @@ function handleBuyUpgrade(
   profile.money -= cost;
   upgrades[key] = currentLevel + 1;
   saveProfile(profile);
+  profileSync.scheduleProfileSync(profile);
   audio.playPurchase();
   return { ok: true, message: `${cfg.label} UPGRADED TO LEVEL ${upgrades[key]}!` };
 }
@@ -224,6 +238,7 @@ function handleBuyAmmo(
   profile: PlayerProfile,
   key: AmmoKey,
   audio: AudioEngine,
+  profileSync: ProfileSync,
 ): GarageActionResult {
   const cfg = AMMO_SHOP_CONFIG[key];
   const current = profile.ammoStock[key];
@@ -243,6 +258,7 @@ function handleBuyAmmo(
   profile.money -= cfg.cost;
   profile.ammoStock[key] = Math.min(cfg.maxLimit, current + cfg.packSize);
   saveProfile(profile);
+  profileSync.scheduleProfileSync(profile);
   audio.playPurchase();
   return {
     ok: true,
@@ -277,6 +293,12 @@ function bootstrap(): void {
   const initialProfile = loadProfile() ?? createDefaultProfile();
   championship.syncProfileStageMetadata(initialProfile);
 
+  // Сохраняем код комнаты из ?room=XXXX (если есть) для подключения онлайн-лобби в task-15
+  const urlParams = new URLSearchParams(window.location.search);
+  const rawRoomCode = urlParams.get('room')?.trim().toUpperCase() ?? '';
+  const pendingRoomCode: string | null = /^[A-Z0-9]{4}$/.test(rawRoomCode) ? rawRoomCode : null;
+  void pendingRoomCode;
+
   const audio = new AudioEngine(initialProfile.soundMuted);
 
   // Ленивая разблокировка AudioContext по первому жесту пользователя
@@ -286,11 +308,21 @@ function bootstrap(): void {
   window.addEventListener('keydown', handleUserGesture, { passive: true });
   window.addEventListener('mousedown', handleUserGesture, { passive: true });
 
+  const apiClient = new ApiClient();
+
   const state: GameState = {
     screen: 'Title',
     profile: initialProfile,
+    auth: null,
     race: null,
   };
+
+  const profileSync = new ProfileSync(apiClient, {
+    onStatusChange: (_status, session) => {
+      state.auth = session;
+    },
+  });
+  state.auth = profileSync.getSession();
 
   // При сворачивании вкладки мгновенно глушим звук и ставим заезд на паузу
   document.addEventListener('visibilitychange', () => {
@@ -308,6 +340,7 @@ function bootstrap(): void {
     state.profile.soundMuted = muted;
     if (hasSavedProfile() || state.screen !== 'Title') {
       saveProfile(state.profile);
+      profileSync.scheduleProfileSync(state.profile);
     }
     if (!muted) {
       audio.playUiClick();
@@ -336,8 +369,53 @@ function bootstrap(): void {
 
   const stateMachine = new StateMachine(state);
 
+  let titleScreen: TitleScreen;
+
+  // Оверлей быстрого входа по никнейму (3–16 символов) поверх Canvas
+  const nicknameModal = new NicknameModal({
+    onSubmitNickname: async (nickname: string) => {
+      audio.unlock();
+      const localProfile = hasSavedProfile() ? state.profile : undefined;
+      const registered = await profileSync.registerNickname(nickname, localProfile);
+      state.auth = registered.session;
+      championship.syncProfileStageMetadata(registered.profile);
+      state.profile = registered.profile;
+      audio.setMuted(registered.profile.soundMuted);
+      titleScreen.refreshSavedProfile();
+      audio.playPurchase();
+    },
+    onPlayOffline: () => {
+      input.clearAll();
+    },
+    onUiClick: () => {
+      audio.unlock();
+      audio.playUiClick();
+    },
+  });
+
+  // Экран рейтинга TOP RACERS (Leaderboard)
+  const leaderboardScreen = new LeaderboardScreen(
+    input,
+    apiClient,
+    {
+      onBack: (returnScreen) => {
+        stateMachine.transitionTo(returnScreen);
+      },
+      onUiClick: () => audio.playUiClick(),
+    },
+    CANVAS_WIDTH,
+    CANVAS_HEIGHT,
+  );
+
+  const openLeaderboard = (from: LeaderboardReturnScreen): void => {
+    audio.unlock();
+    audio.playUiClick();
+    leaderboardScreen.setReturnScreen(from);
+    stateMachine.transitionTo('Leaderboard');
+  };
+
   // 1. Титульный экран (Title)
-  const titleScreen = new TitleScreen(
+  titleScreen = new TitleScreen(
     input,
     {
       onNewCareer: () => {
@@ -353,6 +431,15 @@ function bootstrap(): void {
         audio.setMuted(savedProfile.soundMuted);
         stateMachine.transitionTo('Garage');
       },
+      onOpenLeaderboard: () => openLeaderboard('Title'),
+      onOpenSignIn: () => {
+        audio.unlock();
+        audio.playUiClick();
+        input.clearAll();
+        nicknameModal.show();
+      },
+      getSyncStatus: () => profileSync.getStatus(),
+      isModalOpen: () => nicknameModal.isOpen(),
     },
     CANVAS_WIDTH,
     CANVAS_HEIGHT,
@@ -369,6 +456,16 @@ function bootstrap(): void {
     render: (gameState, context) => titleScreen.render(gameState, context),
   });
 
+  stateMachine.register('Leaderboard', {
+    onEnter: (gameState) => {
+      audio.stopEngine();
+      leaderboardScreen.onEnter(gameState);
+    },
+    onExit: () => leaderboardScreen.onExit(),
+    update: (gameState, dt) => leaderboardScreen.update(gameState, dt),
+    render: (gameState, context) => leaderboardScreen.render(gameState, context),
+  });
+
   // 2. Экран выбора пилота (SelectHero)
   const heroSelectScreen = new HeroSelectScreen(
     input,
@@ -376,11 +473,15 @@ function bootstrap(): void {
       onConfirmHero: (heroId: HeroId) => {
         audio.unlock();
         audio.playPurchase();
+        // При старте новой карьеры сохраняем накопительный рейтинг (careerStats)
+        const preservedStats = { ...state.profile.careerStats };
         const freshProfile = createDefaultProfile(heroId);
+        freshProfile.careerStats = preservedStats;
         freshProfile.soundMuted = audio.isMuted();
         championship.syncProfileStageMetadata(freshProfile);
         state.profile = freshProfile;
         saveProfile(state.profile);
+        void profileSync.syncProfileNow(state.profile);
         stateMachine.transitionTo('Garage');
       },
       onBack: () => {
@@ -403,10 +504,10 @@ function bootstrap(): void {
   const garageScreen = new GarageScreen(
     input,
     {
-      onSelectOrBuyCar: (classId) => handleSelectOrBuyCar(state.profile, classId, audio),
-      onSelectColor: (color) => handleSelectColor(state.profile, color, audio),
-      onBuyUpgrade: (key) => handleBuyUpgrade(state.profile, key, audio),
-      onBuyAmmo: (key) => handleBuyAmmo(state.profile, key, audio),
+      onSelectOrBuyCar: (classId) => handleSelectOrBuyCar(state.profile, classId, audio, profileSync),
+      onSelectColor: (color) => handleSelectColor(state.profile, color, audio, profileSync),
+      onBuyUpgrade: (key) => handleBuyUpgrade(state.profile, key, audio, profileSync),
+      onBuyAmmo: (key) => handleBuyAmmo(state.profile, key, audio, profileSync),
       onStartRace: () => {
         audio.unlock();
         stateMachine.transitionTo('Race');
@@ -414,6 +515,7 @@ function bootstrap(): void {
       onBackToTitle: () => {
         stateMachine.transitionTo('Title');
       },
+      onOpenLeaderboard: () => openLeaderboard('Garage'),
       onToggleMute: () => toggleSoundMute(),
       isMuted: () => audio.isMuted(),
       getNextTrackLabel: () => championship.getNextTrackLabel(state.profile),
@@ -438,11 +540,16 @@ function bootstrap(): void {
 
   const startFreshCareer = (): void => {
     const muted = audio.isMuted();
+    // Сохраняем учётную запись и накопительные careerStats, сбрасывая только прогресс текущей кампании
+    const preservedStats = { ...state.profile.careerStats };
     resetProfile();
     const freshProfile = createDefaultProfile();
+    freshProfile.careerStats = preservedStats;
     freshProfile.soundMuted = muted;
     championship.syncProfileStageMetadata(freshProfile);
     state.profile = freshProfile;
+    saveProfile(state.profile);
+    void profileSync.syncProfileNow(state.profile);
     stateMachine.transitionTo('SelectHero');
   };
 
@@ -843,6 +950,7 @@ function bootstrap(): void {
             playerCar.ammo,
             race.track.name,
           );
+          void profileSync.syncProfileNow(gameState.profile);
 
           const carClassesByCarId: Record<string, CarClassId> = {};
           for (const car of race.cars) {
@@ -967,9 +1075,34 @@ function bootstrap(): void {
   // Запуск с титульного экрана: Title -> SelectHero -> Garage -> Race -> RaceResults -> Garage
   stateMachine.start('Title');
 
+  // Фоновый автологин по токену и гидратация профиля с сервера без блокировки старта игры
+  void profileSync.bootstrapAuthAndProfile().then((authResult) => {
+    state.auth = authResult.session;
+
+    if (authResult.status === 'online' && authResult.profile) {
+      const safeToHydrate =
+        state.screen === 'Title' ||
+        state.screen === 'Garage' ||
+        state.screen === 'Leaderboard';
+      if (safeToHydrate) {
+        championship.syncProfileStageMetadata(authResult.profile);
+        state.profile = authResult.profile;
+        audio.setMuted(authResult.profile.soundMuted);
+        titleScreen.refreshSavedProfile();
+      }
+    } else if (
+      authResult.status === 'needs_auth' &&
+      state.screen === 'Title' &&
+      !nicknameModal.isOpen()
+    ) {
+      input.clearAll();
+      nicknameModal.show();
+    }
+  });
+
   const gameLoop = new GameLoop({
     update: (dt) => {
-      if (input.wasJustPressed('KeyM')) {
+      if (!nicknameModal.isOpen() && input.wasJustPressed('KeyM')) {
         toggleSoundMute();
       }
       stateMachine.update(dt);

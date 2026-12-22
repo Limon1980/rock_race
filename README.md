@@ -88,14 +88,21 @@ npm run preview
 ## Продакшн-сервер и деплой
 
 - **URL:** `https://n8robot.ru/rock_race/`
+- **HTTP API:** `https://n8robot.ru/rock_race/api/*` → `http://127.0.0.1:3001/api/*` (проверка: `GET /rock_race/api/health`)
+- **WebSocket:** `wss://n8robot.ru/rock_race/ws` → `http://127.0.0.1:3001/ws`
 - **Хост:** `82.202.141.21` (SSH: `ssh user2@82.202.141.21`, владелец каталога — `user2:user2`)
 - **Каталог проекта:** `/var/www/html/rock_race`
-- **Конфиг Nginx:** `/etc/nginx/sites-enabled/n8n` (`location = /rock_race` → `301 /rock_race/`, `location /rock_race/` → `alias /var/www/html/rock_race/dist/;`)
+- **Бэкенд:** `pm2` (`rock-race-server`, `server/dist/index.js`, база данных MySQL 8.0 `rock_race`; подробная инструкция в [`server/README.md`](./server/README.md))
+- **Конфиг Nginx:** `/etc/nginx/sites-enabled/n8n` (статика `/rock_race/` → `/var/www/html/rock_race/dist/` + прокси из `server/deploy/nginx-rock-race.conf`)
 
-### Обновление кода на сервере
+### Обновление фронтенда и бэкенда на сервере
 
 ```bash
+# Обновление фронтенда
 ssh user2@82.202.141.21 "cd /var/www/html/rock_race && git pull && npm ci && npm run build"
+
+# Обновление и перезапуск бэкенда (pm2)
+ssh user2@82.202.141.21 "cd /var/www/html/rock_race/server && npm ci && npm run build && pm2 restart rock-race-server"
 ```
 
 ### Загрузка опционального аудио (Git Bash из корня проекта)
@@ -121,12 +128,16 @@ ssh user2@82.202.141.21 "cd /var/www/html/rock_race && npm run build"
 ```text
 ├── docs/
 │   ├── GDD.md              # Игровой дизайн, механика, баланс и экономика
-│   ├── ARCHITECTURE.md     # Модульная архитектура, изометрия и TS-контракты
+│   ├── ARCHITECTURE.md     # Модульная архитектура, изометрия, БД и TS-контракты
 │   └── AGENTS.md           # Регламент разработки
-├── tasks/                  # История и очередь атомарных задач (task-01 .. task-12)
+├── tasks/                  # История и очередь атомарных задач (task-01 .. task-16)
+├── server/                 # Изолированный Node.js-бэкенд (HTTP API, MySQL 8.0, pm2, Nginx)
+│   ├── sql/schema.sql      # Схема MySQL (players, race_history, индексы лидерборда)
+│   ├── deploy/             # Конфиг Nginx (/rock_race/api/ и /rock_race/ws)
+│   └── src/                # config, validation, db (MySQL + Memory), http router
 ├── src/
 │   ├── main.ts             # Инициализация Canvas, StateMachine, AudioEngine и камеры
-│   ├── types/              # Строгие TypeScript-интерфейсы (без внутренних импортов)
+│   ├── types/              # Строгие TypeScript-интерфейсы (game.ts, multiplayer.ts — shared с /server)
 │   ├── core/               # GameLoop (60 Гц), InputManager, StateMachine, прогресс, экономика
 │   ├── physics/            # Чистая 2.5D-физика и столкновения (без DOM/Canvas/Audio)
 │   ├── entities/           # 3D-примитивы и рендер 4 классов машин, ИИ ботов, боевая система, частицы
@@ -142,8 +153,5 @@ ssh user2@82.202.141.21 "cd /var/www/html/rock_race && npm run build"
 
 ## Стек
 
-- **TypeScript 5.8** (`strict: true`, без `any`)
-- **Vite 6** (сборка с относительным `base: './'`, совместима с GitHub Pages)
-- **HTML5 Canvas 2D** (`960×540`, изометрия `~30°`)
-- **Web Audio API**
-- **Zero runtime dependencies**
+- **Фронтенд:** TypeScript 5.8 (`strict: true`, без `any`), Vite 6 (`base: './'`), HTML5 Canvas 2D (`960×540`, изометрия `~30°`), Web Audio API, **zero runtime dependencies**
+- **Бэкенд (`/server/`):** Node.js 20+, TypeScript (`strict`), встроенный `node:http`, MySQL 8.0 (`mysql2/promise`), сборка `esbuild`, запуск через `pm2` за Nginx

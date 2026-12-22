@@ -1,6 +1,6 @@
 # Task 14: Вход по никнейму, синхронизация профиля и таблица рейтинга (`Leaderboard`)
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-13-backend-setup-and-mysql-done.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md` (разделы 2, 4, 5, 7.3, 7.4), `docs/GDD.md`
@@ -103,14 +103,14 @@
 
 ## Критерии приёмки (Definition of Done)
 
-- [ ] `InputManager` корректно пропускает клавиши (`Space`, `Arrow*`, `KeyM`, `WASD`), когда фокус находится в `<input>` / `<textarea>`.
-- [ ] При первом запуске (без `token` в `localStorage`) показывается ретро-оверлей ввода никнейма; валидное имя регистрируется в БД через `POST /api/auth/register`, `token` сохраняется в `localStorage`.
-- [ ] При повторном открытии/перезагрузке страницы (`F5`) происходит автоматический вход через `GET /api/auth/me` без повторного запроса имени; профиль подтягивается с сервера.
-- [ ] Покупки в гараже и результаты одиночных гонок сохраняются в БД через `PUT /api/profile` и в `localStorage`.
-- [ ] При выключенном сервере игра не падает и не зависает: доступна кнопка `PLAY OFFLINE`, весь одиночный режим и гараж полностью работоспособны на `localStorage`.
-- [ ] `NEW CAREER` сохраняет учётную запись и накопительные `careerStats` (игрок не теряет рейтинг).
-- [ ] Экран `Leaderboard` открывается из `Title` и `Garage`, показывает топ-20 (`#`, `PILOT`, `SCORE`, `WINS`, `KILLS`, `PLANET`), подсвечивает текущего игрока, умеет обновляться (`REFRESH`) и возвращать на предыдущий экран (`BACK` / `Esc`).
-- [ ] `npm run typecheck` и `npm run build` проходят с кодом `0`, без `any` и без новых runtime-зависимостей в корневом `package.json`.
+- [x] `InputManager` корректно пропускает клавиши (`Space`, `Arrow*`, `KeyM`, `WASD`), когда фокус находится в `<input>` / `<textarea>`.
+- [x] При первом запуске (без `token` в `localStorage`) показывается ретро-оверлей ввода никнейма; валидное имя регистрируется в БД через `POST /api/auth/register`, `token` сохраняется в `localStorage`.
+- [x] При повторном открытии/перезагрузке страницы (`F5`) происходит автоматический вход через `GET /api/auth/me` без повторного запроса имени; профиль подтягивается с сервера.
+- [x] Покупки в гараже и результаты одиночных гонок сохраняются в БД через `PUT /api/profile` и в `localStorage`.
+- [x] При выключенном сервере игра не падает и не зависает: доступна кнопка `PLAY OFFLINE`, весь одиночный режим и гараж полностью работоспособны на `localStorage`.
+- [x] `NEW CAREER` сохраняет учётную запись и накопительные `careerStats` (игрок не теряет рейтинг).
+- [x] Экран `Leaderboard` открывается из `Title` и `Garage`, показывает топ-20 (`#`, `PILOT`, `SCORE`, `WINS`, `KILLS`, `PLANET`), подсвечивает текущего игрока, умеет обновляться (`REFRESH`) и возвращать на предыдущий экран (`BACK` / `Esc`).
+- [x] `npm run typecheck` и `npm run build` проходят с кодом `0`, без `any` и без новых runtime-зависимостей в корневом `package.json`.
 
 ---
 
@@ -134,3 +134,25 @@ npm run dev
 4. Начать карьеру, проехать 1 гонку (или купить апгрейд), перезагрузить страницу → прогресс восстановился с сервера.
 5. Открыть `TOP RACERS` с `Title` и из `Garage` → видна строка `CyberPilot` с подсветкой и актуальными `SCORE`/`WINS`/`KILLS`/`PLANET`.
 6. Остановить бэкенд, перезагрузить страницу → игра стабильно работает в офлайн-режиме на `localStorage`, в `Leaderboard` отображается аккуратное сообщение о недоступности сервера.
+
+---
+
+## Отчёт о выполнении
+
+### Созданные файлы
+- `src/net/ApiClient.ts` — типизированный HTTP-клиент (`./api/`, `AbortController` с таймаутом `6000 мс`, класс `ApiError`, методы `register`, `getMe`, `updateProfile`, `getLeaderboard`).
+- `src/core/AuthStorage.ts` — валидируемое хранение `AuthSession` в `localStorage` (`rrr_web_auth_v1`: `loadAuthSession`, `saveAuthSession`, `clearAuthSession`).
+- `src/core/ProfileSync.ts` — оркестратор автологина (`bootstrapAuthAndProfile`), регистрации (`registerNickname`) и фоновой синхронизации (`scheduleProfileSync` с debounce `400 мс`, `syncProfileNow`) с защитой от параллельных гонок и отказоустойчивым переходом в `offline`.
+- `src/ui/NicknameModal.ts` — ретро-оверлей ввода никнейма поверх Canvas (`#ui-overlay`), клиентская превалидация `3–16` символов, обработка `409 NICKNAME_TAKEN` / `400` / офлайн-ошибок, кнопки `PLAY` и `PLAY OFFLINE`.
+- `src/ui/LeaderboardScreen.ts` — Canvas 2D экран `GALACTIC LEADERBOARD — TOP 20 RACERS` с постраничным выводом (1–10 / 11–20, стрелки/колесо/кнопки), подсветкой Топ-3 и текущего игрока, закреплённой строкой `YOUR POSITION` при месте `> 20`, состояниями загрузки/ошибки, кнопками `REFRESH` и `BACK [ESC]`.
+
+### Изменённые файлы
+- `src/core/InputManager.ts` — добавлена проверка `isTextInputFocused()` в `handleKeyDown`/`handleKeyUp` (не перехватывает клавиши и не вызывает `preventDefault()` в текстовых полях), добавлены `getWheelDelta()` и `clearAll()`.
+- `src/style.css` — добавлены стили ретро-оверлея `.rrr-overlay` / `.rrr-modal` поверх `#game-canvas` без нарушения центрирования и пропорций `16:9`.
+- `src/ui/TitleScreen.ts` — добавлены кнопка `TOP RACERS`, бейдж пилота (`PILOT: <NICKNAME>` + индикатор `ONLINE`/`OFFLINE`), кнопка `SIGN IN` при отсутствии сессии и защита от перехвата ввода при открытом модальном окне.
+- `src/ui/GarageScreen.ts` — добавлена кнопка `TOP RACERS` в верхней консоли (поддержка мыши и клавиатурного фокуса, согласовано с `staticBgCanvas`) и отображение никнейма игрока в шапке консоли.
+- `src/main.ts` — подключены `ApiClient`, `ProfileSync`, `NicknameModal`, зарегистрирован экран `'Leaderboard'`, настроена синхронизация профиля после покупок в гараже, выбора героя, сброса карьеры (с сохранением учётной записи и `careerStats`) и завершения одиночной гонки, добавлено чтение `?room=XXXX` для `task-15`.
+
+### Верификация
+- `npm run typecheck` (`tsc --noEmit`): `0` (без ошибок и предупреждений).
+- `npm run build` (`tsc --noEmit && vite build`): `0` (собран бандл `dist/assets/index-0b_JAHr0.js`, `263.62 kB`).

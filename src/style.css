@@ -18,6 +18,7 @@ body {
 }
 
 #app {
+  position: relative;
   width: 100%;
   height: 100%;
   display: grid;
@@ -32,4 +33,138 @@ body {
   box-shadow: 0 0 36px rgba(255, 110, 20, 0.22);
   background-color: #121216;
   image-rendering: pixelated;
+}
+
+/* Ретро-оверлей ввода никнейма поверх игрового холста */
+.rrr-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(7, 6, 12, 0.78);
+  backdrop-filter: blur(2px);
+}
+
+.rrr-overlay.rrr-hidden {
+  display: none;
+}
+
+.rrr-modal {
+  width: min(440px, 92vw);
+  padding: 24px 26px 22px;
+  background: linear-gradient(180deg, #1f1924 0%, #16121a 55%, #100d14 100%);
+  border: 3px solid #ff7b1a;
+  box-shadow:
+    0 0 0 2px #0b090e inset,
+    0 0 32px rgba(255, 123, 26, 0.28),
+    0 16px 40px rgba(0, 0, 0, 0.75);
+  color: #f8fafc;
+  font-family: 'Courier New', Courier, monospace;
+  text-align: center;
+}
+
+.rrr-modal-title {
+  margin-bottom: 8px;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  color: #ffd13b;
+  text-shadow: 0 2px 0 #09080c;
+}
+
+.rrr-modal-hint {
+  margin-bottom: 16px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #94a3b8;
+  letter-spacing: 0.4px;
+}
+
+.rrr-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rrr-modal-input {
+  width: 100%;
+  padding: 12px 14px;
+  background: #0c0a11;
+  border: 2px solid #5b3b34;
+  color: #fff3a1;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 1.5px;
+  text-align: center;
+  outline: none;
+  user-select: text;
+}
+
+.rrr-modal-input::placeholder {
+  color: #475569;
+}
+
+.rrr-modal-input:focus {
+  border-color: #ffd13b;
+  box-shadow: 0 0 12px rgba(255, 209, 59, 0.28);
+}
+
+.rrr-modal-input:disabled {
+  opacity: 0.65;
+}
+
+.rrr-modal-error {
+  min-height: 18px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f87171;
+  line-height: 1.35;
+}
+
+.rrr-modal-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.rrr-btn {
+  flex: 1;
+  padding: 11px 14px;
+  border: 2px solid #6b3b34;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  cursor: pointer;
+  transition: transform 0.08s ease, border-color 0.12s ease, filter 0.12s ease;
+}
+
+.rrr-btn:hover:not(:disabled) {
+  border-color: #ffd633;
+  filter: brightness(1.12);
+}
+
+.rrr-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.rrr-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.rrr-btn-primary {
+  background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
+  border-color: #ff7b1a;
+  color: #fff3a1;
+}
+
+.rrr-btn-secondary {
+  background: linear-gradient(180deg, #2d2635 0%, #191520 100%);
+  border-color: #4b5563;
+  color: #cbd5e1;
 }

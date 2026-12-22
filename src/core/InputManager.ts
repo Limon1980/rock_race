@@ -26,6 +26,7 @@ export class InputManager {
   private pointerPos: Vec2 = { x: -1, y: -1 };
   private pointerInside = false;
   private pendingClick: Vec2 | null = null;
+  private pendingWheelDelta = 0;
 
   constructor(target: Window = window) {
     this.target = target;
@@ -52,6 +53,7 @@ export class InputManager {
     this.canvas.addEventListener('mousemove', this.handleMouseMove);
     this.canvas.addEventListener('mousedown', this.handleMouseDown);
     this.canvas.addEventListener('mouseleave', this.handleMouseLeave);
+    this.canvas.addEventListener('wheel', this.handleWheel, { passive: true });
   }
 
   private detachCanvas(): void {
@@ -61,6 +63,7 @@ export class InputManager {
     this.canvas.removeEventListener('mousemove', this.handleMouseMove);
     this.canvas.removeEventListener('mousedown', this.handleMouseDown);
     this.canvas.removeEventListener('mouseleave', this.handleMouseLeave);
+    this.canvas.removeEventListener('wheel', this.handleWheel);
     this.canvas = null;
   }
 
@@ -137,11 +140,29 @@ export class InputManager {
   }
 
   /**
-   * Очищает буфер одиночных нажатий и кликов после обработки тика.
+   * Возвращает суммарную прокрутку колеса мыши за текущий тик (deltaY).
+   */
+  public getWheelDelta(): number {
+    return this.pendingWheelDelta;
+  }
+
+  /**
+   * Очищает буфер одиночных нажатий, кликов и колеса мыши после обработки тика.
    */
   public flushJustPressed(): void {
     this.justPressedBuffer.clear();
     this.pendingClick = null;
+    this.pendingWheelDelta = 0;
+  }
+
+  /**
+   * Полностью сбрасывает зажатые клавиши и буферы (например, при открытии модального окна).
+   */
+  public clearAll(): void {
+    this.pressed.clear();
+    this.justPressedBuffer.clear();
+    this.pendingClick = null;
+    this.pendingWheelDelta = 0;
   }
 
   /**
@@ -152,9 +173,16 @@ export class InputManager {
     this.target.removeEventListener('keyup', this.handleKeyUp);
     this.target.removeEventListener('blur', this.handleBlur);
     this.detachCanvas();
-    this.pressed.clear();
-    this.justPressedBuffer.clear();
-    this.pendingClick = null;
+    this.clearAll();
+  }
+
+  private isTextInputFocused(): boolean {
+    const el = document.activeElement;
+    return (
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      (el instanceof HTMLElement && el.isContentEditable)
+    );
   }
 
   private toLogicalCoords(clientX: number, clientY: number): Vec2 {
@@ -190,7 +218,15 @@ export class InputManager {
     this.pointerInside = false;
   };
 
+  private readonly handleWheel = (event: WheelEvent): void => {
+    this.pendingWheelDelta += event.deltaY;
+  };
+
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    // Не перехватываем клавиши и не вызываем preventDefault, когда пользователь печатает в поле ввода
+    if (this.isTextInputFocused()) {
+      return;
+    }
     const { code } = event;
     if (PREVENT_DEFAULT_CODES.has(code)) {
       event.preventDefault();
@@ -202,12 +238,13 @@ export class InputManager {
   };
 
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
+    if (this.isTextInputFocused()) {
+      return;
+    }
     this.pressed.delete(event.code);
   };
 
   private readonly handleBlur = (): void => {
-    this.pressed.clear();
-    this.justPressedBuffer.clear();
-    this.pendingClick = null;
+    this.clearAll();
   };
 }
