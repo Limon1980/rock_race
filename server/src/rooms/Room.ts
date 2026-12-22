@@ -19,6 +19,7 @@ import {
 import { calculatePlayerCarStats } from '../../../src/core/StatCalculator.ts';
 import { getPlanetByIndex } from '../../../src/tracks/planets.ts';
 import { getTracksForPlanet, TRACK_CATALOG } from '../../../src/tracks/trackCatalog.ts';
+import type { RoomRaceEngine } from '../game/RoomRaceEngine.ts';
 
 export class RoomActionError extends Error {
   public readonly code: WsErrorCode;
@@ -103,6 +104,7 @@ export class Room {
   public hostPlayerId: number;
   public planetIndex: 0 | 1 | 2 | 3;
   public trackIndex: 0 | 1 | 2 | 3;
+  public raceEngine: RoomRaceEngine | null = null;
 
   private readonly slots: [
     RoomMember | null,
@@ -476,6 +478,13 @@ export class Room {
   /**
    * Возвращает комнату в фазу waiting (после финиша или из заглушки countdown в task-15).
    */
+  public stopRaceEngine(): void {
+    if (this.raceEngine) {
+      this.raceEngine.stop();
+      this.raceEngine = null;
+    }
+  }
+
   public returnToLobby(playerId: number): void {
     const member = this.getMember(playerId);
     if (!member) {
@@ -485,6 +494,8 @@ export class Room {
     if (this.phase === 'waiting') {
       return;
     }
+
+    this.stopRaceEngine();
 
     // Удаляем отключившихся игроков и сбрасываем ready у гостей
     for (const idx of SLOT_INDICES) {

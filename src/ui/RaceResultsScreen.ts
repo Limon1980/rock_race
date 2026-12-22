@@ -19,11 +19,14 @@ export interface RaceResultsViewData {
   results: readonly RaceResultEntry[];
   carClassesByCarId: Readonly<Record<string, CarClassId>>;
   summary: RaceOutcomeSummary;
+  isOnline?: boolean;
+  roomCode?: string;
 }
 
 export interface RaceResultsCallbacks {
   onContinueToGarage: () => void;
   onStartNewCareer: () => void;
+  onReturnToLobby?: () => void;
   onUiClick?: () => void;
 }
 
@@ -100,7 +103,22 @@ export class RaceResultsScreen {
     this.input.setPointerCursor(false);
   }
 
-  private getButtons(): Array<{ id: 'garage' | 'new_career'; label: string; rect: Rect }> {
+  private getButtons(): Array<{ id: 'lobby' | 'garage' | 'new_career'; label: string; rect: Rect }> {
+    if (this.data?.isOnline) {
+      return [
+        {
+          id: 'lobby',
+          label: 'RETURN TO LOBBY',
+          rect: { x: 170, y: 472, w: 300, h: 46 },
+        },
+        {
+          id: 'garage',
+          label: 'BACK TO GARAGE',
+          rect: { x: 490, y: 472, w: 300, h: 46 },
+        },
+      ];
+    }
+
     const isChampion = this.data?.summary.outcome === 'championship_won';
     if (isChampion) {
       return [
@@ -165,16 +183,18 @@ export class RaceResultsScreen {
     }
   }
 
-  private activateButton(id: 'garage' | 'new_career'): void {
+  private activateButton(id: 'lobby' | 'garage' | 'new_career'): void {
     this.callbacks.onUiClick?.();
-    if (id === 'new_career') {
+    if (id === 'lobby') {
+      this.callbacks.onReturnToLobby?.();
+    } else if (id === 'new_career') {
       this.callbacks.onStartNewCareer();
     } else {
       this.callbacks.onContinueToGarage();
     }
   }
 
-  public render(_state: GameState, ctx: CanvasRenderingContext2D): void {
+  public render(state: GameState, ctx: CanvasRenderingContext2D): void {
     const w = this.canvasWidth;
     const h = this.canvasHeight;
 
@@ -194,7 +214,7 @@ export class RaceResultsScreen {
       return;
     }
 
-    const { results, carClassesByCarId, summary } = this.data;
+    const { results, carClassesByCarId, summary, isOnline, roomCode } = this.data;
     const snap = summary.stageProgressSnapshot;
     const playerResult = results.find((r) => r.isPlayer) ?? results[0];
 
@@ -203,15 +223,14 @@ export class RaceResultsScreen {
     ctx.textBaseline = 'middle';
     ctx.font = '900 28px "Courier New", monospace';
     ctx.fillStyle = '#ffd13b';
-    ctx.fillText('RACE RESULTS', w * 0.5, 40);
+    ctx.fillText(isOnline ? 'ONLINE RACE RESULTS' : 'RACE RESULTS', w * 0.5, 40);
 
     ctx.font = 'bold 13px "Courier New", monospace';
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(
-      `${summary.completedTrackName.toUpperCase()}  |  ${snap.planetName} — DIVISION ${snap.division}`,
-      w * 0.5,
-      64,
-    );
+    const subtitle = isOnline
+      ? `${summary.completedTrackName.toUpperCase()}  |  ROOM ${roomCode ?? 'ONLINE'}`
+      : `${summary.completedTrackName.toUpperCase()}  |  ${snap.planetName} — DIVISION ${snap.division}`;
+    ctx.fillText(subtitle, w * 0.5, 64);
 
     // 2. Таблица финиша 1–4 мест
     const tableX = 32;
@@ -350,55 +369,77 @@ export class RaceResultsScreen {
     ctx.fillStyle = '#4ade80';
     ctx.fillText(`+${formatMoney(summary.totalEarnedMoney)}`, payX + payW - 16, payY + 188);
 
-    // 4. Прогресс-бар дивизиона
+    // 4. Прогресс-бар дивизиона (сингл) ИЛИ блок онлайн-наград для лидерборда
     const progX = 32;
     const progY = 310;
     const progW = 896;
     const progH = 74;
 
-    ctx.fillStyle = '#14131c';
-    ctx.fillRect(progX, progY, progW, progH);
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(progX, progY, progW, progH);
+    if (isOnline) {
+      ctx.fillStyle = '#14131c';
+      ctx.fillRect(progX, progY, progW, progH);
+      ctx.strokeStyle = '#22c55e';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(progX, progY, progW, progH);
 
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 14px "Courier New", monospace';
-    ctx.fillStyle = '#ffd13b';
-    const displayPlanetNum = Math.min(4, Math.max(1, snap.planetIndex + 1));
-    ctx.fillText(
-      `PLANET SERIES: ${snap.planetName} (PLANET ${displayPlanetNum}/4)`,
-      progX + 16,
-      progY + 22,
-    );
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 14px "Courier New", monospace';
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('ONLINE REWARDS ADDED TO LEADERBOARD', w * 0.5, progY + 22);
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#e2e8f0';
-    const displayRacesRun = Math.min(snap.racesTotal, Math.max(0, snap.racesRun));
-    ctx.fillText(
-      `RACES RUN: ${displayRacesRun} / ${snap.racesTotal}    |    SCORE: ${snap.score} / ${snap.scoreNeeded}`,
-      progX + progW - 16,
-      progY + 22,
-    );
+      const careerWins = state.profile.careerStats.totalWins;
+      ctx.font = 'bold 15px "Courier New", monospace';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(
+        `+${formatMoney(summary.totalEarnedMoney)}   |   +${playerResult.scoreEarned} SCORE   |   KILLS: ${playerResult.kills}   |   TOTAL WINS: ${careerWins}`,
+        w * 0.5,
+        progY + 50,
+      );
+    } else {
+      ctx.fillStyle = '#14131c';
+      ctx.fillRect(progX, progY, progW, progH);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(progX, progY, progW, progH);
 
-    const barX = progX + 16;
-    const barY = progY + 40;
-    const barW = progW - 32;
-    const barH = 18;
-    const scoreRatio = Math.max(0, Math.min(1, snap.score / Math.max(1, snap.scoreNeeded)));
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 14px "Courier New", monospace';
+      ctx.fillStyle = '#ffd13b';
+      const displayPlanetNum = Math.min(4, Math.max(1, snap.planetIndex + 1));
+      ctx.fillText(
+        `PLANET SERIES: ${snap.planetName} (PLANET ${displayPlanetNum}/4)`,
+        progX + 16,
+        progY + 22,
+      );
 
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(barX, barY, barW, barH);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#e2e8f0';
+      const displayRacesRun = Math.min(snap.racesTotal, Math.max(0, snap.racesRun));
+      ctx.fillText(
+        `RACES RUN: ${displayRacesRun} / ${snap.racesTotal}    |    SCORE: ${snap.score} / ${snap.scoreNeeded}`,
+        progX + progW - 16,
+        progY + 22,
+      );
 
-    const barGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
-    barGrad.addColorStop(0, '#0284c7');
-    barGrad.addColorStop(1, scoreRatio >= 1 ? '#4ade80' : '#38bdf8');
-    ctx.fillStyle = barGrad;
-    ctx.fillRect(barX + 1, barY + 1, Math.round((barW - 2) * scoreRatio), barH - 2);
+      const barX = progX + 16;
+      const barY = progY + 40;
+      const barW = progW - 32;
+      const barH = 18;
+      const scoreRatio = Math.max(0, Math.min(1, snap.score / Math.max(1, snap.scoreNeeded)));
 
-    ctx.strokeStyle = '#475569';
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(barX, barY, barW, barH);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(barX, barY, barW, barH);
+
+      const barGrad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
+      barGrad.addColorStop(0, '#0284c7');
+      barGrad.addColorStop(1, scoreRatio >= 1 ? '#4ade80' : '#38bdf8');
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(barX + 1, barY + 1, Math.round((barW - 2) * scoreRatio), barH - 2);
+
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(barX, barY, barW, barH);
+    }
 
     // 5. Баннер повышения дивизиона / новой планеты / победы / повтора серии
     if (summary.bannerTitle) {
@@ -434,7 +475,7 @@ export class RaceResultsScreen {
     for (let i = 0; i < buttons.length; i += 1) {
       const btn = buttons[i];
       const active = this.focusIndex === i || this.hoveredIndex === i;
-      const isPrimary = btn.id === 'garage';
+      const isPrimary = isOnline ? btn.id === 'lobby' : btn.id === 'garage';
 
       const grad = ctx.createLinearGradient(btn.rect.x, btn.rect.y, btn.rect.x, btn.rect.y + btn.rect.h);
       if (isPrimary) {

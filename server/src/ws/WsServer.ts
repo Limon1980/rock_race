@@ -10,6 +10,7 @@ import type {
   WsErrorCode,
 } from '../../../src/types/index.ts';
 import type { PlayerRepository } from '../db/repository.ts';
+import { RoomRaceEngine } from '../game/RoomRaceEngine.ts';
 import { Room, RoomActionError } from '../rooms/Room.ts';
 import type { RoomManager } from '../rooms/RoomManager.ts';
 
@@ -560,7 +561,7 @@ export class WsServer {
           }
         }
 
-        room.startRace(playerId);
+        const roster = room.startRace(playerId);
         this.broadcastRoomState(room);
 
         for (const memberId of room.getConnectedPlayerIds()) {
@@ -572,6 +573,19 @@ export class WsServer {
             });
           }
         }
+
+        // Запускаем авторитетный серверный цикл гонки 60 Гц
+        room.stopRaceEngine();
+        const engine = new RoomRaceEngine({
+          room,
+          roster,
+          repo: this.repo,
+          broadcast: (outgoing) => this.broadcastToRoom(room, outgoing),
+          sendToPlayer: (targetId, outgoing) => this.sendToPlayer(targetId, outgoing),
+          onPhaseChanged: () => this.broadcastRoomState(room),
+        });
+        room.raceEngine = engine;
+        engine.start();
 
         this.onRaceStartRequested?.(room);
         return;
@@ -590,8 +604,9 @@ export class WsServer {
 
       case 'input': {
         const room = this.roomManager.getRoomByPlayer(playerId);
-        if (room && this.onPlayerInput) {
-          this.onPlayerInput(playerId, room, msg.seq, msg.controls);
+        if (room) {
+          room.raceEngine?.applyPlayerInput(playerId, msg.seq, msg.controls);
+          this.onPlayerInput?.(playerId, room, msg.seq, msg.controls);
         }
         return;
       }

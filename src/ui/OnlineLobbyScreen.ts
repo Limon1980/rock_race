@@ -189,6 +189,16 @@ export class OnlineLobbyScreen {
     this.pendingJoinCode = code ? code.trim().toUpperCase() : null;
   }
 
+  public showBanner(message: string, isError = false, ttlSec = 4.0): void {
+    this.setBanner(message, isError, ttlSec);
+  }
+
+  public clearRoomState(): void {
+    this.room = null;
+    this.raceInitStub = null;
+    this.loadoutSyncedForRoom = null;
+  }
+
   public onEnter(state: GameState): void {
     this.active = true;
     this.currentState = state;

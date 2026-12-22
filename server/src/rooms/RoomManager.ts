@@ -179,11 +179,15 @@ export class RoomManager {
 
   public shutdown(): void {
     clearInterval(this.janitorTimer);
+    for (const room of this.rooms.values()) {
+      room.stopRaceEngine();
+    }
     this.rooms.clear();
     this.playerToRoom.clear();
   }
 
   private deleteRoom(room: Room): void {
+    room.stopRaceEngine();
     this.rooms.delete(room.code);
     for (const member of room.getMembers()) {
       if (this.playerToRoom.get(member.playerId) === room.code) {

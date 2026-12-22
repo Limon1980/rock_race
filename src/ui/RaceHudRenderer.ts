@@ -12,6 +12,14 @@ export interface TrackToastState {
   ttl: number;
 }
 
+export interface OnlineHudOptions {
+  isOnline: boolean;
+  pingMs: number | null;
+  localFinished: boolean;
+  finishGraceTimer: number | null;
+  leavePromptOpen: boolean;
+}
+
 const RANK_LABELS: Record<1 | 2 | 3 | 4, string> = {
   1: '1ST',
   2: '2ND',
@@ -119,19 +127,27 @@ export class RaceHudRenderer {
     goBannerTimer: number,
     isSoundMuted = false,
     trackToast: TrackToastState | null = null,
+    online?: OnlineHudOptions,
   ): void {
     const playerCar = race.cars.find((c) => c.isPlayer) ?? race.cars[0];
     if (!playerCar) {
       return;
     }
 
+    const isOnline = online?.isOnline === true;
+
     ctx.save();
 
-    // 1. Плавающие золотые бейджи 1ST..4TH над машинами в игровом мире
-    this.renderWorldRankBadges(ctx, race, renderCenter, canvasWidth, canvasHeight);
+    // 1. Плавающие золотые бейджи 1ST..4TH (в онлайн-режиме с никнеймами пилотов)
+    this.renderWorldRankBadges(ctx, race, renderCenter, canvasWidth, canvasHeight, isOnline);
 
     // 2. Слева вверху: изометрическая миникарта
     this.renderMinimap(ctx, race);
+
+    // 2b. В онлайн-режиме: индикатор ONLINE | PING XX ms под миникартой
+    if (isOnline) {
+      this.renderOnlineBadge(ctx, online.pingMs);
+    }
 
     // 3. По центру вверху: 4 иконки спецсредств (Ракеты, Мины, Нитро, Прыжок)
     this.renderAmmoBar(ctx, playerCar, canvasWidth);
@@ -142,6 +158,11 @@ export class RaceHudRenderer {
     // 5. Под центральной панелью: текстовый комментатор
     if (race.announcer) {
       this.renderAnnouncer(ctx, race.announcer.text, race.announcer.subtext, canvasWidth);
+    }
+
+    // 5b. Баннер ожидания финиша остальных игроков в онлайн-режиме
+    if (isOnline && online.localFinished) {
+      this.renderOnlineWaitingBanner(ctx, online.finishGraceTimer, canvasWidth);
     }
 
     // 6. Стартовый отсчёт 3 — 2 — 1 — GO!
@@ -158,8 +179,10 @@ export class RaceHudRenderer {
     this.renderControlsHint(ctx, canvasHeight);
     this.renderMuteButton(ctx, canvasWidth, canvasHeight, isSoundMuted);
 
-    // 8. Оверлей паузы
-    if (race.isPaused) {
+    // 8. Оверлей паузы (в сингле) или подтверждения выхода (в онлайне)
+    if (isOnline && online.leavePromptOpen) {
+      this.renderOnlineLeaveOverlay(ctx, canvasWidth, canvasHeight);
+    } else if (race.isPaused) {
       this.renderPauseOverlay(ctx, canvasWidth, canvasHeight);
     }
 
@@ -172,14 +195,15 @@ export class RaceHudRenderer {
     renderCenter: Vec2,
     canvasWidth: number,
     canvasHeight: number,
+    isOnline = false,
   ): void {
     for (const car of race.cars) {
       if (car.isDestroyed) {
         continue;
       }
 
-      // Показываем бейдж над машиной игрока и 1ST над текущим лидером
-      const showBadge = car.isPlayer || car.rank === 1;
+      // В синглплеере: бейдж над игроком и лидером; в онлайне: над всеми 4 машинами с коротким никнеймом
+      const showBadge = isOnline || car.isPlayer || car.rank === 1;
       if (!showBadge) {
         continue;
       }
@@ -192,21 +216,27 @@ export class RaceHudRenderer {
       );
 
       if (
-        screen.x < -40 ||
-        screen.x > canvasWidth + 40 ||
+        screen.x < -60 ||
+        screen.x > canvasWidth + 60 ||
         screen.y < 10 ||
         screen.y > canvasHeight + 20
       ) {
         continue;
       }
 
-      const label = RANK_LABELS[car.rank];
+      const rankText = RANK_LABELS[car.rank];
+      const shortName = car.name.length > 10 ? `${car.name.slice(0, 9)}.` : car.name;
+      const label = isOnline ? `${rankText} ${shortName}` : rankText;
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = car.isPlayer
-        ? 'bold 15px "Courier New", monospace'
-        : 'bold 13px "Courier New", monospace';
+        ? isOnline
+          ? 'bold 13px "Courier New", monospace'
+          : 'bold 15px "Courier New", monospace'
+        : isOnline
+          ? 'bold 11px "Courier New", monospace'
+          : 'bold 13px "Courier New", monospace';
 
       // Тёмная контрастная обводка и золотой шрифт
       ctx.lineWidth = 4;
@@ -217,7 +247,7 @@ export class RaceHudRenderer {
       ctx.fillText(label, screen.x, screen.y);
 
       // Маленькая стрелочка-указатель вниз под бейджем
-      ctx.fillStyle = car.rank === 1 ? '#ffd633' : '#ffae2b';
+      ctx.fillStyle = car.rank === 1 ? '#ffd633' : car.isPlayer ? '#ffae2b' : '#94a3b8';
       ctx.beginPath();
       ctx.moveTo(screen.x - 4, screen.y + 8);
       ctx.lineTo(screen.x + 4, screen.y + 8);
@@ -714,5 +744,90 @@ export class RaceHudRenderer {
     ctx.fillStyle = '#e5e7eb';
     ctx.font = 'bold 15px "Courier New", monospace';
     ctx.fillText('PRESS ESC OR P TO RESUME', canvasWidth * 0.5, canvasHeight * 0.55);
+  }
+
+  private renderOnlineBadge(ctx: CanvasRenderingContext2D, pingMs: number | null): void {
+    const bx = 14;
+    const by = 118;
+    const bw = 126;
+    const bh = 22;
+
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.82)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = 'rgba(34, 197, 94, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.beginPath();
+    ctx.arc(bx + 10, by + bh * 0.5, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#4ade80';
+    ctx.fill();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#e2e8f0';
+    const label = pingMs !== null ? `ONLINE | ${pingMs}ms` : 'ONLINE | LIVE';
+    ctx.fillText(label, bx + 18, by + bh * 0.5);
+  }
+
+  private renderOnlineWaitingBanner(
+    ctx: CanvasRenderingContext2D,
+    finishGraceTimer: number | null,
+    canvasWidth: number,
+  ): void {
+    const sec = finishGraceTimer !== null ? Math.max(0, Math.ceil(finishGraceTimer)) : null;
+    const text =
+      sec !== null
+        ? `FINISHED — WAITING FOR RACERS... (${sec}s)`
+        : 'FINISHED — WAITING FOR RACERS...';
+
+    const bw = 430;
+    const bh = 30;
+    const bx = Math.round((canvasWidth - bw) * 0.5);
+    const by = 118;
+
+    ctx.fillStyle = 'rgba(12, 18, 30, 0.86)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.fillStyle = '#fde047';
+    ctx.fillText(text, canvasWidth * 0.5, by + bh * 0.5);
+  }
+
+  private renderOnlineLeaveOverlay(
+    ctx: CanvasRenderingContext2D,
+    canvasWidth: number,
+    canvasHeight: number,
+  ): void {
+    const bw = 390;
+    const bh = 128;
+    const bx = Math.round((canvasWidth - bw) * 0.5);
+    const by = Math.round((canvasHeight - bh) * 0.5);
+
+    ctx.fillStyle = 'rgba(10, 12, 20, 0.88)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#ffae19';
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffd13b';
+    ctx.font = 'bold 20px "Courier New", monospace';
+    ctx.fillText('LEAVE ONLINE RACE?', canvasWidth * 0.5, by + 34);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 12px "Courier New", monospace';
+    ctx.fillText('RACE CONTINUES ON SERVER', canvasWidth * 0.5, by + 62);
+
+    ctx.fillStyle = '#4ade80';
+    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.fillText('[ESC] RESUME   |   [ENTER] LEAVE TO GARAGE', canvasWidth * 0.5, by + 98);
   }
 }

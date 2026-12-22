@@ -6,6 +6,8 @@ import type {
   ControlState,
   GameState,
   HeroId,
+  OnlineRaceInit,
+  OnlineRaceResultEntry,
   PlayerProfile,
   RaceSessionState,
   Track,
@@ -16,10 +18,11 @@ import { GameLoop } from './core/GameLoop.ts';
 import { InputManager } from './core/InputManager.ts';
 import { StateMachine } from './core/StateMachine.ts';
 import { Announcer } from './core/Announcer.ts';
-import { ChampionshipManager } from './core/ChampionshipManager.ts';
+import { ChampionshipManager, type RaceOutcomeSummary } from './core/ChampionshipManager.ts';
 import { ProfileSync } from './core/ProfileSync.ts';
 import { ApiClient } from './net/ApiClient.ts';
 import { WsClient } from './net/WsClient.ts';
+import { OnlineRaceController } from './net/OnlineRaceController.ts';
 import {
   AMMO_SHOP_CONFIG,
   getCarCatalogEntry,
@@ -330,11 +333,22 @@ function bootstrap(): void {
   });
   state.auth = profileSync.getSession();
 
-  // При сворачивании вкладки мгновенно глушим звук и ставим заезд на паузу
+  let pendingOnlineInit: OnlineRaceInit | null = null;
+  let onlineRaceController: OnlineRaceController | null = null;
+  let onlineLeavePromptOpen = false;
+  let lastRaceWasOnline = false;
+
+  // При сворачивании вкладки мгновенно глушим звук; паузу ставим только в одиночном режиме
   document.addEventListener('visibilitychange', () => {
     const hidden = document.hidden;
     audio.setDocumentHidden(hidden);
-    if (hidden && state.screen === 'Race' && state.race && state.race.results === null) {
+    if (
+      hidden &&
+      state.screen === 'Race' &&
+      state.race &&
+      state.race.results === null &&
+      onlineRaceController === null
+    ) {
       state.race.isPaused = true;
       audio.setPaused(true);
     }
@@ -386,6 +400,11 @@ function bootstrap(): void {
         stateMachine.transitionTo(returnScreen);
       },
       onUiClick: () => audio.playUiClick(),
+      onRaceStart: (init) => {
+        audio.unlock();
+        pendingOnlineInit = init;
+        stateMachine.transitionTo('Race');
+      },
     },
     CANVAS_WIDTH,
     CANVAS_HEIGHT,
@@ -633,9 +652,20 @@ function bootstrap(): void {
     input,
     {
       onContinueToGarage: () => {
+        if (lastRaceWasOnline) {
+          wsClient.send({ type: 'leave_room' });
+          onlineLobbyScreen.clearRoomState();
+          lastRaceWasOnline = false;
+        }
         stateMachine.transitionTo('Garage');
       },
+      onReturnToLobby: () => {
+        lastRaceWasOnline = false;
+        wsClient.send({ type: 'return_to_lobby' });
+        stateMachine.transitionTo('OnlineLobby');
+      },
       onStartNewCareer: () => {
+        lastRaceWasOnline = false;
         startFreshCareer();
       },
       onUiClick: () => audio.playUiClick(),
@@ -684,9 +714,85 @@ function bootstrap(): void {
     render: (gameState, context) => victoryScreen.render(gameState, context),
   });
 
-  // 6. Основной экран заезда (Race)
+  // 6. Основной экран заезда (Race) — поддерживает одиночный и онлайн-режим
   stateMachine.register('Race', {
     onEnter: (gameState) => {
+      onlineRaceController?.dispose();
+      onlineRaceController = null;
+      onlineLeavePromptOpen = false;
+
+      // Онлайн-режим: авторитетная симуляция на сервере + интерполяция на клиенте
+      if (pendingOnlineInit !== null) {
+        const init = pendingOnlineInit;
+        pendingOnlineInit = null;
+        lastRaceWasOnline = true;
+
+        announcer.reset();
+        goBannerTimer = 0;
+        trackToast = null;
+        input.setPointerCursor(false);
+
+        const controller = new OnlineRaceController(init, wsClient, input, audio, announcer, {
+          onRaceFinished: (results: OnlineRaceResultEntry[], updatedProfile?: PlayerProfile) => {
+            if (updatedProfile) {
+              championship.syncProfileStageMetadata(updatedProfile);
+              gameState.profile = updatedProfile;
+              saveProfile(gameState.profile);
+              titleScreen.refreshSavedProfile();
+            }
+
+            const carClassesByCarId: Record<string, CarClassId> = {};
+            for (const entry of results) {
+              carClassesByCarId[entry.carId] = entry.classId;
+            }
+
+            const playerResult = results.find((r) => r.isPlayer) ?? results[0];
+            const totalEarnedMoney = playerResult
+              ? playerResult.prizeMoney + playerResult.pickupMoney + playerResult.killBonus
+              : 0;
+
+            const summary: RaceOutcomeSummary = {
+              outcome: 'continue',
+              completedTrackName: controller.race.track.name,
+              totalEarnedMoney,
+              scoreEarned: playerResult?.scoreEarned ?? 0,
+              stageProgressSnapshot: { ...gameState.profile.progress },
+              nextProgress: { ...gameState.profile.progress },
+              bannerTitle: playerResult?.rank === 1 ? 'ONLINE VICTORY!' : null,
+              bannerSubtitle:
+                playerResult?.rank === 1 ? 'YOU DOMINATED THE ARENA!' : null,
+            };
+
+            raceResultsScreen.setResultsData({
+              results,
+              carClassesByCarId,
+              summary,
+              isOnline: true,
+              roomCode: init.roomCode,
+            });
+            stateMachine.transitionTo('RaceResults');
+          },
+          onConnectionLost: (reason: string) => {
+            lastRaceWasOnline = false;
+            onlineLobbyScreen.clearRoomState();
+            onlineLobbyScreen.showBanner(`CONNECTION LOST: ${reason.toUpperCase()}`, true, 5.0);
+            stateMachine.transitionTo('OnlineLobby');
+          },
+        });
+
+        onlineRaceController = controller;
+        gameState.race = controller.race;
+        trackRenderer = new TrackRenderer(controller.race.track, controller.planet.theme);
+        hudRenderer = new RaceHudRenderer(controller.race.track);
+
+        audio.setPaused(false);
+        audio.prepareNextRaceTrack();
+        audio.startMusic('race');
+        return;
+      }
+
+      // Одиночный режим карьеры
+      lastRaceWasOnline = false;
       const planet = championship.getCurrentPlanet(gameState.profile);
       const track = championship.createTrackForNextRace(gameState.profile);
       const race = createRaceSession(gameState.profile, track, planet.botSkill);
@@ -708,6 +814,9 @@ function bootstrap(): void {
       audio.playCountdown(false);
     },
     onExit: () => {
+      onlineRaceController?.dispose();
+      onlineRaceController = null;
+      onlineLeavePromptOpen = false;
       trackToast = null;
       audio.stopVoice();
       audio.stopEngine();
@@ -740,6 +849,36 @@ function bootstrap(): void {
         click.y <= muteRect.y + muteRect.h
       ) {
         toggleSoundMute();
+      }
+
+      // Ветка онлайн-заезда: серверная физика не ставится на паузу
+      if (onlineRaceController !== null) {
+        if (input.wasAnyJustPressed(['Escape', 'KeyP'])) {
+          onlineLeavePromptOpen = !onlineLeavePromptOpen;
+        }
+        if (onlineLeavePromptOpen && input.wasJustPressed('Enter')) {
+          wsClient.send({ type: 'leave_room' });
+          onlineLobbyScreen.clearRoomState();
+          lastRaceWasOnline = false;
+          stateMachine.transitionTo('Garage');
+          return;
+        }
+
+        if (input.wasJustPressed('KeyN')) {
+          audio.unlock();
+          audio.nextTrack();
+        }
+
+        if (trackToast) {
+          trackToast.ttl = Math.max(0, trackToast.ttl - dt);
+          if (trackToast.ttl <= 0) {
+            trackToast = null;
+          }
+        }
+
+        onlineRaceController.update(dt, onlineLeavePromptOpen);
+        updateCamera(onlineRaceController.race, onlineRaceController.getLocalCar(), dt);
+        return;
       }
 
       if (input.wasAnyJustPressed(['Escape', 'KeyP'])) {
@@ -1127,9 +1266,18 @@ function bootstrap(): void {
         CANVAS_WIDTH,
         CANVAS_HEIGHT,
         renderCenter,
-        goBannerTimer,
+        onlineRaceController ? onlineRaceController.getGoBannerTimer() : goBannerTimer,
         audio.isMuted(),
         trackToast,
+        onlineRaceController
+          ? {
+              isOnline: true,
+              pingMs: wsClient.getPingMs(),
+              localFinished: onlineRaceController.getLocalCar().finished,
+              finishGraceTimer: onlineRaceController.getFinishGraceTimer(),
+              leavePromptOpen: onlineLeavePromptOpen,
+            }
+          : undefined,
       );
     },
   });

@@ -1,27 +1,25 @@
 import type { Car, Projectile, RaceSessionState, Vec2 } from '../types/index.ts';
 import { world2DToIso, worldToIso } from '../tracks/isoProjection.ts';
-import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
-import { applyDamage } from './CarDamage.ts';
+import {
+  MINE_ARM_DELAY,
+  MINE_CLEARANCE_Z,
+  MINE_DAMAGE,
+  MISSILE_DAMAGE,
+  tryDropMinePure,
+  tryFireMissilePure,
+  updateProjectilesPure,
+  type WeaponFireResult,
+} from '../physics/combatSim.ts';
 import { spawnExplosion, spawnMissileTrail } from './ParticleSystem.ts';
 
-export const MISSILE_DAMAGE = 32;
-export const MINE_DAMAGE = 32;
-export const MINE_ARM_DELAY = 0.25;
-export const MINE_CLEARANCE_Z = 14;
-
-const CAR_HIT_RADIUS = 20;
-const MISSILE_COOLDOWN = 0.35;
-const MINE_COOLDOWN = 0.45;
-const MISSILE_BASE_SPEED = 780;
-const MISSILE_TTL = 2.4;
-const MINE_TTL = 26;
-const MISSILE_RADIUS = 10;
-const MINE_RADIUS = 15;
-const MISSILE_KNOCKBACK = 170;
+export { MINE_ARM_DELAY, MINE_CLEARANCE_Z, MINE_DAMAGE, MISSILE_DAMAGE };
+export type { WeaponFireResult };
 
 let nextProjectileSeq = 1;
 
-export type WeaponFireResult = 'fired' | 'cooldown' | 'out_of_charges' | 'blocked';
+function nextLocalProjectileId(): string {
+  return `proj-${nextProjectileSeq++}`;
+}
 
 export interface ProjectileHitEvent {
   kind: 'missile' | 'mine';
@@ -34,93 +32,14 @@ export interface ProjectileHitEvent {
  * Выпускает ракету с носа машины вдоль её текущего курса angle.
  */
 export function tryFireMissile(car: Car, race: RaceSessionState): WeaponFireResult {
-  if (car.isDestroyed) {
-    return 'blocked';
-  }
-  if (car.fireCooldown > 0) {
-    return 'cooldown';
-  }
-  if (car.ammo.missiles <= 0) {
-    return 'out_of_charges';
-  }
-
-  car.ammo.missiles -= 1;
-  car.fireCooldown = MISSILE_COOLDOWN;
-
-  const cosA = Math.cos(car.angle);
-  const sinA = Math.sin(car.angle);
-  const planarSpeed = Math.hypot(car.vel.x, car.vel.y);
-  const speed = Math.max(MISSILE_BASE_SPEED, planarSpeed + 420);
-
-  const projectile: Projectile = {
-    id: `proj-${nextProjectileSeq++}`,
-    kind: 'missile',
-    ownerId: car.id,
-    pos: {
-      x: car.pos.x + cosA * 30,
-      y: car.pos.y + sinA * 30,
-      z: car.pos.z + 11,
-    },
-    vel: {
-      x: cosA * speed,
-      y: sinA * speed,
-      z: 0,
-    },
-    angle: car.angle,
-    radius: MISSILE_RADIUS,
-    damage: MISSILE_DAMAGE,
-    ttl: MISSILE_TTL,
-    armDelay: 0,
-    active: true,
-  };
-
-  race.projectiles.push(projectile);
-  return 'fired';
+  return tryFireMissilePure(car, race.projectiles, nextLocalProjectileId);
 }
 
 /**
  * Сбрасывает наземную мину позади кормы машины с задержкой взведения armDelay.
  */
 export function tryDropMine(car: Car, race: RaceSessionState): WeaponFireResult {
-  if (car.isDestroyed) {
-    return 'blocked';
-  }
-  if (car.mineCooldown > 0) {
-    return 'cooldown';
-  }
-  if (car.ammo.mines <= 0) {
-    return 'out_of_charges';
-  }
-
-  car.ammo.mines -= 1;
-  car.mineCooldown = MINE_COOLDOWN;
-
-  const cosA = Math.cos(car.angle);
-  const sinA = Math.sin(car.angle);
-  const dropX = car.pos.x - cosA * 30;
-  const dropY = car.pos.y - sinA * 30;
-  const projection = projectPointOnTrack({ x: dropX, y: dropY }, race.track);
-
-  const projectile: Projectile = {
-    id: `proj-${nextProjectileSeq++}`,
-    kind: 'mine',
-    ownerId: car.id,
-    pos: {
-      x: dropX,
-      y: dropY,
-      z: projection.groundZ,
-    },
-    vel: { x: 0, y: 0, z: 0 },
-    angle: car.angle,
-    radius: MINE_RADIUS,
-    damage: MINE_DAMAGE,
-    ttl: MINE_TTL,
-    armDelay: MINE_ARM_DELAY,
-    active: true,
-  };
-
-  race.projectiles.push(projectile);
-  return 'fired';
+  return tryDropMinePure(car, race.track, race.projectiles, nextLocalProjectileId);
 }
 
 /**
@@ -130,135 +49,42 @@ export function updateProjectiles(
   race: RaceSessionState,
   dt: number,
 ): ProjectileHitEvent[] {
-  const events: ProjectileHitEvent[] = [];
-  if (!Number.isFinite(dt) || dt <= 0) {
-    return events;
-  }
+  const details = updateProjectilesPure(race.cars, race.projectiles, race.track, dt);
 
+  // Огненный шлейф для всех активных ракет в полёте
   for (const proj of race.projectiles) {
-    if (!proj.active) {
-      continue;
-    }
-
-    proj.ttl -= dt;
-    if (proj.armDelay > 0) {
-      proj.armDelay = Math.max(0, proj.armDelay - dt);
-    }
-
-    if (proj.ttl <= 0) {
-      proj.active = false;
-      continue;
-    }
-
-    if (proj.kind === 'missile') {
-      proj.pos.x += proj.vel.x * dt;
-      proj.pos.y += proj.vel.y * dt;
-      proj.pos.z += proj.vel.z * dt;
-
+    if (proj.active && proj.kind === 'missile') {
       spawnMissileTrail(race.particles, proj);
-
-      // Столкновение ракеты с отбойником
-      const wallProj = projectPointOnTrack({ x: proj.pos.x, y: proj.pos.y }, race.track);
-      if (wallProj.distanceToEdge <= 5) {
-        spawnExplosion(race.particles, proj.pos, 0.9);
-        race.screenShake = Math.max(race.screenShake, 4.5);
-        proj.active = false;
-        events.push({
-          kind: 'missile',
-          attackerCarId: proj.ownerId,
-          targetDestroyed: false,
-        });
-        continue;
-      }
-
-      // Попадание ракеты в машину-цель
-      const attacker = race.cars.find((c) => c.id === proj.ownerId);
-      for (const target of race.cars) {
-        if (target.isDestroyed || target.id === proj.ownerId) {
-          continue;
-        }
-
-        const dx = target.pos.x - proj.pos.x;
-        const dy = target.pos.y - proj.pos.y;
-        const hitDist = CAR_HIT_RADIUS + proj.radius;
-        const dz = Math.abs(target.pos.z + 10 - proj.pos.z);
-
-        if (dx * dx + dy * dy <= hitDist * hitDist && dz <= 24) {
-          const result = applyDamage(target, proj.damage, race, attacker);
-
-          // Лёгкий импульс толчка цели вдоль вектора полёта ракеты
-          if (!target.isDestroyed) {
-            const impulse = MISSILE_KNOCKBACK / Math.max(0.5, target.stats.mass);
-            target.vel.x += Math.cos(proj.angle) * impulse;
-            target.vel.y += Math.sin(proj.angle) * impulse;
-          }
-
-          spawnExplosion(race.particles, proj.pos, 1.15);
-          race.screenShake = Math.max(race.screenShake, 7);
-          proj.active = false;
-          events.push({
-            kind: 'missile',
-            targetCarId: target.id,
-            attackerCarId: proj.ownerId,
-            targetDestroyed: result.destroyed,
-          });
-          break;
-        }
-      }
-      continue;
-    }
-
-    // Логика наземной мины (детонирует только после armDelay и при наезде на земле)
-    if (proj.armDelay > 0) {
-      continue;
-    }
-
-    const attacker = race.cars.find((c) => c.id === proj.ownerId);
-    for (const target of race.cars) {
-      if (target.isDestroyed) {
-        continue;
-      }
-
-      const dx = target.pos.x - proj.pos.x;
-      const dy = target.pos.y - proj.pos.y;
-      const triggerDist = CAR_HIT_RADIUS + proj.radius;
-      if (dx * dx + dy * dy > triggerDist * triggerDist) {
-        continue;
-      }
-
-      // Ключевая механика 2.5D: при высоте >= 14 над полотном мина безопасно перелетается
-      const clearanceZ = target.pos.z - proj.pos.z;
-      if (clearanceZ >= MINE_CLEARANCE_Z) {
-        continue;
-      }
-
-      const result = applyDamage(target, proj.damage, race, attacker);
-      if (!target.isDestroyed) {
-        // Сильное замедление и небольшой подброс при подрыве на мине
-        target.vel.x *= 0.42;
-        target.vel.y *= 0.42;
-        target.vel.z = Math.max(target.vel.z, 95);
-        target.isAirborne = true;
-      }
-
-      spawnExplosion(race.particles, proj.pos, 1.25);
-      race.screenShake = Math.max(race.screenShake, 8.5);
-      proj.active = false;
-      events.push({
-        kind: 'mine',
-        targetCarId: target.id,
-        attackerCarId: proj.ownerId,
-        targetDestroyed: result.destroyed,
-      });
-      break;
     }
   }
 
-  // Очищаем неактивные снаряды
-  for (let i = race.projectiles.length - 1; i >= 0; i -= 1) {
-    if (!race.projectiles[i].active) {
-      race.projectiles.splice(i, 1);
+  const events: ProjectileHitEvent[] = [];
+  for (const hit of details) {
+    if (hit.hitWall) {
+      spawnExplosion(race.particles, hit.pos, 0.9);
+      race.screenShake = Math.max(race.screenShake, 4.5);
+    } else if (hit.kind === 'missile') {
+      spawnExplosion(race.particles, hit.pos, 1.15);
+      race.screenShake = Math.max(race.screenShake, 7);
+    } else {
+      spawnExplosion(race.particles, hit.pos, 1.25);
+      race.screenShake = Math.max(race.screenShake, 8.5);
     }
+
+    if (hit.targetDestroyed && hit.targetCarId) {
+      const target = race.cars.find((c) => c.id === hit.targetCarId);
+      if (target) {
+        spawnExplosion(race.particles, target.pos, 1.75);
+        race.screenShake = Math.max(race.screenShake, 12);
+      }
+    }
+
+    events.push({
+      kind: hit.kind,
+      targetCarId: hit.targetCarId,
+      attackerCarId: hit.attackerCarId,
+      targetDestroyed: hit.targetDestroyed,
+    });
   }
 
   return events;

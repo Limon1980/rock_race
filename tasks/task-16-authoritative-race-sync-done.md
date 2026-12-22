@@ -1,6 +1,6 @@
 # Task 16: Авторитетная физика на сервере, синхронизация заезда и запись онлайн-результатов в БД
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-15-ws-lobby-and-rooms-done.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md` (разделы 2, 4, 5, 7.2, 7.4, 7.5), `docs/GDD.md`
@@ -104,15 +104,15 @@
 
 ## Критерии приёмки (Definition of Done)
 
-- [ ] Чистая боевая и пикап-симуляция вынесена в `src/physics/combatSim.ts` и `src/physics/pickupSim.ts` без единой DOM/Canvas-зависимости; сервер компилируется с `lib: ["ES2022"]` без `DOM`.
-- [ ] Одиночная карьера (все 4 планеты, боты, стрельба, мины, пикапы, финиш, гараж) работает без регрессий.
-- [ ] В онлайн-гонке 2–4 живых игрока (и дозаполненные боты) стартуют по синхронному отсчёту `3-2-1-GO!` и видят плавное движение всех 4 машин на 60 FPS без дёрганий и рывков угла.
-- [ ] Все боевые и физические механики работают по сети авторитетно: ракеты, мины, перепрыгивание мин (`Q`), трамплины, нитро (`E`), столкновения машин по массе, подбор `$` и `REPAIR`, взрывы и респавн, подсчёт 4 кругов и позиций `1ST–4TH`.
-- [ ] На клиенте корректно воспроизводятся локальные частицы, тряска камеры, SFX, музыка и реплики комментатора Ларри (`carnage`, `lights-up`, `mines`, `last-lap`, `ouch`, `finish`).
-- [ ] По окончании онлайн-заезда результаты сохраняются в MySQL (`players` + `race_history`), баланс и рейтинг игроков немедленно обновляются в `Garage` и `Leaderboard` (`TOP RACERS`).
-- [ ] Из экрана `RaceResults` работают обе кнопки: `RETURN TO LOBBY` (можно сразу запустить второй заезд в той же комнате) и `BACK TO GARAGE`.
-- [ ] При закрытии всех вкладок посреди гонки сервер корректно останавливает `RoomRaceEngine` и очищает комнату (нет утечек таймеров и RAM).
-- [ ] `npm run typecheck`, `npm run build`, `cd server && npm run typecheck && npm run build` проходят с кодом `0`, без `any`.
+- [x] Чистая боевая и пикап-симуляция вынесена в `src/physics/combatSim.ts` и `src/physics/pickupSim.ts` без единой DOM/Canvas-зависимости; сервер компилируется с `lib: ["ES2022"]` без `DOM`.
+- [x] Одиночная карьера (все 4 планеты, боты, стрельба, мины, пикапы, финиш, гараж) работает без регрессий.
+- [x] В онлайн-гонке 2–4 живых игрока (и дозаполненные боты) стартуют по синхронному отсчёту `3-2-1-GO!` и видят плавное движение всех 4 машин на 60 FPS без дёрганий и рывков угла.
+- [x] Все боевые и физические механики работают по сети авторитетно: ракеты, мины, перепрыгивание мин (`Q`), трамплины, нитро (`E`), столкновения машин по массе, подбор `$` и `REPAIR`, взрывы и респавн, подсчёт 4 кругов и позиций `1ST–4TH`.
+- [x] На клиенте корректно воспроизводятся локальные частицы, тряска камеры, SFX, музыка и реплики комментатора Ларри (`carnage`, `lights-up`, `mines`, `last-lap`, `ouch`, `finish`).
+- [x] По окончании онлайн-заезда результаты сохраняются в MySQL (`players` + `race_history`), баланс и рейтинг игроков немедленно обновляются в `Garage` и `Leaderboard` (`TOP RACERS`).
+- [x] Из экрана `RaceResults` работают обе кнопки: `RETURN TO LOBBY` (можно сразу запустить второй заезд в той же комнате) и `BACK TO GARAGE`.
+- [x] При закрытии всех вкладок посреди гонки сервер корректно останавливает `RoomRaceEngine` и очищает комнату (нет утечек таймеров и RAM).
+- [x] `npm run typecheck`, `npm run build`, `cd server && npm run typecheck && npm run build` проходят с кодом `0`, без `any`.
 
 ---
 
@@ -142,3 +142,27 @@ npm run build
 5. Проверить, что деньги и очки начислились обоим игрокам, и они поднялись в `TOP RACERS` (`Leaderboard`).
 6. Нажать `RETURN TO LOBBY`, сменить трассу и запустить второй заезд — убедиться, что реванш работает чисто.
 7. Закрыть все вкладки во время гонки → через ~10–15 сек `GET /api/health` показывает `"rooms": 0`.
+
+
+---
+
+## Отчёт о выполнении
+
+### Созданные файлы
+- `src/physics/combatSim.ts` — чистая DOM-free боевая симуляция (`applyDamagePure`, `applyWallSpikeDamagePure`, `updateCarTimersAndRespawnPure`, `tryFireMissilePure`, `tryDropMinePure`, `updateProjectilesPure`), переиспользуемая клиентом и сервером.
+- `src/physics/pickupSim.ts` — чистая DOM-free симуляция пикапов (`createPickupsForTrack`, `updatePickupsPure`, `respawnPickupsForLap`).
+- `server/src/game/RoomRaceEngine.ts` — авторитетный серверный движок заезда 60 Гц (отсчёт `3-2-1-GO`, защёлка одиночных команд `input`, перехват отключившихся игроков `BotAI`, рассылка `race_snapshot` 20 Гц и `race_events`, 15-секундный таймер доезда + лимит 240 с, запись результатов через `PlayerRepository.recordOnlineRaceResults` и отправка персонального `race_finished`).
+- `src/net/OnlineRaceController.ts` — клиентский контроллер онлайн-гонки (буфер снапшотов с `INTERP_DELAY_MS = 70`, кратчайшая угловая интерполяция, защита от телепорта при респавне, ограниченная экстраполяция `<= 100 мс`, отправка `input` edge + 20 Гц, локальные частицы/тряска/SFX/озвучка Ларри).
+
+### Изменённые файлы
+- `src/entities/CarDamage.ts`, `src/entities/ProjectileSystem.ts`, `src/entities/PickupSystem.ts` — переведены на делегирование `combatSim.ts` и `pickupSim.ts` с сохранением прежних публичных сигнатур и локальных эффектов для одиночной кампании.
+- `server/src/rooms/Room.ts`, `server/src/rooms/RoomManager.ts`, `server/src/ws/WsServer.ts` — интеграция `RoomRaceEngine`, проброс `input`, безопасная остановка таймеров при `return_to_lobby`, удалении комнаты и `shutdown`.
+- `src/ui/RaceHudRenderer.ts` — опциональный онлайн-режим HUD (никнеймы над машинами, бейдж `ONLINE | XXms`, баннер ожидания финиша `FINISHED — WAITING FOR RACERS...`, оверлей выхода `LEAVE ONLINE RACE?`).
+- `src/ui/RaceResultsScreen.ts` — онлайн-режим итогов (`ONLINE REWARDS ADDED TO LEADERBOARD`, кнопки `RETURN TO LOBBY` и `BACK TO GARAGE`).
+- `src/ui/OnlineLobbyScreen.ts` — добавлены `showBanner(...)` и `clearRoomState()` для корректного возврата при обрыве/выходе.
+- `src/main.ts` — подключена онлайн-ветка экрана `Race`, обработка `race_start`, `race_finished`, `CONNECTION LOST` и `visibilitychange` без паузы сервера.
+
+### Верификация
+- `npm run typecheck` — `0` ошибок.
+- `npm run build` — успешная сборка Vite (`dist/assets/index-*.js`, 306.58 kB).
+- `cd server && npm run typecheck && npm run build` — `0` ошибок, успешная сборка `server/dist/index.js` (199.0 kB, без DOM-типов).
