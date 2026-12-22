@@ -17,7 +17,9 @@
 - **Боевая система и пикапы:** самонаводящиеся/курсовые ракеты, мины-шипы, нитро-ускорение, прыжки, мешки денег (`$`) и ремкомплекты (`REPAIR`) на трассе, дым повреждений и взрывы с респавном.
 - **Полный чемпионат (4 планеты × 4 уникальные трассы = 16 гонок):**
   - **CHEM VI** (индустриальная) → **DRAKONIS** (вулканическая) → **NHO** (ледяная с пониженным сцеплением `0.72`) → **INFERNO** (финальный космодром) → экран победы **GALACTIC CHAMPION**.
-- **Карьера, герои и Гараж:** 4 пилота с пассивными бонусами, покупка и покраска машин, 4 ветки апгрейдов (`ENGINE`, `TIRES`, `SPRINGS`, `ARMOR`, уровни `1..5`), магазин боеприпасов и автосохранение прогресса в `localStorage`.
+- **Карьера, герои и Гараж:** 4 пилота с пассивными бонусами, покупка и покраска машин, 4 ветки апгрейдов (`ENGINE`, `TIRES`, `SPRINGS`, `ARMOR`, уровни `1..5`), магазин боеприпасов и синхронизация прогресса с MySQL (с офлайн-fallback в `localStorage`).
+- **Авторизация по никнейму и рейтинг (`TOP RACERS`):** быстрый вход по позывному (`3–16` символов) с автологином по токену, глобальная таблица лидеров топ-20 (`SCORE`, `WINS`, `KILLS`, планета) с подсветкой текущего игрока.
+- **Сетевой мультиплеер до 4 игроков (`ONLINE RACE`):** создание комнат с коротким кодом (`R7K2`) и прямой ссылкой-приглашением `?room=R7K2`, выбор любой из 16 трасс хостом, автозаполнение свободных слотов `BotAI`, авторитетная серверная физика `60 Гц` с рассылкой снапшотов `20 Гц`, плавная клиентская интерполяция, реванш в лобби и транзакционная запись наград в MySQL.
 - **Гибридное аудио (Web Audio API):** процедурный синтез мотора, выстрелов, взрывов, прыжков, пикапов и 16-битный рок-секвенсор (136 BPM) работают полностью «из коробки», плюс поддерживается опциональное подключение локальных MP3-треков и реплик комментатора Ларри в `public/audio/`.
 
 ---
@@ -54,21 +56,27 @@ cd rock_race
 # 2. Установить зависимости (только dev: TypeScript и Vite)
 npm install
 
-# 3. Запустить в режиме разработки (http://localhost:5173)
+# 3. Запустить фронтенд в режиме разработки (http://localhost:5173)
 npm run dev
+```
+
+Для локального тестирования рейтинга и онлайн-мультиплеера дополнительно запустите бэкенд во втором терминале (работает как с MySQL 8.0, так и автономно в режиме `DB_DRIVER=memory`; подробнее в [`server/README.md`](./server/README.md)):
+
+```powershell
+cd server
+npm install
+$env:DB_DRIVER="memory"; npm run dev
 ```
 
 ### Команды проверки и сборки
 
 ```bash
-# Проверка строгого TypeScript
+# Проверка и сборка фронтенда
 npm run typecheck
-
-# Production-сборка в папку dist/
 npm run build
 
-# Локальный предпросмотр собранного бандла
-npm run preview
+# Проверка и сборка бэкенда
+cd server && npm run typecheck && npm run build
 ```
 
 ---
@@ -130,20 +138,21 @@ ssh user2@82.202.141.21 "cd /var/www/html/rock_race && npm run build"
 │   ├── GDD.md              # Игровой дизайн, механика, баланс и экономика
 │   ├── ARCHITECTURE.md     # Модульная архитектура, изометрия, БД и TS-контракты
 │   └── AGENTS.md           # Регламент разработки
-├── tasks/                  # История и очередь атомарных задач (task-01 .. task-16)
-├── server/                 # Изолированный Node.js-бэкенд (HTTP API, MySQL 8.0, pm2, Nginx)
+├── tasks/                  # Выполненные задачи (task-01 .. task-16, все DONE)
+├── server/                 # Изолированный Node.js-бэкенд (HTTP API, WebSocket, MySQL 8.0, pm2, Nginx)
 │   ├── sql/schema.sql      # Схема MySQL (players, race_history, индексы лидерборда)
 │   ├── deploy/             # Конфиг Nginx (/rock_race/api/ и /rock_race/ws)
-│   └── src/                # config, validation, db (MySQL + Memory), http router
+│   └── src/                # config, validation, db (MySQL + Memory), http router, ws, rooms, game (60 Гц движок)
 ├── src/
-│   ├── main.ts             # Инициализация Canvas, StateMachine, AudioEngine и камеры
+│   ├── main.ts             # Инициализация Canvas, StateMachine, AudioEngine, онлайн-контроллеров и камеры
 │   ├── types/              # Строгие TypeScript-интерфейсы (game.ts, multiplayer.ts — shared с /server)
-│   ├── core/               # GameLoop (60 Гц), InputManager, StateMachine, прогресс, экономика
-│   ├── physics/            # Чистая 2.5D-физика и столкновения (без DOM/Canvas/Audio)
+│   ├── net/                # ApiClient (HTTP), WsClient (WebSocket), OnlineRaceController (интерполяция)
+│   ├── core/               # GameLoop (60 Гц), InputManager, StateMachine, прогресс, экономика, AuthStorage, ProfileSync
+│   ├── physics/            # Чистая 2.5D-физика, столкновения, combatSim, pickupSim (без DOM/Canvas/Audio, shared с /server)
 │   ├── entities/           # 3D-примитивы и рендер 4 классов машин, ИИ ботов, боевая система, частицы
 │   ├── tracks/             # Изометрическая проекция, 4 планеты, 16 кольцевых трасс, TrackRenderer
 │   ├── audio/              # Web Audio SFX, рок-секвенсор, MP3-плеер и озвучка с ducking
-│   └── ui/                 # Title, HeroSelect, Garage, RaceHUD, RaceResults, Victory
+│   └── ui/                 # Title, HeroSelect, Garage, NicknameModal, Leaderboard, OnlineLobby, RaceHUD, RaceResults, Victory
 ├── index.html
 ├── tsconfig.json
 └── vite.config.ts
@@ -154,4 +163,4 @@ ssh user2@82.202.141.21 "cd /var/www/html/rock_race && npm run build"
 ## Стек
 
 - **Фронтенд:** TypeScript 5.8 (`strict: true`, без `any`), Vite 6 (`base: './'`), HTML5 Canvas 2D (`960×540`, изометрия `~30°`), Web Audio API, **zero runtime dependencies**
-- **Бэкенд (`/server/`):** Node.js 20+, TypeScript (`strict`), встроенный `node:http`, MySQL 8.0 (`mysql2/promise`), сборка `esbuild`, запуск через `pm2` за Nginx
+- **Бэкенд (`/server/`):** Node.js 20+, TypeScript (`strict`), встроенный `node:http`, `ws` (WebSocket), MySQL 8.0 (`mysql2/promise`), сборка `esbuild`, запуск через `pm2` за Nginx
