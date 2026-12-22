@@ -85,6 +85,37 @@ npm run preview
 
 ---
 
+## Продакшн-сервер и деплой
+
+- **URL:** `https://n8robot.ru/rock_race/`
+- **Хост:** `82.202.141.21` (SSH: `ssh user2@82.202.141.21`, владелец каталога — `user2:user2`)
+- **Каталог проекта:** `/var/www/html/rock_race`
+- **Конфиг Nginx:** `/etc/nginx/sites-enabled/n8n` (`location = /rock_race` → `301 /rock_race/`, `location /rock_race/` → `alias /var/www/html/rock_race/dist/;`)
+
+### Обновление кода на сервере
+
+```bash
+ssh user2@82.202.141.21 "cd /var/www/html/rock_race && git pull && npm ci && npm run build"
+```
+
+### Загрузка опционального аудио (Git Bash из корня проекта)
+
+Поскольку `public/audio/*` исключён из Git, MP3-файлы музыки и озвучки доставляются на сервер отдельно (без исходников `raw/` и `voice/WAVs/`):
+
+```bash
+# 1. Создать каталоги на сервере
+ssh user2@82.202.141.21 "mkdir -p /var/www/html/rock_race/public/audio/music /var/www/html/rock_race/public/audio/voice"
+
+# 2. Загрузить только используемые MP3 (музыка + голос Ларри)
+scp public/audio/music/*.mp3 user2@82.202.141.21:/var/www/html/rock_race/public/audio/music/
+scp public/audio/voice/*.mp3 user2@82.202.141.21:/var/www/html/rock_race/public/audio/voice/
+
+# 3. Пересобрать dist/ (Vite скопирует public/audio/ в dist/audio/)
+ssh user2@82.202.141.21 "cd /var/www/html/rock_race && npm run build"
+```
+
+---
+
 ## Структура проекта
 
 ```text

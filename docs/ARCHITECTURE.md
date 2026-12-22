@@ -555,3 +555,22 @@ export interface GameState {
   - `RockMusicSequencer.ts` — 16-битный процедурный рок-секвенсор (136 BPM) для экранов `Garage` / `RaceResults` / `Victory` и fallback для `Race`, если MP3 недоступны;
   - `MusicPlayer.ts` — плеер гоночного MP3-плейлиста (`public/audio/music/` через `import.meta.env.BASE_URL`), автопереход по `ended`, ручное переключение (`nextTrack()`), пауза/резюм и плавный `ducking` (`-30%`) при репликах комментатора;
   - `VoicePlayer.ts` — озвучка комментатора Ларри (`playVoice(event: VoiceEvent)` из `public/audio/voice/`) с приоритетами, защитой от наложения и cooldowns.
+
+---
+
+## 6. Развёртывание (Production)
+
+Проект развёрнут как статический SPA/Canvas-бандл под подпутём `/rock_race/` без серверного бэкенда:
+
+| Параметр | Значение |
+|---|---|
+| Публичный URL | `https://n8robot.ru/rock_race/` |
+| Сервер (SSH) | `user2@82.202.141.21` (владелец каталога `user2:user2`) |
+| Директория репозитория | `/var/www/html/rock_race` |
+| Раздаваемая директория | `/var/www/html/rock_race/dist/` |
+| Конфигурация Nginx | `/etc/nginx/sites-enabled/n8n` |
+
+### Архитектурные инварианты деплоя
+1. **Относительный `base: './'` в `vite.config.ts` и trailing slash в Nginx:** правило `location = /rock_race { return 301 /rock_race/; }` гарантирует завершающий слэш в URL. Благодаря этому все относительные пути бандла и медиафайлов (`${import.meta.env.BASE_URL}audio/music/...` и `audio/voice/...`) разрешаются строго внутри `/rock_race/` и не попадают в корневой `location /` (прокси n8n).
+2. **Изоляция медиафайлов от Git:** `public/audio/*` находится в `.gitignore`. На сервере MP3-файлы хранятся в `/var/www/html/rock_race/public/audio/{music,voice}/` и автоматически копируются в `dist/audio/` при каждом `npm run build`. Исходные файлы (`public/audio/raw/`, `public/audio/voice/WAVs/`, `*.sf2`) на сервер не выгружаются.
+3. **Отказоустойчивость аудио:** при отсутствии файлов в `dist/audio/` клиентская часть без ошибок переключается на встроенный `RockMusicSequencer` и Web Audio SFX.
