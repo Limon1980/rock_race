@@ -17,6 +17,7 @@ async function main(): Promise<void> {
           user: config.dbUser,
           password: config.dbPassword,
           database: config.dbName,
+          allowPublicKeyRetrieval: config.dbAllowPublicKeyRetrieval,
         })
       : new MemoryRepository();
 

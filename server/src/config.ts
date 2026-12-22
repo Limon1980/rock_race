@@ -13,6 +13,7 @@ export interface ServerConfig {
   dbUser: string;
   dbPassword: string;
   dbName: string;
+  dbAllowPublicKeyRetrieval: boolean;
   allowedOrigin: string;
 }
 
@@ -53,6 +54,12 @@ export function loadServerConfig(): ServerConfig {
   const dbUser = (process.env.DB_USER ?? '').trim();
   const dbPassword = process.env.DB_PASSWORD ?? '';
   const dbName = (process.env.DB_NAME ?? '').trim();
+  const isLoopbackDb = dbHost === '127.0.0.1' || dbHost === 'localhost';
+  const rawPublicKeyFlag = process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL?.trim().toLowerCase();
+  const dbAllowPublicKeyRetrieval =
+    rawPublicKeyFlag === undefined
+      ? isLoopbackDb
+      : rawPublicKeyFlag === 'true' || rawPublicKeyFlag === '1';
   const allowedOrigin = (process.env.ALLOWED_ORIGIN ?? '*').trim() || '*';
 
   if (dbDriver === 'mysql') {
@@ -82,6 +89,7 @@ export function loadServerConfig(): ServerConfig {
     dbUser,
     dbPassword,
     dbName,
+    dbAllowPublicKeyRetrieval,
     allowedOrigin,
   };
 }

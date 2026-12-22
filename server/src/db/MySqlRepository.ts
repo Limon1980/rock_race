@@ -30,6 +30,7 @@ export interface MySqlRepositoryOptions {
   user: string;
   password: string;
   database: string;
+  allowPublicKeyRetrieval?: boolean;
 }
 
 interface PlayerRow extends RowDataPacket {
@@ -232,6 +233,8 @@ export class MySqlRepository implements PlayerRepository {
       waitForConnections: true,
       connectionLimit: 10,
       charset: 'utf8mb4',
+      // Требуется для MySQL 8.0 (caching_sha2_password) по локальному loopback без TLS
+      allowPublicKeyRetrieval: options.allowPublicKeyRetrieval ?? false,
     });
   }
 
