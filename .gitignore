@@ -6,3 +6,6 @@ dist/
 .DS_Store
 Thumbs.db
 public/audio/*
+server/node_modules/
+server/dist/
+server/.env

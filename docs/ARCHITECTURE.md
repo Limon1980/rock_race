@@ -31,22 +31,44 @@
 │   ├── task-09-audio-tracks-and-voice-done.md    # DONE (реальные MP3-треки и слой озвучки)
 │   ├── task-10-planets-and-tracks-done.md        # DONE (4 планеты, 16 трасс, темы, физика льда, Victory)
 │   ├── task-11-detailed-3d-cars-and-wheels-done.md # DONE (честные 3D-колёса, backface culling, детализация 4 классов)
-│   └── task-12-render-performance-and-stability-done.md # DONE (оптимизация Canvas 2D, offscreen-кэш, защита от белого экрана)
+│   ├── task-12-render-performance-and-stability-done.md # DONE (оптимизация Canvas 2D, offscreen-кэш, защита от белого экрана)
+│   ├── task-13-backend-setup-and-mysql.md          # TODO (бэкенд /server, HTTP API, MySQL, Nginx, pm2)
+│   ├── task-14-player-auth-and-leaderboard-ui.md   # TODO (вход по никнейму, синхронизация профиля, экран TOP RACERS)
+│   ├── task-15-ws-lobby-and-rooms.md               # TODO (WS-сервер комнат, лобби, ?room=XXXX, автозаполнение ботами)
+│   └── task-16-authoritative-race-sync.md          # TODO (авторитетная 60 Гц симуляция на сервере, 20 Гц снапшоты, интерполяция)
 ├── public/
 │   └── audio/
 │       ├── music/          # 6 MP3-треков гоночного саундтрека
 │       └── voice/          # Реплики комментатора Ларри (.mp3/.wav)
+├── server/                 # Лёгкий бэкенд (Node.js + TS + http + ws + mysql2, отдельный package.json)
+│   ├── package.json        # Изолированные зависимости сервера (ws, mysql2, dotenv; dev: tsx, esbuild)
+│   ├── tsconfig.json       # Строгий TS для Node.js без DOM-типов (lib: ES2022, types: node)
+│   ├── ecosystem.config.cjs # Конфигурация pm2 (1 инстанс, graceful shutdown, лимит памяти)
+│   ├── .env.example        # Шаблон переменных окружения (PORT, DB_HOST, DB_USER, DB_PASSWORD, DB_NAME)
+│   ├── sql/
+│   │   └── schema.sql      # DDL-схема MySQL 8.0 (players, race_history, индексы лидерборда)
+│   ├── deploy/
+│   │   └── nginx-rock-race.conf # Фрагмент конфигурации Nginx (/rock_race/api/ и /rock_race/ws)
+│   └── src/
+│       ├── index.ts        # Точка входа HTTP + WS сервера, graceful shutdown
+│       ├── config.ts       # Загрузка и валидация env-переменных
+│       ├── db/             # pool.ts (mysql2/promise), repository.ts, MySqlRepository.ts, MemoryRepository.ts
+│       ├── http/           # router.ts, authRoutes.ts, profileRoutes.ts, leaderboardRoutes.ts, rateLimit.ts
+│       ├── ws/             # WsServer.ts (аутентификация, heartbeat ping/pong, роутинг WS-сообщений)
+│       ├── rooms/          # RoomManager.ts, Room.ts (коды комнат, слоты, хост, автоочистка)
+│       └── game/           # RoomRaceEngine.ts (авторитетный 60 Гц цикл гонки, 20 Гц снапшоты)
 ├── src/
 │   ├── main.ts             # Точка входа, инициализация Canvas, StateMachine, AudioEngine, контроллеров и камеры
-│   ├── style.css           # Стили контейнера и холста
+│   ├── style.css           # Стили контейнера, холста и ретро-оверлеев ввода
 │   ├── vite-env.d.ts       # Типы Vite (import.meta.env.BASE_URL)
-│   ├── types/              # Общие TypeScript-интерфейсы (game.ts, index.ts)
-│   ├── core/               # GameLoop.ts, InputManager.ts, StateMachine.ts, RaceProgress.ts, Announcer.ts, GameData.ts, ProfileStorage.ts, StatCalculator.ts, ChampionshipManager.ts
-│   ├── physics/            # carPhysics.ts (2.5D XY+Z+pitch+нитро+gripMultiplier), carCollisions.ts (столкновения машин по массе)
+│   ├── types/              # Общие TypeScript-интерфейсы (game.ts, multiplayer.ts, index.ts) — shared с /server
+│   ├── net/                # Клиентский сетевой слой: ApiClient.ts, WsClient.ts, OnlineRaceController.ts
+│   ├── core/               # GameLoop.ts, InputManager.ts, StateMachine.ts, RaceProgress.ts, Announcer.ts, GameData.ts, ProfileStorage.ts, AuthStorage.ts, ProfileSync.ts, StatCalculator.ts, ChampionshipManager.ts
+│   ├── physics/            # carPhysics.ts, carCollisions.ts, combatSim.ts, pickupSim.ts (чистая симуляция, shared с /server)
 │   ├── entities/           # CarFactory.ts, carMeshPrimitives.ts, CarRenderer.ts, CarDamage.ts, ProjectileSystem.ts, PickupSystem.ts, ParticleSystem.ts, botAI.ts
 │   ├── tracks/             # isoProjection.ts, trackGeometry.ts, planets.ts, trackCatalog.ts, chemViTracks.ts, draconisTracks.ts, TrackRenderer.ts
 │   ├── audio/              # AudioEngine.ts, SfxSynth.ts, RockMusicSequencer.ts, MusicPlayer.ts, VoicePlayer.ts
-│   └── ui/                 # RaceHudRenderer.ts, HeroPortraitRenderer.ts, AmmoIconRenderer.ts, TitleScreen.ts, HeroSelectScreen.ts, GarageScreen.ts, RaceResultsScreen.ts, VictoryScreen.ts
+│   └── ui/                 # RaceHudRenderer.ts, HeroPortraitRenderer.ts, AmmoIconRenderer.ts, TitleScreen.ts, HeroSelectScreen.ts, GarageScreen.ts, RaceResultsScreen.ts, VictoryScreen.ts, NicknameModal.ts, LeaderboardScreen.ts, OnlineLobbyScreen.ts
 ├── GEMINI.md               # Always-on правила проекта для Antigravity
 ├── README.md               # Описание проекта, управление и инструкции запуска
 ├── index.html
@@ -62,13 +84,15 @@
 ```mermaid
 flowchart TD
     Main["src/main.ts"] --> Core["src/core"]
+    Main --> Net["src/net"]
     Core --> UI["src/ui"]
     Core --> Audio["src/audio"]
     Core --> Entities["src/entities"]
     Core --> Physics["src/physics"]
     Core --> Tracks["src/tracks"]
+    Net --> Types["src/types"]
 
-    UI --> Types["src/types"]
+    UI --> Types
     Entities --> Types
     Physics --> Types
     Tracks --> Types
@@ -76,14 +100,22 @@ flowchart TD
 
     Physics --> Tracks
     Entities --> Tracks
+
+    Server["server/src"] --> Types
+    Server --> Physics
+    Server --> Tracks
+    Server --> SharedCore["src/core (GameData, StatCalculator, RaceProgress)"]
+    Server --> SharedEntities["src/entities (CarFactory, botAI)"]
 ```
 
 **Правила изоляции:**
-1. `src/types` не импортирует ничего из других модулей.
-2. `src/physics` содержит чистую симуляцию (без обращений к `CanvasRenderingContext2D`, `document`, `window` и `AudioContext`).
-3. `src/tracks` разделяет данные трассы (`TrackData`, геометрия, запросы коллизий/высот) и её отрисовку (`TrackRenderer`).
-4. `src/ui` отвечает за отрисовку и обработку UI-событий, мутируя состояние через чёткие коллбэки / контроллеры в `src/core`.
+1. `src/types` не импортирует ничего из других модулей (полностью shared между клиентом и `/server`).
+2. `src/physics` содержит чистую симуляцию (без обращений к `CanvasRenderingContext2D`, `document`, `window` и `AudioContext`), поэтому напрямую переиспользуется сервером в `server/src/game/RoomRaceEngine.ts`.
+3. `src/tracks` разделяет данные трассы (`TrackData`, геометрия, каталог из 16 трасс, запросы коллизий/высот — чистые и переиспользуемые сервером) и её отрисовку (`TrackRenderer` — только клиент).
+4. `src/ui` отвечает за отрисовку и обработку UI-событий, мутируя состояние через чёткие коллбэки / контроллеры в `src/core` и `src/net`.
 5. `src/audio` вызывается через события/методы (`playMissile()`, `playExplosion()`, `updateEngine(speedRatio, nitroActive)`), не храня игровую логику.
+6. `server/` имеет собственный изолированный `server/package.json` — фронтенд (`package.json` в корне) сохраняет инвариант **zero runtime dependencies**.
+7. `server/src` **никогда не импортирует** модули с DOM/Canvas/Audio (`TrackRenderer`, `CarRenderer`, `ParticleSystem`, `src/ui/*`, `src/audio/*`).
 
 ---
 
@@ -474,6 +506,8 @@ export type GameScreenState =
   | 'Title'
   | 'SelectHero'
   | 'Garage'
+  | 'Leaderboard'
+  | 'OnlineLobby'
   | 'Race'
   | 'RaceResults'
   | 'Victory';
@@ -525,6 +559,7 @@ export interface RaceSessionState {
 export interface GameState {
   screen: GameScreenState;
   profile: PlayerProfile;
+  auth?: AuthSession | null;
   race: RaceSessionState | null;
 }
 ```
@@ -560,17 +595,331 @@ export interface GameState {
 
 ## 6. Развёртывание (Production)
 
-Проект развёрнут как статический SPA/Canvas-бандл под подпутём `/rock_race/` без серверного бэкенда:
+Проект развёрнут на сервере `n8robot.ru` как статический SPA/Canvas-бандл под подпутём `/rock_race/` + лёгкий Node.js-бэкенд (HTTP API + WebSocket) под управлением `pm2` с базой данных MySQL 8.0:
 
 | Параметр | Значение |
 |---|---|
 | Публичный URL | `https://n8robot.ru/rock_race/` |
+| HTTP API (прокси Nginx) | `https://n8robot.ru/rock_race/api/*` → `http://127.0.0.1:3001/api/*` |
+| WebSocket (прокси Nginx) | `wss://n8robot.ru/rock_race/ws` → `http://127.0.0.1:3001/ws` |
 | Сервер (SSH) | `user2@82.202.141.21` (владелец каталога `user2:user2`) |
 | Директория репозитория | `/var/www/html/rock_race` |
-| Раздаваемая директория | `/var/www/html/rock_race/dist/` |
+| Раздаваемая статика | `/var/www/html/rock_race/dist/` |
+| Процесс бэкенда | `pm2` (`rock-race-server`, `server/dist/index.js`, порт `127.0.0.1:3001`, 1 инстанс) |
+| База данных | Существующий MySQL 8.0.44 (`rock_race`, `utf8mb4_unicode_ci`, доступ через phpMyAdmin) |
 | Конфигурация Nginx | `/etc/nginx/sites-enabled/n8n` |
 
 ### Архитектурные инварианты деплоя
-1. **Относительный `base: './'` в `vite.config.ts` и trailing slash в Nginx:** правило `location = /rock_race { return 301 /rock_race/; }` гарантирует завершающий слэш в URL. Благодаря этому все относительные пути бандла и медиафайлов (`${import.meta.env.BASE_URL}audio/music/...` и `audio/voice/...`) разрешаются строго внутри `/rock_race/` и не попадают в корневой `location /` (прокси n8n).
-2. **Изоляция медиафайлов от Git:** `public/audio/*` находится в `.gitignore`. На сервере MP3-файлы хранятся в `/var/www/html/rock_race/public/audio/{music,voice}/` и автоматически копируются в `dist/audio/` при каждом `npm run build`. Исходные файлы (`public/audio/raw/`, `public/audio/voice/WAVs/`, `*.sf2`) на сервер не выгружаются.
-3. **Отказоустойчивость аудио:** при отсутствии файлов в `dist/audio/` клиентская часть без ошибок переключается на встроенный `RockMusicSequencer` и Web Audio SFX.
+1. **Относительный `base: './'` в `vite.config.ts` и trailing slash в Nginx:** правило `location = /rock_race { return 301 /rock_race/; }` гарантирует завершающий слэш в URL. Благодаря этому все относительные пути бандла, медиафайлов (`${import.meta.env.BASE_URL}audio/...`), HTTP API (`./api/...`) и WebSocket (`./ws`) разрешаются строго внутри `/rock_race/` и одинаково работают как на локальном Vite dev-сервере, так и на `https://n8robot.ru/rock_race/`.
+2. **Изоляция медиафайлов и секретов от Git:** `public/audio/*` и `server/.env` находятся в `.gitignore`. Учётные данные MySQL задаются строго через `server/.env` (отдельный пользователь `rock_race` с правами только на БД `rock_race`).
+3. **Отказоустойчивость аудио и офлайн-режим:** при отсутствии медиафайлов клиент переключается на встроенный `RockMusicSequencer` и Web Audio SFX; при временной недоступности бэкенда карьера продолжает работать локально через `localStorage` без блокировки игры.
+
+---
+
+## 7. Серверная архитектура, БД MySQL и сетевой протокол
+
+### 7.1 Выбор СУБД: MySQL 8.0 (`mysql2/promise`) vs SQLite
+
+На сервере `n8robot.ru` уже постоянно работает **MySQL Community Server 8.0.44** (в Docker-контейнере с веб-интерфейсом **phpMyAdmin 5.2.3**, где уже размещены соседние проекты `block_puzzle` и `foodai`). Поэтому в качестве основной продакшн-СУБД выбрана **MySQL 8.0** через драйвер `mysql2/promise`:
+
+- **Нулевые накладные расходы по RAM:** демон MySQL уже запущен; отдельный движок не нужен.
+- **Отсутствие нативной компиляции (`node-gyp`):** `mysql2` написан на чистом JS (в отличие от `better-sqlite3`, требующего C++-компилятор на сервере и ломающегося при смене ABI Node.js).
+- **Готовая админ-панель phpMyAdmin:** мгновенный просмотр рейтинга, профилей, истории заездов, модерация никнеймов и резервные копии SQL.
+- **Корректная конкурентность:** пул соединений и строчные блокировки InnoDB исключают ошибки блокировки файла при одновременном сохранении нескольких профилей и финише нескольких онлайн-комнат.
+- **Удобство локальной разработки:** слой БД скрыт за интерфейсом `PlayerRepository` (`MySqlRepository` по умолчанию при `DB_DRIVER=mysql` и лёгкий `MemoryRepository` при `DB_DRIVER=memory` для автономного локального запуска без установки MySQL на Windows).
+
+> **Сетевой нюанс Docker на VPS:** контейнер `mysql:3306` работает в Docker-сети (на скриншоте `172.18.0.3`). Перед запуском `pm2` на хосте проверяется, проброшен ли порт `3306` на `127.0.0.1:3306` (или указывается IP контейнера / проброшенный порт в `server/.env` через `DB_HOST` и `DB_PORT`).
+
+### 7.2 Схема базы данных MySQL (`server/sql/schema.sql`)
+
+Кодировка БД: `CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` (InnoDB). При использовании `utf8mb4_unicode_ci` уникальный индекс по `nickname` автоматически регистронезависим (`Racer` и `racer` считаются одним именем).
+
+```sql
+CREATE DATABASE IF NOT EXISTS rock_race
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+USE rock_race;
+
+CREATE TABLE IF NOT EXISTS players (
+  id                 INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  nickname           VARCHAR(16) NOT NULL,
+  token              CHAR(64) NOT NULL,
+  hero_id            VARCHAR(24) NOT NULL DEFAULT 'jake',
+  money              INT UNSIGNED NOT NULL DEFAULT 0,
+  active_car         VARCHAR(24) NOT NULL DEFAULT 'dirt_devil',
+  car_color          VARCHAR(16) NOT NULL DEFAULT 'red',
+  owned_cars_json    JSON NOT NULL,
+  upgrades_json      JSON NOT NULL,
+  ammo_json          JSON NOT NULL,
+  planet_index       TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  division           CHAR(1) NOT NULL DEFAULT 'B',
+  races_run          TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  score              INT UNSIGNED NOT NULL DEFAULT 0,
+  total_score        INT UNSIGNED NOT NULL DEFAULT 0,
+  total_money_earned INT UNSIGNED NOT NULL DEFAULT 0,
+  total_races        INT UNSIGNED NOT NULL DEFAULT 0,
+  total_wins         INT UNSIGNED NOT NULL DEFAULT 0,
+  total_kills        INT UNSIGNED NOT NULL DEFAULT 0,
+  sound_muted        TINYINT(1) NOT NULL DEFAULT 0,
+  created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_players_nickname (nickname),
+  UNIQUE KEY uq_players_token (token),
+  INDEX idx_players_leaderboard (total_score DESC, total_wins DESC, total_kills DESC, id ASC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS race_history (
+  id             BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  room_code      VARCHAR(8) NULL,
+  mode           ENUM('single', 'online') NOT NULL DEFAULT 'online',
+  track_id       VARCHAR(32) NOT NULL,
+  planet_index   TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  player_id      INT UNSIGNED NOT NULL,
+  rank_pos       TINYINT UNSIGNED NOT NULL,
+  score_earned   INT UNSIGNED NOT NULL DEFAULT 0,
+  money_earned   INT UNSIGNED NOT NULL DEFAULT 0,
+  kills          TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  finish_time_ms INT UNSIGNED NULL,
+  finished_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_race_history_player
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE,
+  INDEX idx_race_history_player (player_id, finished_at DESC),
+  INDEX idx_race_history_finished (finished_at DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+```
+
+> **Почему в таблице `players` разделены `score` и `total_score`:** `score` хранит очки текущей 4-гоночной серии на планете (`profile.progress.score`, которые обнуляются при переходе на следующую планету), а `total_score` хранит накопительный карьерный и онлайн-рейтинг (`profile.careerStats.totalScore`), по которому строится таблица лидеров `TOP RACERS`.
+
+### 7.3 HTTP REST API (`/api/*`)
+
+Авторизация передаётся в заголовке `Authorization: Bearer <64-hex-token>`. Ограничение размера тела запроса — `<= 32 KB`, in-memory rate limit по IP — `60 req/min`.
+
+| Метод и путь | Авторизация | Назначение |
+|---|---|---|
+| `GET /api/health` | — | Проверка работоспособности сервера, статуса БД (`mysql`/`memory`), числа активных комнат и `uptimeSec`. |
+| `POST /api/auth/register` | — | Создание игрока по `nickname` (`3–16` символов, `/^[A-Za-zА-Яа-яЁё0-9 _-]{3,16}$/`), опциональный перенос локального `initialProfile`. Возвращает `{ playerId, nickname, token, profile }` (`201`) либо `409 NICKNAME_TAKEN`. |
+| `GET /api/auth/me` | Bearer | Автологин по сохранённому токену. Возвращает `{ playerId, nickname, profile, rank }` или `401`. |
+| `PUT /api/profile` | Bearer | Валидируемое сохранение `PlayerProfile` (покупки в гараже, выбор героя/машины/цвета, итоги одиночных гонок). Возвращает `{ ok: true, profile, updatedAt }`. |
+| `GET /api/leaderboard?limit=20` | Optional Bearer | Топ-20 игроков (`limit` ограничивается `1..50`) по `(total_score DESC, total_wins DESC, total_kills DESC, id ASC)` + строка текущего игрока (`currentPlayer`) с его глобальным местом, даже если он вне топ-20. |
+
+### 7.4 Общие сетевые TypeScript-контракты (`src/types/multiplayer.ts`)
+
+Все типы ниже размещаются в `src/types/multiplayer.ts` и реэкспортируются из `src/types/index.ts`. Они не зависят от DOM/Node и используются одновременно клиентом (`src/net/`, `src/ui/`) и сервером (`server/src/`).
+
+```ts
+export interface AuthSession {
+  playerId: number;
+  nickname: string;
+  token: string;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  playerId: number;
+  nickname: string;
+  heroId: HeroId;
+  activeCar: CarClassId;
+  score: number;       // total_score
+  wins: number;        // total_wins
+  kills: number;       // total_kills
+  planetIndex: number; // 0..3
+  planetName: string;
+}
+
+export interface LeaderboardResponse {
+  entries: LeaderboardEntry[];
+  currentPlayer: LeaderboardEntry | null;
+  totalPlayers: number;
+}
+
+export type RoomPhase = 'waiting' | 'countdown' | 'racing' | 'finished';
+
+export interface RoomSlotSnapshot {
+  slotIndex: 0 | 1 | 2 | 3;
+  kind: 'human' | 'bot' | 'empty';
+  playerId: number | null;
+  nickname: string;
+  heroId: HeroId;
+  activeCar: CarClassId;
+  carColor: CarColorId;
+  isHost: boolean;
+  ready: boolean;
+  connected: boolean;
+}
+
+export interface RoomSnapshot {
+  code: string;               // 4 символа, например 'R7K2'
+  phase: RoomPhase;
+  hostPlayerId: number;
+  planetIndex: 0 | 1 | 2 | 3;
+  trackIndex: 0 | 1 | 2 | 3;
+  trackId: string;
+  trackName: string;
+  slots: [RoomSlotSnapshot, RoomSlotSnapshot, RoomSlotSnapshot, RoomSlotSnapshot];
+}
+
+export interface OnlineRaceInit {
+  roomCode: string;
+  planetIndex: 0 | 1 | 2 | 3;
+  trackIndex: 0 | 1 | 2 | 3;
+  trackId: string;
+  localCarId: string;
+  cars: Array<{
+    id: string;
+    playerId: number | null;
+    name: string;
+    isBot: boolean;
+    heroId: HeroId;
+    classId: CarClassId;
+    color: CarColorId;
+    maxHp: number;
+    stats: CarStats;
+  }>;
+}
+
+export interface CarSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  angle: number;
+  pitch: number;
+  groundZ: number;
+  isAirborne: boolean;
+  hp: number;
+  nitroTimer: number;
+  fireCooldown: number;
+  invulnerableTimer: number;
+  respawnTimer: number;
+  isDestroyed: boolean;
+  lap: number;
+  nextCheckpointIndex: number;
+  rank: 1 | 2 | 3 | 4;
+  finished: boolean;
+  finishTime: number | null;
+  kills: number;
+  moneyCollected: number;
+  ammo: CarAmmo;
+}
+
+export interface ProjectileSnapshot {
+  id: string;
+  kind: ProjectileKind;
+  ownerId: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  armDelay: number;
+  ttl: number;
+}
+
+export interface RaceSnapshot {
+  tick: number;
+  serverTime: number;
+  elapsedTime: number;
+  countdownTimer: number;
+  finishGraceTimer: number | null;
+  cars: CarSnapshot[];
+  projectiles: ProjectileSnapshot[];
+  pickupStates: boolean[];
+}
+
+export type OnlineRaceEvent =
+  | { kind: 'countdown_tick'; digit: 3 | 2 | 1 | 0 }
+  | { kind: 'car_fired_missile'; carId: string }
+  | { kind: 'car_dropped_mine'; carId: string }
+  | { kind: 'car_nitro'; carId: string }
+  | { kind: 'car_jump'; carId: string; isRamp: boolean }
+  | { kind: 'wall_hit'; carId: string; speed: number; pos: Vec3; normal: Vec2; destroyed: boolean; damage: number }
+  | { kind: 'car_collision'; carAId: string; carBId: string; impactSpeed: number; pos: Vec3; normal: Vec2 }
+  | { kind: 'projectile_hit'; projKind: ProjectileKind; attackerCarId: string; targetCarId?: string; pos: Vec3; targetDestroyed: boolean }
+  | { kind: 'pickup_collected'; carId: string; pickupKind: PickupKind; pos: Vec2; groundZ: number }
+  | { kind: 'lap_completed'; carId: string; newLap: number; isFinalLap: boolean }
+  | { kind: 'car_finished'; carId: string; rank: 1 | 2 | 3 | 4; finishTime: number }
+  | { kind: 'car_respawned'; carId: string }
+  | { kind: 'lead_changed'; carId: string; name: string };
+
+export interface OnlineRaceResultEntry extends RaceResultEntry {
+  playerId: number | null;
+  isBot: boolean;
+  classId: CarClassId;
+}
+
+export type WsErrorCode =
+  | 'UNAUTHORIZED'
+  | 'INVALID_MESSAGE'
+  | 'ROOM_NOT_FOUND'
+  | 'ROOM_FULL'
+  | 'ROOM_IN_RACE'
+  | 'NOT_HOST'
+  | 'NOT_ALL_READY'
+  | 'MAX_ROOMS_REACHED'
+  | 'RATE_LIMITED';
+
+export type ClientWsMessage =
+  | { type: 'auth'; token: string }
+  | { type: 'create_room'; planetIndex?: number; trackIndex?: number }
+  | { type: 'join_room'; roomCode: string }
+  | { type: 'leave_room' }
+  | { type: 'set_ready'; ready: boolean }
+  | { type: 'select_track'; planetIndex: number; trackIndex: number }
+  | { type: 'sync_loadout'; heroId: HeroId; activeCar: CarClassId; carColor: CarColorId }
+  | { type: 'start_race' }
+  | { type: 'return_to_lobby' }
+  | { type: 'input'; seq: number; controls: ControlState }
+  | { type: 'ping'; clientTime: number };
+
+export type ServerWsMessage =
+  | { type: 'auth_ok'; playerId: number; nickname: string }
+  | { type: 'error'; code: WsErrorCode; message: string }
+  | { type: 'room_state'; room: RoomSnapshot }
+  | { type: 'race_start'; init: OnlineRaceInit }
+  | { type: 'race_snapshot'; snapshot: RaceSnapshot }
+  | { type: 'race_events'; events: OnlineRaceEvent[] }
+  | { type: 'race_finished'; results: OnlineRaceResultEntry[]; updatedProfile?: PlayerProfile }
+  | { type: 'pong'; clientTime: number; serverTime: number };
+```
+
+### 7.5 Сетевая модель авторитетного сервера и клиентской интерполяции
+
+```mermaid
+sequenceDiagram
+    participant C1 as Клиент 1 (Хост)
+    participant S as Node.js Сервер (WS + 60 Гц Sim)
+    participant C2 as Клиент 2
+    participant DB as MySQL 8.0
+
+    C1->>S: auth(token) -> create_room()
+    S-->>C1: room_state(code="R7K2")
+    C2->>S: auth(token) -> join_room("R7K2") -> set_ready(true)
+    S-->>C1: room_state (2 игрока + 2 слота под ботов)
+    S-->>C2: room_state (2 игрока + 2 слота под ботов)
+    C1->>S: start_race()
+    S-->>C1: race_start(4 машины: 2 игрока + 2 BotAI)
+    S-->>C2: race_start(4 машины: 2 игрока + 2 BotAI)
+    loop Гонка: сервер 60 Гц, снапшоты 20 Гц
+        C1->>S: input(ControlState, seq) [edge + 20 Гц]
+        C2->>S: input(ControlState, seq) [edge + 20 Гц]
+        S-->>C1: race_snapshot (20 Гц) + race_events
+        S-->>C2: race_snapshot (20 Гц) + race_events
+    end
+    S->>DB: Транзакция: обновить players + вставить race_history
+    S-->>C1: race_finished(results, updatedProfile)
+    S-->>C2: race_finished(results, updatedProfile)
+```
+
+**Ключевые архитектурные гарантии мультиплеера:**
+1. **Единая физика без дублирования:** сервер напрямую вызывает `stepCarPhysics`, `resolveCarCollisions`, `updateRaceProgress`, `BotAIController` и извлечённые DOM-free модули `src/physics/combatSim.ts` + `src/physics/pickupSim.ts` (используемые также одиночным режимом).
+2. **Надёжная обработка одиночных действий (`fireMissile`, `dropMine`, `useNitro`, `jump`):** клиент защёлкивает (latch) одиночное нажатие до отправки очередного `input`-пакета и отправляет пакет немедленно; сервер хранит непрерывные кнопки (`accelerate`, `brake`, `turnLeft`, `turnRight`) как состояние, а одиночные команды — в одноразовом буфере, который потребляется ровно на одном тике 60 Гц (исключаются как пропуски, так и двойные выстрелы).
+3. **Компактность трафика:** числа в `CarSnapshot`/`ProjectileSnapshot` округляются (`pos`/`vel` до `0.1`, углы до `0.001`), пикапы передаются битовым массивом `pickupStates: boolean[]`, частицы не симулируются на сервере и не передаются по сети (генерируются локально клиентом из `race_snapshot` и `race_events`).
+4. **Плавная интерполяция на клиенте:** буфер последних снапшотов с задержкой рендера `~70 мс` обеспечивает плавные 60 FPS с кратчайшей интерполяцией углов `angle`/`pitch` и ограниченной экстраполяцией (`<= 100 мс`) при джиттере сети.
+5. **Защита от утечек памяти и CPU:** пустые комнаты уничтожаются немедленно (или через `15 сек` после разрыва связи последнего игрока в гонке), фоновый сборщик каждые `30 сек` удаляет простаивающие комнаты (`> 30 мин`), лимит одновременных комнат `MAX_ROOMS = 50`, heartbeat `ping/pong` каждые `25 сек` завершает «подвисшие» сокеты.
+6. **Безопасность ввода в DOM-оверлеях:** `InputManager` игнорирует перехват клавиш и `preventDefault()`, пока фокус находится в `<input>`/`<textarea>` (для ввода никнейма и кода комнаты).
+7. **Сборка сервера без конфликтов модулей:** `server/package.json` использует `tsc -p tsconfig.json --noEmit` для строгой проверки типов (без DOM-типов) и `esbuild` (`--bundle --platform=node --format=esm --packages=external`) для сборки единого `server/dist/index.js`, включающего переиспользуемые чистые модули из `../src/`.

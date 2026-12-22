@@ -3,6 +3,8 @@
  * Строго соответствует спецификации в docs/ARCHITECTURE.md.
  */
 
+import type { AuthSession } from './multiplayer.ts';
+
 // ============================================================================
 // 4.1 Геометрия и ввод
 // ============================================================================
@@ -342,6 +344,8 @@ export type GameScreenState =
   | 'Title'
   | 'SelectHero'
   | 'Garage'
+  | 'Leaderboard'
+  | 'OnlineLobby'
   | 'Race'
   | 'RaceResults'
   | 'Victory';
@@ -393,5 +397,6 @@ export interface RaceSessionState {
 export interface GameState {
   screen: GameScreenState;
   profile: PlayerProfile;
+  auth?: AuthSession | null;
   race: RaceSessionState | null;
 }
