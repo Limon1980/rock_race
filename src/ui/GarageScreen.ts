@@ -73,12 +73,14 @@ export interface GarageScreenCallbacks {
   onBuyUpgrade: (key: UpgradeKey) => GarageActionResult;
   onBuyAmmo: (key: AmmoKey) => GarageActionResult;
   onStartRace: () => void;
+  onOpenOnlineLobby?: () => void;
   onBackToTitle: () => void;
   onOpenLeaderboard?: () => void;
   onToggleMute?: () => boolean;
   isMuted?: () => boolean;
   getNextTrackLabel?: () => string;
   onUiClick?: () => void;
+  isModalOpen?: () => boolean;
 }
 
 type FocusItem =
@@ -86,6 +88,7 @@ type FocusItem =
   | { kind: 'car_action' }
   | { kind: 'car_next' }
   | { kind: 'start_race' }
+  | { kind: 'online_race' }
   | { kind: 'color'; color: CarColorId }
   | { kind: 'upgrade'; key: UpgradeKey }
   | { kind: 'ammo'; key: AmmoKey }
@@ -140,7 +143,8 @@ export class GarageScreen {
   private readonly carPrevRect: Rect = { x: 28, y: 158, w: 42, h: 72 };
   private readonly carNextRect: Rect = { x: 326, y: 158, w: 42, h: 72 };
   private readonly carActionRect: Rect = { x: 384, y: 214, w: 212, h: 40 };
-  private readonly startRaceRect: Rect = { x: 626, y: 242, w: 310, h: 60 };
+  private readonly startRaceRect: Rect = { x: 626, y: 242, w: 196, h: 60 };
+  private readonly onlineRaceRect: Rect = { x: 828, y: 242, w: 108, h: 60 };
 
   constructor(
     input: InputManager,
@@ -221,6 +225,7 @@ export class GarageScreen {
         { kind: 'car_action' },
         { kind: 'car_next' },
         { kind: 'start_race' },
+        { kind: 'online_race' },
         { kind: 'leaderboard' },
       ],
       ALL_CAR_COLORS.map((color) => ({ kind: 'color', color })),
@@ -282,6 +287,11 @@ export class GarageScreen {
       this.callbacks.onStartRace();
       return;
     }
+    if (item.kind === 'online_race') {
+      this.callbacks.onUiClick?.();
+      this.callbacks.onOpenOnlineLobby?.();
+      return;
+    }
     if (item.kind === 'leaderboard') {
       this.callbacks.onUiClick?.();
       this.callbacks.onOpenLeaderboard?.();
@@ -302,6 +312,12 @@ export class GarageScreen {
     this.elapsedTime += dt;
     if (this.statusTimer > 0) {
       this.statusTimer = Math.max(0, this.statusTimer - dt);
+    }
+
+    if (this.callbacks.isModalOpen?.()) {
+      this.hoveredKey = null;
+      this.input.setPointerCursor(false);
+      return;
     }
 
     if (this.input.wasJustPressed('Escape')) {
@@ -340,13 +356,14 @@ export class GarageScreen {
       row?: number;
       col?: number;
     }> = [
-      { key: 'leaderboard', rect: this.leaderboardBtnRect, item: { kind: 'leaderboard' }, row: 0, col: 4 },
+      { key: 'leaderboard', rect: this.leaderboardBtnRect, item: { kind: 'leaderboard' }, row: 0, col: 5 },
       { key: 'menu', rect: this.menuBtnRect, item: { kind: 'menu' } },
       { key: 'mute', rect: this.muteBtnRect, item: { kind: 'mute' } },
       { key: 'car_prev', rect: this.carPrevRect, item: { kind: 'car_prev' }, row: 0, col: 0 },
       { key: 'car_action', rect: this.carActionRect, item: { kind: 'car_action' }, row: 0, col: 1 },
       { key: 'car_next', rect: this.carNextRect, item: { kind: 'car_next' }, row: 0, col: 2 },
       { key: 'start_race', rect: this.startRaceRect, item: { kind: 'start_race' }, row: 0, col: 3 },
+      { key: 'online_race', rect: this.onlineRaceRect, item: { kind: 'online_race' }, row: 0, col: 4 },
     ];
 
     const colorRects = this.getColorRects();
@@ -1466,23 +1483,36 @@ export class GarageScreen {
       ctx.fillText(displayVal, px + pw - 14, ry);
     }
 
-    // Заметная индустриальная кнопка START RACE >> с hazard stripe
+    // Заметная индустриальная кнопка START RACE >> с hazard stripe + кнопка ONLINE RACE
     const startSelected = focus.kind === 'start_race' || this.hoveredKey === 'start_race';
+    const onlineSelected = focus.kind === 'online_race' || this.hoveredKey === 'online_race';
     const pulse = 0.5 + Math.sin(this.elapsedTime * 5) * 0.5;
     const nextTrackLabel =
       this.callbacks.getNextTrackLabel?.() ?? `${profile.progress.planetName} CIRCUIT`;
 
     this.drawMetallicButton(ctx, this.startRaceRect, {
       label: 'START RACE >>',
-      subLabel: `4 LAPS  |  ${nextTrackLabel}`,
+      subLabel: nextTrackLabel,
       fillTop: startSelected ? '#ea580c' : '#c2410c',
       fillBottom: startSelected ? '#991b1b' : '#7f1d1d',
       borderColor: `rgba(255, 209, 59, ${(0.75 + pulse * 0.25).toFixed(2)})`,
       textColor: '#fff3a1',
       highlighted: startSelected,
-      fontSize: 22,
+      fontSize: 18,
       rivets: true,
       hazardTrim: true,
+    });
+
+    this.drawMetallicButton(ctx, this.onlineRaceRect, {
+      label: 'ONLINE',
+      subLabel: 'RACE LOBBY',
+      fillTop: onlineSelected ? '#0284c7' : '#0369a1',
+      fillBottom: onlineSelected ? '#0c4a6e' : '#082f49',
+      borderColor: onlineSelected ? '#ffd633' : '#38bdf8',
+      textColor: '#e0f2fe',
+      highlighted: onlineSelected,
+      fontSize: 16,
+      rivets: true,
     });
   }
 

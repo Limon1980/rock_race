@@ -19,6 +19,7 @@ import { Announcer } from './core/Announcer.ts';
 import { ChampionshipManager } from './core/ChampionshipManager.ts';
 import { ProfileSync } from './core/ProfileSync.ts';
 import { ApiClient } from './net/ApiClient.ts';
+import { WsClient } from './net/WsClient.ts';
 import {
   AMMO_SHOP_CONFIG,
   getCarCatalogEntry,
@@ -86,6 +87,10 @@ import {
   LeaderboardScreen,
   type LeaderboardReturnScreen,
 } from './ui/LeaderboardScreen.ts';
+import {
+  OnlineLobbyScreen,
+  type OnlineLobbyReturnScreen,
+} from './ui/OnlineLobbyScreen.ts';
 
 /**
  * Базовое логическое разрешение игрового холста (16:9).
@@ -293,11 +298,11 @@ function bootstrap(): void {
   const initialProfile = loadProfile() ?? createDefaultProfile();
   championship.syncProfileStageMetadata(initialProfile);
 
-  // Сохраняем код комнаты из ?room=XXXX (если есть) для подключения онлайн-лобби в task-15
+  // Сохраняем код комнаты из ?room=XXXX (если есть) для автовхода в онлайн-лобби
   const urlParams = new URLSearchParams(window.location.search);
   const rawRoomCode = urlParams.get('room')?.trim().toUpperCase() ?? '';
-  const pendingRoomCode: string | null = /^[A-Z0-9]{4}$/.test(rawRoomCode) ? rawRoomCode : null;
-  void pendingRoomCode;
+  let pendingRoomCode: string | null = /^[A-Z0-9]{4}$/.test(rawRoomCode) ? rawRoomCode : null;
+  let openLobbyAfterAuthFrom: OnlineLobbyReturnScreen | null = null;
 
   const audio = new AudioEngine(initialProfile.soundMuted);
 
@@ -309,6 +314,7 @@ function bootstrap(): void {
   window.addEventListener('mousedown', handleUserGesture, { passive: true });
 
   const apiClient = new ApiClient();
+  const wsClient = new WsClient();
 
   const state: GameState = {
     screen: 'Title',
@@ -371,6 +377,43 @@ function bootstrap(): void {
 
   let titleScreen: TitleScreen;
 
+  // Экран онлайн-лобби (OnlineLobby)
+  const onlineLobbyScreen = new OnlineLobbyScreen(
+    input,
+    wsClient,
+    {
+      onBack: (returnScreen) => {
+        stateMachine.transitionTo(returnScreen);
+      },
+      onUiClick: () => audio.playUiClick(),
+    },
+    CANVAS_WIDTH,
+    CANVAS_HEIGHT,
+  );
+
+  const openOnlineLobby = (from: OnlineLobbyReturnScreen, roomCode?: string | null): void => {
+    audio.unlock();
+    audio.playUiClick();
+    if (!state.auth) {
+      openLobbyAfterAuthFrom = from;
+      if (roomCode) {
+        pendingRoomCode = roomCode;
+      }
+      input.clearAll();
+      const customTitle = pendingRoomCode
+        ? `JOINING ROOM ${pendingRoomCode} — ENTER CALLSIGN`
+        : 'SIGN IN TO PLAY ONLINE';
+      nicknameModal.show('', '', customTitle);
+      return;
+    }
+    openLobbyAfterAuthFrom = null;
+    onlineLobbyScreen.setReturnScreen(from);
+    if (roomCode) {
+      onlineLobbyScreen.setPendingJoinCode(roomCode);
+    }
+    stateMachine.transitionTo('OnlineLobby');
+  };
+
   // Оверлей быстрого входа по никнейму (3–16 символов) поверх Canvas
   const nicknameModal = new NicknameModal({
     onSubmitNickname: async (nickname: string) => {
@@ -383,8 +426,25 @@ function bootstrap(): void {
       audio.setMuted(registered.profile.soundMuted);
       titleScreen.refreshSavedProfile();
       audio.playPurchase();
+
+      // Если пользователь пришёл по ссылке ?room=XXXX или нажал ONLINE RACE — сразу открываем лобби
+      if (pendingRoomCode) {
+        const code = pendingRoomCode;
+        pendingRoomCode = null;
+        openLobbyAfterAuthFrom = null;
+        onlineLobbyScreen.setReturnScreen('Title');
+        onlineLobbyScreen.setPendingJoinCode(code);
+        stateMachine.transitionTo('OnlineLobby');
+      } else if (openLobbyAfterAuthFrom) {
+        const from = openLobbyAfterAuthFrom;
+        openLobbyAfterAuthFrom = null;
+        onlineLobbyScreen.setReturnScreen(from);
+        stateMachine.transitionTo('OnlineLobby');
+      }
     },
     onPlayOffline: () => {
+      pendingRoomCode = null;
+      openLobbyAfterAuthFrom = null;
       input.clearAll();
     },
     onUiClick: () => {
@@ -431,6 +491,7 @@ function bootstrap(): void {
         audio.setMuted(savedProfile.soundMuted);
         stateMachine.transitionTo('Garage');
       },
+      onOpenOnlineLobby: () => openOnlineLobby('Title'),
       onOpenLeaderboard: () => openLeaderboard('Title'),
       onOpenSignIn: () => {
         audio.unlock();
@@ -464,6 +525,18 @@ function bootstrap(): void {
     onExit: () => leaderboardScreen.onExit(),
     update: (gameState, dt) => leaderboardScreen.update(gameState, dt),
     render: (gameState, context) => leaderboardScreen.render(gameState, context),
+  });
+
+  stateMachine.register('OnlineLobby', {
+    onEnter: (gameState) => {
+      audio.stopEngine();
+      audio.setPaused(false);
+      audio.startMusic('garage');
+      onlineLobbyScreen.onEnter(gameState);
+    },
+    onExit: () => onlineLobbyScreen.onExit(),
+    update: (gameState, dt) => onlineLobbyScreen.update(gameState, dt),
+    render: (gameState, context) => onlineLobbyScreen.render(gameState, context),
   });
 
   // 2. Экран выбора пилота (SelectHero)
@@ -512,6 +585,7 @@ function bootstrap(): void {
         audio.unlock();
         stateMachine.transitionTo('Race');
       },
+      onOpenOnlineLobby: () => openOnlineLobby('Garage'),
       onBackToTitle: () => {
         stateMachine.transitionTo('Title');
       },
@@ -520,6 +594,7 @@ function bootstrap(): void {
       isMuted: () => audio.isMuted(),
       getNextTrackLabel: () => championship.getNextTrackLabel(state.profile),
       onUiClick: () => audio.playUiClick(),
+      isModalOpen: () => nicknameModal.isOpen(),
     },
     CANVAS_WIDTH,
     CANVAS_HEIGHT,
@@ -1083,12 +1158,21 @@ function bootstrap(): void {
       const safeToHydrate =
         state.screen === 'Title' ||
         state.screen === 'Garage' ||
-        state.screen === 'Leaderboard';
+        state.screen === 'Leaderboard' ||
+        state.screen === 'OnlineLobby';
       if (safeToHydrate) {
         championship.syncProfileStageMetadata(authResult.profile);
         state.profile = authResult.profile;
         audio.setMuted(authResult.profile.soundMuted);
         titleScreen.refreshSavedProfile();
+      }
+      // Автопереход по ссылке-приглашению ?room=XXXX после успешного автологина
+      if (pendingRoomCode && state.screen === 'Title') {
+        const code = pendingRoomCode;
+        pendingRoomCode = null;
+        onlineLobbyScreen.setReturnScreen('Title');
+        onlineLobbyScreen.setPendingJoinCode(code);
+        stateMachine.transitionTo('OnlineLobby');
       }
     } else if (
       authResult.status === 'needs_auth' &&
@@ -1096,7 +1180,10 @@ function bootstrap(): void {
       !nicknameModal.isOpen()
     ) {
       input.clearAll();
-      nicknameModal.show();
+      const customTitle = pendingRoomCode
+        ? `JOINING ROOM ${pendingRoomCode} — ENTER CALLSIGN`
+        : undefined;
+      nicknameModal.show('', '', customTitle);
     }
   });
 

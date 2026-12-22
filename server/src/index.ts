@@ -5,6 +5,8 @@ import { MySqlRepository } from './db/MySqlRepository.ts';
 import type { PlayerRepository } from './db/repository.ts';
 import { RateLimiter } from './http/rateLimit.ts';
 import { createHttpRouter } from './http/router.ts';
+import { RoomManager } from './rooms/RoomManager.ts';
+import { WsServer } from './ws/WsServer.ts';
 
 async function main(): Promise<void> {
   const config = loadServerConfig();
@@ -29,14 +31,23 @@ async function main(): Promise<void> {
     windowMs: 60_000,
   });
 
+  const roomManager = new RoomManager();
+
   const router = createHttpRouter({
     config,
     repo,
     rateLimiter,
+    getActiveRoomsCount: () => roomManager.getActiveRoomCount(),
   });
 
   const server = createServer((req, res) => {
     void router(req, res);
+  });
+
+  const wsServer = new WsServer({
+    server,
+    repo,
+    roomManager,
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -48,7 +59,7 @@ async function main(): Promise<void> {
   });
 
   console.log(
-    `[server] Rock n' Roll Racing backend listening on http://${config.host}:${config.port}`,
+    `[server] Rock n' Roll Racing backend listening on http://${config.host}:${config.port} (WS: /ws)`,
   );
 
   let shuttingDown = false;
@@ -66,6 +77,8 @@ async function main(): Promise<void> {
     forceExitTimer.unref();
 
     try {
+      await wsServer.shutdown();
+      roomManager.shutdown();
       rateLimiter.dispose();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());

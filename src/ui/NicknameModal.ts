@@ -15,6 +15,7 @@ export interface NicknameModalCallbacks {
 export class NicknameModal {
   private readonly callbacks: NicknameModalCallbacks;
   private readonly overlay: HTMLDivElement;
+  private readonly titleEl: HTMLHeadingElement;
   private readonly form: HTMLFormElement;
   private readonly inputEl: HTMLInputElement;
   private readonly errorEl: HTMLDivElement;
@@ -47,10 +48,10 @@ export class NicknameModal {
     const modal = document.createElement('div');
     modal.className = 'rrr-modal';
 
-    const title = document.createElement('h2');
-    title.id = 'rrr-nickname-title';
-    title.className = 'rrr-modal-title';
-    title.textContent = 'ENTER RACER CALLSIGN';
+    this.titleEl = document.createElement('h2');
+    this.titleEl.id = 'rrr-nickname-title';
+    this.titleEl.className = 'rrr-modal-title';
+    this.titleEl.textContent = 'ENTER RACER CALLSIGN';
 
     const subtitle = document.createElement('p');
     subtitle.className = 'rrr-modal-hint';
@@ -93,7 +94,7 @@ export class NicknameModal {
     this.form.appendChild(this.errorEl);
     this.form.appendChild(actions);
 
-    modal.appendChild(title);
+    modal.appendChild(this.titleEl);
     modal.appendChild(subtitle);
     modal.appendChild(this.form);
 
@@ -109,10 +110,11 @@ export class NicknameModal {
     return this.visible;
   }
 
-  public show(initialValue = '', initialError = ''): void {
+  public show(initialValue = '', initialError = '', customTitle?: string): void {
     this.visible = true;
     this.submitting = false;
     this.setControlsDisabled(false);
+    this.titleEl.textContent = customTitle ?? 'ENTER RACER CALLSIGN';
     this.inputEl.value = initialValue;
     this.setError(initialError);
     this.overlay.classList.remove('rrr-hidden');

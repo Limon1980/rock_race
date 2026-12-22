@@ -5,7 +5,7 @@ import { getHeroDefinition } from '../core/GameData.ts';
 import { loadProfile } from '../core/ProfileStorage.ts';
 
 interface ButtonRect {
-  id: 'continue' | 'new_career' | 'leaderboard';
+  id: 'continue' | 'new_career' | 'online_race' | 'leaderboard';
   x: number;
   y: number;
   w: number;
@@ -17,6 +17,7 @@ interface ButtonRect {
 export interface TitleScreenCallbacks {
   onNewCareer: () => void;
   onContinue: (savedProfile: PlayerProfile) => void;
+  onOpenOnlineLobby: () => void;
   onOpenLeaderboard: () => void;
   onOpenSignIn: () => void;
   getSyncStatus: () => SyncStatus;
@@ -80,7 +81,7 @@ export class TitleScreen {
 
   private getButtons(): ButtonRect[] {
     const btnW = 300;
-    const btnH = 46;
+    const btnH = 40;
     const cx = Math.round((this.canvasWidth - btnW) * 0.5);
     const hasSave = this.savedProfile !== null;
 
@@ -88,7 +89,7 @@ export class TitleScreen {
       {
         id: 'continue',
         x: cx,
-        y: 266,
+        y: 258,
         w: btnW,
         h: btnH,
         label: 'CONTINUE CAREER',
@@ -97,16 +98,25 @@ export class TitleScreen {
       {
         id: 'new_career',
         x: cx,
-        y: 322,
+        y: 306,
         w: btnW,
         h: btnH,
         label: 'NEW CAREER',
         enabled: true,
       },
       {
+        id: 'online_race',
+        x: cx,
+        y: 354,
+        w: btnW,
+        h: btnH,
+        label: 'ONLINE RACE',
+        enabled: true,
+      },
+      {
         id: 'leaderboard',
         x: cx,
-        y: 378,
+        y: 402,
         w: btnW,
         h: btnH,
         label: 'TOP RACERS',
@@ -201,6 +211,10 @@ export class TitleScreen {
     }
     if (id === 'new_career') {
       this.callbacks.onNewCareer();
+      return;
+    }
+    if (id === 'online_race') {
+      this.callbacks.onOpenOnlineLobby();
       return;
     }
     if (id === 'leaderboard') {
@@ -445,8 +459,16 @@ export class TitleScreen {
 
     const grad = ctx.createLinearGradient(btn.x, btn.y, btn.x, btn.y + btn.h);
     if (isSelected) {
-      grad.addColorStop(0, btn.id === 'leaderboard' ? '#b45309' : '#b91c1c');
-      grad.addColorStop(1, btn.id === 'leaderboard' ? '#78350f' : '#7f1d1d');
+      if (btn.id === 'online_race') {
+        grad.addColorStop(0, '#0284c7');
+        grad.addColorStop(1, '#0c4a6e');
+      } else if (btn.id === 'leaderboard') {
+        grad.addColorStop(0, '#b45309');
+        grad.addColorStop(1, '#78350f');
+      } else {
+        grad.addColorStop(0, '#b91c1c');
+        grad.addColorStop(1, '#7f1d1d');
+      }
     } else {
       grad.addColorStop(0, '#2a1d24');
       grad.addColorStop(1, '#171117');
@@ -457,9 +479,11 @@ export class TitleScreen {
 
     ctx.strokeStyle = isSelected
       ? '#ffd633'
-      : btn.id === 'leaderboard'
-        ? '#b45309'
-        : '#6b3b34';
+      : btn.id === 'online_race'
+        ? '#0284c7'
+        : btn.id === 'leaderboard'
+          ? '#b45309'
+          : '#6b3b34';
     ctx.lineWidth = isSelected ? 3 : 2;
     ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
 

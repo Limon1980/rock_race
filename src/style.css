@@ -168,3 +168,56 @@ body {
   border-color: #4b5563;
   color: #cbd5e1;
 }
+
+/* Компактный DOM-оверлей ввода 4-символьного кода комнаты в OnlineLobby */
+.rrr-lobby-join-overlay {
+  position: fixed;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rrr-lobby-join-overlay.rrr-hidden {
+  display: none;
+}
+
+.rrr-lobby-join-form {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.rrr-lobby-code-input {
+  flex: 1 1 58%;
+  min-width: 0;
+  padding: 6px 8px;
+  background: #0b0e17;
+  border: 2px solid #38bdf8;
+  color: #fff3a1;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: clamp(14px, 2.2vw, 22px);
+  font-weight: 900;
+  letter-spacing: 3px;
+  text-align: center;
+  text-transform: uppercase;
+  outline: none;
+  user-select: text;
+}
+
+.rrr-lobby-code-input:focus {
+  border-color: #ffd13b;
+  box-shadow: 0 0 10px rgba(255, 209, 59, 0.35);
+}
+
+.rrr-lobby-code-input:disabled {
+  opacity: 0.55;
+}
+
+.rrr-lobby-join-btn {
+  flex: 0 0 38%;
+  padding: 4px 8px;
+  font-size: clamp(12px, 1.5vw, 16px);
+}

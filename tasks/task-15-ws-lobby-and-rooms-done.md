@@ -1,6 +1,6 @@
 # Task 15: WebSocket-сервер комнат, лобби (`ONLINE RACE`) и приглашения `?room=`
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-13-backend-setup-and-mysql-done.md` (`DONE`), `task-14-player-auth-and-leaderboard-ui-done.md` (`DONE`)
 - **Роль исполнителя:** Кодер
 - **Опора на документы:** `docs/ARCHITECTURE.md` (разделы 1, 2, 7.4, 7.5), `docs/AGENTS.md`
@@ -114,14 +114,14 @@
 
 ## Критерии приёмки (Definition of Done)
 
-- [ ] Сервер принимает WebSocket-подключения на `/ws`, авторизует клиента по `token`, поддерживает `ping/pong` heartbeat и rate limit.
-- [ ] Реализованы все команды лобби: `create_room`, `join_room`, `leave_room`, `set_ready`, `select_track`, `sync_loadout`, `start_race`, `return_to_lobby`.
-- [ ] Код комнаты состоит из 4 однозначных символов (`R7K2` и т.п.); при закрытии всех вкладок пустая комната немедленно удаляется (подтверждается `GET /api/health` → `rooms: 0`).
-- [ ] При выходе хоста роль хоста автоматически переходит следующему игроку в комнате.
-- [ ] На экранах `Title` и `Garage` доступна кнопка `ONLINE RACE`, ведущая в `OnlineLobby`.
-- [ ] В `OnlineLobby` можно создать комнату, скопировать ссылку `?room=XXXX`, открыть её во втором браузере/инкогнито, увидеть обоих игроков в реальном времени, переключить трассу/планету хостом, нажать `READY` и `START RACE` (с формированием 4 слотов, включая автозаполнение ботами).
-- [ ] Ввод кода комнаты в DOM-оверлее не конфликтует с хоткеями `InputManager`.
-- [ ] `npm run typecheck`, `npm run build`, а также `cd server && npm run typecheck && npm run build` проходят с кодом `0`.
+- [x] Сервер принимает WebSocket-подключения на `/ws`, авторизует клиента по `token`, поддерживает `ping/pong` heartbeat и rate limit.
+- [x] Реализованы все команды лобби: `create_room`, `join_room`, `leave_room`, `set_ready`, `select_track`, `sync_loadout`, `start_race`, `return_to_lobby`.
+- [x] Код комнаты состоит из 4 однозначных символов (`R7K2` и т.п.); при закрытии всех вкладок пустая комната немедленно удаляется (подтверждается `GET /api/health` → `rooms: 0`).
+- [x] При выходе хоста роль хоста автоматически переходит следующему игроку в комнате.
+- [x] На экранах `Title` и `Garage` доступна кнопка `ONLINE RACE`, ведущая в `OnlineLobby`.
+- [x] В `OnlineLobby` можно создать комнату, скопировать ссылку `?room=XXXX`, открыть её во втором браузере/инкогнито, увидеть обоих игроков в реальном времени, переключить трассу/планету хостом, нажать `READY` и `START RACE` (с формированием 4 слотов, включая автозаполнение ботами).
+- [x] Ввод кода комнаты в DOM-оверлее не конфликтует с хоткеями `InputManager`.
+- [x] `npm run typecheck`, `npm run build`, а также `cd server && npm run typecheck && npm run build` проходят с кодом `0`.
 
 ---
 
@@ -151,3 +151,28 @@ npm run dev
 5. Вкладка 2: нажать `READY` → во вкладке 1 загорелся статус `READY` и активировалась `START RACE`; слоты 3 и 4 показаны как `AI BOT`.
 6. Вкладка 1: нажать `START RACE` → обе вкладки получили `race_start` с составом из 2 живых игроков и 2 ботов.
 7. Закрыть обе вкладки → `GET http://127.0.0.1:3001/api/health` показывает `"rooms": 0`.
+
+---
+
+## Отчёт о выполнении
+
+### Созданные и изменённые файлы
+- **Сервер (`/server/`):**
+  - `server/package.json` — добавлены `ws` и `@types/ws`.
+  - `server/src/rooms/Room.ts` *(новый)* — модель комнаты на 4 слота, валидация трасс по `TRACK_CATALOG`, смена хоста, расчёт статов игроков через `calculatePlayerCarStats`, автозаполнение свободных слотов `BotAI` и сборка `OnlineRaceInit`.
+  - `server/src/rooms/RoomManager.ts` *(новый)* — реестр комнат (`MAX_ROOMS = 50`), генератор 4-символьных кодов без `0/O` и `1/I`, маппинг `playerId -> roomCode`, немедленная очистка пустых комнат и janitor (интервал 30 с, TTL 30 мин).
+  - `server/src/ws/WsServer.ts` *(новый)* — WebSocket-сервер `/ws` (`maxPayload: 16 KB`), авторизация по `token` (таймаут 10 с), heartbeat `ping/pong` (25 с), rate limit (`60 msg/sec`), строгий парсинг `ClientWsMessage`, хук `onRaceStartRequested` для `task-16`.
+  - `server/src/index.ts` — интеграция `RoomManager` и `WsServer`, передача `getActiveRoomCount()` в `/api/health`, graceful shutdown WS-соединений и таймеров.
+- **Клиент (`src/`):**
+  - `src/net/WsClient.ts` *(новый)* — типизированный WS-клиент с относительным URL `./ws`, автоматическим `auth`, измерением `pingMs` и подписками на сообщения/статус.
+  - `src/ui/OnlineLobbyScreen.ts` *(новый)* — экран `OnlineLobby` (режим входа с `CREATE ROOM` и DOM-инпутом `JOIN BY CODE`; режим комнаты с `ROOM CODE`, `COPY INVITE LINK`, выбором планеты/трассы хостом, 4 карточками слотов, `READY`/`START RACE`/`LEAVE ROOM` и заглушкой фазы `countdown` для `task-16`).
+  - `src/style.css` — стили компактного DOM-оверлея ввода 4-символьного кода комнаты.
+  - `src/ui/NicknameModal.ts` — поддержка кастомного заголовка (`JOINING ROOM XXXX — ENTER CALLSIGN`).
+  - `src/ui/TitleScreen.ts` и `src/ui/GarageScreen.ts` — добавлена кнопка `ONLINE RACE`.
+  - `src/main.ts` — подключение `WsClient`, регистрация `'OnlineLobby'`, автовход по `?room=XXXX` (как при автологине, так и сразу после ввода никнейма).
+
+### Результаты проверок
+- `npm run typecheck` — **OK** (код `0`).
+- `npm run build` — **OK** (`dist/assets/index-*.js`, код `0`).
+- `cd server && npm run typecheck && npm run build` — **OK** (`server/dist/index.js`, код `0`).
+- Автоматический E2E smoke-тест на `DB_DRIVER=memory` подтвердил: создание комнаты (`NJEK`), вход второго игрока, смену трассы на `NHO — Cryo Chicane`, ошибку `NOT_ALL_READY` при неготовом госте, старт с 4 машинами (`2` игрока + `2` бота), `return_to_lobby`, перенос хоста при выходе, и обнуление счётчика `rooms: 0` в `/api/health` после закрытия сокетов.
