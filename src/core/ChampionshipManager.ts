@@ -228,10 +228,7 @@ export class ChampionshipManager {
 
           outcome = 'planet_unlocked';
           bannerTitle = `PLANET CLEARED! NEXT PLANET: ${nextStage.planetName}`;
-          bannerSubtitle =
-            nextStage.id === 'nho'
-              ? `WARNING: SLIPPERY ICE SURFACE ON NHO! 4 TRACKS — TARGET ${nextStage.scoreNeeded} SCORE`
-              : `${nextStage.planetSubtitle} — 4 TRACKS, TARGET ${nextStage.scoreNeeded} SCORE`;
+          bannerSubtitle = this.buildPlanetUnlockSubtitle(nextStage);
         } else {
           // 4-я трасса на INFERNO пройдена с нужным счётом — победа в чемпионате!
           outcome = 'championship_won';
@@ -263,5 +260,21 @@ export class ChampionshipManager {
       bannerTitle,
       bannerSubtitle,
     };
+  }
+
+  /**
+   * Формирует подсказку-рекомендацию техники при открытии следующей планеты чемпионата.
+   */
+  private buildPlanetUnlockSubtitle(nextStage: ChampionshipStage): string {
+    switch (nextStage.id) {
+      case 'draconis':
+        return `LONG STRAIGHTS & RAMPS! TRY MARAUDER IN GARAGE — TARGET ${nextStage.scoreNeeded} SCORE`;
+      case 'nho':
+        return `SLIPPERY ICE SURFACE! TRY BATTLE TRAK (HIGH ICE GRIP) — TARGET ${nextStage.scoreNeeded} SCORE`;
+      case 'inferno':
+        return `ROUGH BUMPS & ROLLERS! TRY AIR BLADE (HOVER) — TARGET ${nextStage.scoreNeeded} SCORE`;
+      default:
+        return `${nextStage.planetSubtitle} — 4 TRACKS, TARGET ${nextStage.scoreNeeded} SCORE`;
+    }
   }
 }

@@ -6,6 +6,7 @@ import type {
   GarageUpgrades,
   HeroDefinition,
   HeroId,
+  PlanetId,
 } from '../types/index.ts';
 
 /**
@@ -72,11 +73,17 @@ export function getHeroDefinition(heroId: HeroId): HeroDefinition {
   return HEROES.find((hero) => hero.id === heroId) ?? HEROES[0];
 }
 
+export type CarTraitIconKind = 'allround' | 'turbo_ramp' | 'tracks_ice' | 'hover_antigrav';
+
 export interface CarCatalogEntry {
   id: CarClassId;
   name: string;
   price: number;
   tagline: string;
+  idealPlanetId: PlanetId;
+  idealPlanetBadge: string;
+  traitIcon: CarTraitIconKind;
+  traitShortText: string;
   /** Рейтинги для отображения в витрине гаража (шкала 1..10 из GDD 7.2). */
   ratings: {
     topSpeed: number;
@@ -89,7 +96,7 @@ export interface CarCatalogEntry {
 }
 
 /**
- * Каталог 4 классов машин из GDD (раздел 7.2).
+ * Каталог 4 классов машин из GDD (раздел 7.2) с привязкой к планетам и уникальными перками.
  */
 export const CAR_CATALOG: readonly CarCatalogEntry[] = [
   {
@@ -97,67 +104,99 @@ export const CAR_CATALOG: readonly CarCatalogEntry[] = [
     name: 'DIRT DEVIL',
     price: 0,
     tagline: 'BALANCED MONSTER PICKUP',
+    idealPlanetId: 'chem_vi',
+    idealPlanetBadge: 'IDEAL FOR: CHEM VI (ASPHALT)',
+    traitIcon: 'allround',
+    traitShortText: 'BALANCED STARTER RIG',
     ratings: { topSpeed: 5, acceleration: 5, cornering: 5, jumping: 5, armor: 5 },
     baseStats: {
-      maxSpeed: 410,
-      acceleration: 520,
+      maxSpeed: 406,
+      acceleration: 515,
       turnRate: 2.75,
       lateralGrip: 3.1,
-      jumpImpulse: 280,
+      jumpImpulse: 278,
       maxHp: 100,
       mass: 1.0,
       bumpDamping: 0,
+      iceGripBonus: 0,
+      rampBoostMultiplier: 1.0,
+      hoverSmoothness: 0,
+      turnSpeedRetention: 0,
     },
   },
   {
     id: 'marauder',
     name: 'MARAUDER',
-    price: 18000,
+    price: 14000,
     tagline: 'FAST AGILE DUNE BUGGY',
+    idealPlanetId: 'draconis',
+    idealPlanetBadge: 'IDEAL FOR: DRAKONIS (RAMPS)',
+    traitIcon: 'turbo_ramp',
+    traitShortText: '+15% RAMP LAUNCH & ACCEL',
     ratings: { topSpeed: 7, acceleration: 7, cornering: 7, jumping: 6, armor: 6 },
     baseStats: {
-      maxSpeed: 432,
-      acceleration: 560,
+      maxSpeed: 438,
+      acceleration: 575,
       turnRate: 3.05,
       lateralGrip: 3.55,
-      jumpImpulse: 295,
+      jumpImpulse: 302,
       maxHp: 115,
       mass: 0.92,
       bumpDamping: 0,
+      iceGripBonus: 0,
+      rampBoostMultiplier: 1.15,
+      hoverSmoothness: 0,
+      turnSpeedRetention: 0.12,
     },
   },
   {
     id: 'battle_trak',
     name: 'BATTLE TRAK',
-    price: 32000,
+    price: 26000,
     tagline: 'HEAVY ARMORED RAM TANK',
+    idealPlanetId: 'nho',
+    idealPlanetBadge: 'IDEAL FOR: NHO (ICE)',
+    traitIcon: 'tracks_ice',
+    traitShortText: 'TRACKS: HIGH ICE GRIP',
     ratings: { topSpeed: 6, acceleration: 6, cornering: 6, jumping: 5, armor: 9 },
     baseStats: {
-      maxSpeed: 418,
-      acceleration: 535,
-      turnRate: 2.65,
-      lateralGrip: 3.3,
-      jumpImpulse: 275,
-      maxHp: 160,
+      maxSpeed: 422,
+      acceleration: 545,
+      turnRate: 2.72,
+      lateralGrip: 3.45,
+      jumpImpulse: 278,
+      maxHp: 165,
       mass: 1.6,
       bumpDamping: 0,
+      iceGripBonus: 0.75,
+      rampBoostMultiplier: 1.0,
+      hoverSmoothness: 0.15,
+      turnSpeedRetention: 0.1,
     },
   },
   {
     id: 'air_blade',
     name: 'AIR BLADE',
-    price: 50000,
+    price: 42000,
     tagline: 'FUTURISTIC HOVER RACER',
+    idealPlanetId: 'inferno',
+    idealPlanetBadge: 'IDEAL FOR: INFERNO (HOVER)',
+    traitIcon: 'hover_antigrav',
+    traitShortText: 'HOVER: IGNORES BUMPS',
     ratings: { topSpeed: 9, acceleration: 8, cornering: 8, jumping: 8, armor: 8 },
     baseStats: {
-      maxSpeed: 452,
-      acceleration: 585,
-      turnRate: 3.15,
-      lateralGrip: 3.8,
-      jumpImpulse: 315,
-      maxHp: 140,
+      maxSpeed: 462,
+      acceleration: 600,
+      turnRate: 3.22,
+      lateralGrip: 3.95,
+      jumpImpulse: 320,
+      maxHp: 145,
       mass: 1.15,
       bumpDamping: 0,
+      iceGripBonus: 0.25,
+      rampBoostMultiplier: 1.08,
+      hoverSmoothness: 1.0,
+      turnSpeedRetention: 0.35,
     },
   },
 ];

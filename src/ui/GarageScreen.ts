@@ -19,11 +19,13 @@ import {
   UPGRADE_MAX_LEVEL,
   UPGRADE_ORDER,
   type AmmoKey,
+  type CarTraitIconKind,
   type UpgradeKey,
 } from '../core/GameData.ts';
 import { calculatePlayerCarStats } from '../core/StatCalculator.ts';
 import { CAR_COLOR_PALETTES } from '../entities/CarFactory.ts';
 import { renderCar } from '../entities/CarRenderer.ts';
+import { getPlanetByIndex } from '../tracks/planets.ts';
 import { renderHeroPortrait } from './HeroPortraitRenderer.ts';
 import {
   AMMO_VISUAL_PALETTES,
@@ -152,7 +154,7 @@ export class GarageScreen {
   private readonly muteBtnRect: Rect = { x: 856, y: 51, w: 78, h: 25 };
   private readonly carPrevRect: Rect = { x: 28, y: 158, w: 42, h: 72 };
   private readonly carNextRect: Rect = { x: 326, y: 158, w: 42, h: 72 };
-  private readonly carActionRect: Rect = { x: 384, y: 214, w: 212, h: 40 };
+  private readonly carActionRect: Rect = { x: 384, y: 215, w: 212, h: 38 };
   private readonly startRaceRect: Rect = { x: 626, y: 242, w: 196, h: 60 };
   private readonly onlineRaceRect: Rect = { x: 828, y: 242, w: 108, h: 60 };
   private readonly returnToLobbyRect: Rect = { x: 626, y: 242, w: 310, h: 60 };
@@ -1425,20 +1427,47 @@ export class GarageScreen {
       rivets: true,
     });
 
-    // Правая половина шоурума: информация о машине, кнопка покупки/выбора и 5 цветов
+    // Правая половина шоурума: бейдж рекомендации для текущей планеты, название, теглайн, специализация, цена и 5 цветов
     const infoX = 384;
+    const infoW = 212;
+    const currentPlanet = getPlanetByIndex(profile.progress.planetIndex);
+    const isRecommended = entry.idealPlanetId === currentPlanet.id;
+
+    if (isRecommended) {
+      const recW = 122;
+      const recH = 15;
+      const recX = infoX + infoW - recW;
+      const recY = 102;
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(recX, recY, recW, recH);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.16)';
+      ctx.fillRect(recX + 1, recY + 1, recW - 2, 6);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(recX, recY, recW, recH);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 10px "Courier New", monospace';
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText('★ RECOMMENDED', recX + recW * 0.5, recY + recH * 0.5 + 0.5);
+    }
+
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = '900 23px "Courier New", monospace';
+    ctx.font = '900 21px "Courier New", monospace';
     ctx.fillStyle = '#fff3a1';
-    ctx.fillText(entry.name, infoX, 134);
+    ctx.fillText(entry.name, infoX, 127, infoW);
 
-    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.font = 'bold 10px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText(entry.tagline, infoX, 156);
+    ctx.fillText(entry.tagline, infoX, 143, infoW);
+
+    // Плашка специализации машины: мини-иконка 16×16 + планета + краткий перк
+    this.renderTraitBadge(ctx, infoX, 152, infoW, 30, entry.traitIcon, entry.idealPlanetBadge, entry.traitShortText, isRecommended);
 
     // Статус или цена в компактной утопленной плашке
-    this.drawBeveledPanel(ctx, infoX, 171, 212, 28, {
+    this.drawBeveledPanel(ctx, infoX, 186, infoW, 24, {
       fillTop: '#121018',
       fillBottom: '#1c1824',
       borderColor: isActive ? '#22c55e' : isOwned ? '#38bdf8' : canAfford ? '#d97706' : '#7f1d1d',
@@ -1446,16 +1475,18 @@ export class GarageScreen {
       inset: true,
     });
 
-    ctx.font = 'bold 14px "Courier New", monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 13px "Courier New", monospace';
     if (isActive) {
       ctx.fillStyle = '#4ade80';
-      ctx.fillText('STATUS: EQUIPPED', infoX + 10, 185);
+      ctx.fillText('STATUS: EQUIPPED', infoX + 10, 198);
     } else if (isOwned) {
       ctx.fillStyle = '#38bdf8';
-      ctx.fillText('STATUS: OWNED', infoX + 10, 185);
+      ctx.fillText('STATUS: OWNED', infoX + 10, 198);
     } else {
       ctx.fillStyle = canAfford ? '#fbbf24' : '#f87171';
-      ctx.fillText(`PRICE: ${formatMoney(entry.price)}`, infoX + 10, 185);
+      ctx.fillText(`PRICE: ${formatMoney(entry.price)}`, infoX + 10, 198);
     }
 
     // Кнопка BUY / SELECT / EQUIPPED
@@ -1994,6 +2025,193 @@ export class GarageScreen {
       this.canvasWidth - 30,
       523,
     );
+  }
+
+  /**
+   * Отрисовывает компактную плашку специализации машины: процедурную иконку 16×16,
+   * идеальную планету и краткое описание уникального перка.
+   */
+  private renderTraitBadge(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    iconKind: CarTraitIconKind,
+    planetBadge: string,
+    traitShortText: string,
+    isRecommended: boolean,
+  ): void {
+    let accent = '#f59e0b';
+    let bgTop = '#241a10';
+    let bgBottom = '#140f0a';
+
+    switch (iconKind) {
+      case 'turbo_ramp':
+        accent = '#fb923c';
+        bgTop = '#291710';
+        bgBottom = '#170d09';
+        break;
+      case 'tracks_ice':
+        accent = '#38bdf8';
+        bgTop = '#102230';
+        bgBottom = '#0a141d';
+        break;
+      case 'hover_antigrav':
+        accent = '#c084fc';
+        bgTop = '#221433';
+        bgBottom = '#130b1d';
+        break;
+      case 'allround':
+      default:
+        accent = '#f59e0b';
+        bgTop = '#241a10';
+        bgBottom = '#140f0a';
+        break;
+    }
+
+    const borderColor = isRecommended ? '#fde047' : accent;
+
+    this.drawBeveledPanel(ctx, x, y, w, h, {
+      fillTop: bgTop,
+      fillBottom: bgBottom,
+      borderColor,
+      borderWidth: isRecommended ? 1.8 : 1.3,
+      inset: true,
+    });
+
+    if (isRecommended) {
+      const pulse = 0.16 + 0.1 * Math.sin(this.elapsedTime * 5.2);
+      ctx.strokeStyle = `rgba(253, 224, 71, ${pulse.toFixed(3)})`;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x - 1, y - 1, w + 2, h + 2);
+    }
+
+    // Слева — процедурная мини-иконка 16×16
+    this.drawTraitIcon(ctx, iconKind, x + 15, y + h * 0.5);
+
+    // Справа — две чёткие строки с защитой от переполнения ширины
+    const textX = x + 28;
+    const maxTextW = w - 34;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = '900 10px "Courier New", monospace';
+    ctx.fillStyle = isRecommended ? '#fef08a' : accent;
+    ctx.fillText(planetBadge, textX, y + 10, maxTextW);
+
+    ctx.font = 'bold 9.5px "Courier New", monospace';
+    ctx.fillStyle = iconKind === 'hover_antigrav' ? '#2dd4bf' : '#e2e8f0';
+    ctx.fillText(traitShortText, textX, y + 21, maxTextW);
+  }
+
+  /**
+   * Рисует процедурную мини-иконку 16×16 для классового перка машины.
+   */
+  private drawTraitIcon(
+    ctx: CanvasRenderingContext2D,
+    kind: CarTraitIconKind,
+    cx: number,
+    cy: number,
+  ): void {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    if (kind === 'allround') {
+      // Шестерня / колесо (янтарный #f59e0b)
+      ctx.fillStyle = '#f59e0b';
+      for (let i = 0; i < 8; i += 1) {
+        const a = (i * Math.PI) / 4;
+        ctx.save();
+        ctx.rotate(a);
+        ctx.fillRect(-1.4, -7.5, 2.8, 3.2);
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#18120c';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(0, 0, 1.0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kind === 'turbo_ramp') {
+      // Наклонный трамплин со стрелкой взлёта (огненно-оранжевый #fb923c)
+      ctx.fillStyle = '#ea580c';
+      ctx.beginPath();
+      ctx.moveTo(-7, 6);
+      ctx.lineTo(6, 6);
+      ctx.lineTo(6, -1);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fdba74';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-6, 2);
+      ctx.lineTo(4, -5);
+      ctx.stroke();
+
+      // Наконечник стрелки взлёта
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(7, -7);
+      ctx.lineTo(1.5, -6.8);
+      ctx.lineTo(4.8, -2);
+      ctx.closePath();
+      ctx.fill();
+    } else if (kind === 'tracks_ice') {
+      // Гусеничный трак + ледяной ромб/кристалл (ледяной голубой #38bdf8)
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(-7, 1, 14, 5.5, 2.7);
+      ctx.stroke();
+
+      // Катки гусеницы
+      ctx.fillStyle = '#7dd3fc';
+      ctx.beginPath();
+      ctx.arc(-4, 3.75, 1.3, 0, Math.PI * 2);
+      ctx.arc(0, 3.75, 1.3, 0, Math.PI * 2);
+      ctx.arc(4, 3.75, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ледяной ромб сверху
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.moveTo(0, -7.5);
+      ctx.lineTo(4.2, -3.5);
+      ctx.lineTo(0, 0.2);
+      ctx.lineTo(-4.2, -3.5);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Крыло + антиграв-волны (неоново-фиолетовый #c084fc / бирюзовый #2dd4bf)
+      ctx.fillStyle = '#c084fc';
+      ctx.beginPath();
+      ctx.moveTo(0, -6.5);
+      ctx.lineTo(7, -1);
+      ctx.lineTo(4.5, 0.5);
+      ctx.lineTo(0, -2.2);
+      ctx.lineTo(-4.5, 0.5);
+      ctx.lineTo(-7, -1);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#2dd4bf';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 1.5, 4.6, 0.2 * Math.PI, 0.8 * Math.PI);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 4.2, 6.2, 0.22 * Math.PI, 0.78 * Math.PI);
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
   private buildPreviewCar(

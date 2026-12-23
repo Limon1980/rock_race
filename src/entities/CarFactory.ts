@@ -8,6 +8,7 @@ import type {
   PlayerProfile,
   Track,
 } from '../types/index.ts';
+import { getCarCatalogEntry } from '../core/GameData.ts';
 import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
 
 export interface CarColorPalette {
@@ -66,49 +67,13 @@ export const CAR_COLOR_PALETTES: Record<CarColorId, CarColorPalette> = {
 };
 
 /**
- * Базовые характеристики для всех 4 классов машин из GDD (раздел 7.2).
+ * Базовые характеристики для всех 4 классов машин — единый источник правды из CAR_CATALOG (GameData.ts).
  */
 export const CAR_CLASS_STATS: Record<CarClassId, CarStats> = {
-  dirt_devil: {
-    maxSpeed: 410,
-    acceleration: 520,
-    turnRate: 2.75,
-    lateralGrip: 3.1,
-    jumpImpulse: 280,
-    maxHp: 100,
-    mass: 1.0,
-    bumpDamping: 0,
-  },
-  marauder: {
-    maxSpeed: 432,
-    acceleration: 560,
-    turnRate: 3.05,
-    lateralGrip: 3.55,
-    jumpImpulse: 295,
-    maxHp: 115,
-    mass: 0.92,
-    bumpDamping: 0,
-  },
-  battle_trak: {
-    maxSpeed: 418,
-    acceleration: 535,
-    turnRate: 2.65,
-    lateralGrip: 3.3,
-    jumpImpulse: 275,
-    maxHp: 160,
-    mass: 1.6,
-    bumpDamping: 0,
-  },
-  air_blade: {
-    maxSpeed: 452,
-    acceleration: 585,
-    turnRate: 3.15,
-    lateralGrip: 3.8,
-    jumpImpulse: 315,
-    maxHp: 140,
-    mass: 1.15,
-    bumpDamping: 0,
-  },
+  dirt_devil: { ...getCarCatalogEntry('dirt_devil').baseStats },
+  marauder: { ...getCarCatalogEntry('marauder').baseStats },
+  battle_trak: { ...getCarCatalogEntry('battle_trak').baseStats },
+  air_blade: { ...getCarCatalogEntry('air_blade').baseStats },
 };
 
 /**
@@ -192,6 +157,10 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
         maxHp: baseStats.maxHp,
         mass: baseStats.mass,
         bumpDamping: baseStats.bumpDamping ?? 0,
+        iceGripBonus: baseStats.iceGripBonus ?? 0,
+        rampBoostMultiplier: baseStats.rampBoostMultiplier ?? 1,
+        hoverSmoothness: baseStats.hoverSmoothness ?? 0,
+        turnSpeedRetention: baseStats.turnSpeedRetention ?? 0,
       };
 
   const ammo: CarAmmo = {

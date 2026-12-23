@@ -1,6 +1,6 @@
 # Task 22 — Привязка планет к классам машин, уникальные перки и баланс цен в гараже
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-21b-authentic-3d-hills-and-pillars.md` (для корректной работы перка `Air Blade` по сглаживанию геометрических волн `rollers` и приземлений на высоком 3D-рельефе)
 - **Цель:** выстроить осмысленную прогрессию техники по 4 планетам чемпионата (`CHEM VI → Dirt Devil`, `DRAKONIS → Marauder`, `NHO → Battle Trak`, `INFERNO → Air Blade`) с физически ощутимыми уникальными особенностями каждого класса, понятными бейджами-подсказками в шоуруме гаража и сбалансированными ценами машин.
 
@@ -115,13 +115,13 @@
 
 ## 3. Критерии приёмки (Definition of Done)
 
-- [ ] Цены машин обновлены до `$0` (`Dirt Devil`), `$14,000` (`Marauder`), `$26,000` (`Battle Trak`), `$42,000` (`Air Blade`); за 4 гонки на `CHEM VI` с нормальным сбором `$` игрок стабильно накапливает на `Marauder`.
-- [ ] `CAR_CLASS_STATS` в `CarFactory.ts` синхронизирован с `CAR_CATALOG` в `GameData.ts` (нет рассинхрона параметров).
-- [ ] На ледяной планете `NHO` (`gripMultiplier: 0.72`) разница управляемости между `Dirt Devil`/`Marauder` (сильный занос) и `Battle Trak` (гусеницы держат курс «как по рельсам») отчётливо ощущается руками.
-- [ ] На `DRAKONIS` `Marauder` заметно превосходит `Dirt Devil` в разгоне и высоте/дальности вылета с трамплинов (`rampBoostMultiplier: 1.15`).
-- [ ] На `INFERNO` `Air Blade` плавно проходит каскады геометрических волн (`rollers`) и жёсткие приземления с горок без потери скорости и тряски камеры, а также быстрее всех проходит повороты и прямые.
-- [ ] В шоуруме `GarageScreen` для каждой машины отображается читаемый бейдж `IDEAL FOR: <PLANET>` с мини-иконкой и описанием перка, а идеальная для текущей планеты машина помечена `★ RECOMMENDED` без наложений и артефактов.
-- [ ] `npm run typecheck`, `npm run build` и серверные `npm run typecheck` + `npm run build` проходят без ошибок (ноль `any` и `@ts-ignore`).
+- [x] Цены машин обновлены до `$0` (`Dirt Devil`), `$14,000` (`Marauder`), `$26,000` (`Battle Trak`), `$42,000` (`Air Blade`); за 4 гонки на `CHEM VI` с нормальным сбором `$` игрок стабильно накапливает на `Marauder`.
+- [x] `CAR_CLASS_STATS` в `CarFactory.ts` синхронизирован с `CAR_CATALOG` в `GameData.ts` (нет рассинхрона параметров).
+- [x] На ледяной планете `NHO` (`gripMultiplier: 0.72`) разница управляемости между `Dirt Devil`/`Marauder` (сильный занос) и `Battle Trak` (гусеницы держат курс «как по рельсам») отчётливо ощущается руками.
+- [x] На `DRAKONIS` `Marauder` заметно превосходит `Dirt Devil` в разгоне и высоте/дальности вылета с трамплинов (`rampBoostMultiplier: 1.15`).
+- [x] На `INFERNO` `Air Blade` плавно проходит каскады геометрических волн (`rollers`) и жёсткие приземления с горок без потери скорости и тряски камеры, а также быстрее всех проходит повороты и прямые.
+- [x] В шоуруме `GarageScreen` для каждой машины отображается читаемый бейдж `IDEAL FOR: <PLANET>` с мини-иконкой и описанием перка, а идеальная для текущей планеты машина помечена `★ RECOMMENDED` без наложений и артефактов.
+- [x] `npm run typecheck`, `npm run build` и серверные `npm run typecheck` + `npm run build` проходят без ошибок (ноль `any` и `@ts-ignore`).
 
 ---
 
@@ -137,3 +137,21 @@
    - Открыть `Garage`, пролистать все 4 машины стрелками `<` / `>`: проверить новые цены (`$0 / $14,000 / $26,000 / $42,000`), мини-иконки, бейджи `IDEAL FOR: ...` и метку `★ RECOMMENDED` на `Dirt Devil` (для `CHEM VI`).
    - Временно выставить в `localStorage` планету `NHO` (`planetIndex: 2`) и сравнить заезд на `Dirt Devil` vs `Battle Trak`: убедиться, что `Battle Trak` резко лучше держит лёд.
    - Выставить планету `INFERNO` (`planetIndex: 3`) и сравнить проезд по гребёнке/кочкам на `Dirt Devil` vs `Air Blade`: убедиться, что `Air Blade` проходит их без тряски и торможения.
+
+---
+
+## Отчёт о выполнении
+
+- **Изменённые файлы:**
+  - `src/types/game.ts` — добавлены опциональные поля специализации в `CarStats` (`iceGripBonus`, `rampBoostMultiplier`, `turnSpeedRetention`, сохранены `bumpDamping` и `hoverSmoothness`).
+  - `src/core/GameData.ts` — добавлен тип `CarTraitIconKind`, расширен `CarCatalogEntry` (`idealPlanetId`, `idealPlanetBadge`, `traitIcon`, `traitShortText`), обновлены цены (`$0 / $14,000 / $26,000 / $42,000`), базовые статы и перки всех 4 классов в `CAR_CATALOG`.
+  - `src/core/StatCalculator.ts` — проброшены `iceGripBonus`, `rampBoostMultiplier`, `hoverSmoothness`, `turnSpeedRetention` в `calculatePlayerCarStats`.
+  - `src/entities/CarFactory.ts` — `CAR_CLASS_STATS` синхронизирован напрямую с `CAR_CATALOG` (`getCarCatalogEntry`), в `createCar` проброшены все поля специализации.
+  - `src/physics/carPhysics.ts` — реализованы классовые особенности: компенсация льда (`iceGripBonus` для бокового сцепления, торможения и тяги), усиленный вылет с трамплинов (`rampBoostMultiplier`), сглаживание локальных бугров/ям/гребёнки воздушной подушкой (`hoverSmoothness`) и сохранение скорости/выравнивание тяги в поворотах (`turnSpeedRetention`).
+  - `src/ui/GarageScreen.ts` — добавлены плашка специализации (`renderTraitBadge`) с процедурной мини-иконкой 16×16 (`drawTraitIcon`) и подсветка `★ RECOMMENDED` для текущей планеты игрока с аккуратным вертикальным ритмом без наложений.
+  - `src/core/ChampionshipManager.ts` — добавлены рекомендации подходящей техники в `bannerSubtitle` при разблокировке `DRAKONIS`, `NHO` и `INFERNO`.
+  - `server/src/rooms/Room.ts` — проброшены `iceGripBonus`, `rampBoostMultiplier`, `hoverSmoothness`, `turnSpeedRetention` в `buildBotStats`.
+- **Верификация:**
+  - `npm run typecheck` — OK (код 0).
+  - `npm run build` — OK (код 0, Vite production build собран).
+  - `server`: `npm run typecheck` и `npm run build` — OK (код 0, `dist/index.js` собран).

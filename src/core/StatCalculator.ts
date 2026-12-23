@@ -99,6 +99,10 @@ export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
     maxHp,
     mass: base.mass,
     bumpDamping,
+    iceGripBonus: base.iceGripBonus ?? 0,
+    rampBoostMultiplier: base.rampBoostMultiplier ?? 1,
+    hoverSmoothness: base.hoverSmoothness ?? 0,
+    turnSpeedRetention: base.turnSpeedRetention ?? 0,
   };
 }
 

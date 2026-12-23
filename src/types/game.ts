@@ -40,15 +40,18 @@ export type CarColorId = 'red' | 'blue' | 'yellow' | 'green' | 'dark';
 export type HeroId = 'jake' | 'tarquin' | 'katarina' | 'cyberhawk';
 
 export interface CarStats {
-  maxSpeed: number;     // макс. скорость (ед/с)
-  acceleration: number; // тяга разгона (ед/с²)
-  turnRate: number;     // скорость поворота (рад/с)
-  lateralGrip: number;  // гашение бокового скольжения (1/с)
-  jumpImpulse: number;  // вертикальный импульс активного прыжка (ед/с)
-  maxHp: number;        // максимальный запас прочности
+  maxSpeed: number;        // макс. скорость (ед/с)
+  acceleration: number;    // тяга разгона (ед/с²)
+  turnRate: number;        // скорость поворота (рад/с)
+  lateralGrip: number;     // гашение бокового скольжения (1/с)
+  jumpImpulse: number;     // вертикальный импульс активного прыжка (ед/с)
+  maxHp: number;           // максимальный запас прочности
   mass: number;            // масса для расчёта тарана
-  bumpDamping?: number;    // гашение ударов кочек и волн от подвески SPRINGS (0..0.65)
-  hoverSmoothness?: number;// гашение неровностей воздушной подушкой (0..1; Air Blade = 1.0)
+  bumpDamping?: number;        // гашение ударов кочек и волн от подвески SPRINGS (0..0.65)
+  iceGripBonus?: number;       // компенсация скольжения на льду (0..1; Battle Trak = 0.75)
+  rampBoostMultiplier?: number;// множитель вылета с трамплинов (0.8..1.35; Marauder = 1.15)
+  hoverSmoothness?: number;    // гашение неровностей воздушной подушкой (0..1; Air Blade = 1.0)
+  turnSpeedRetention?: number; // сохранение скорости в поворотах при дрифте (0..1; Air Blade = 0.35)
 }
 
 export interface CarAmmo {

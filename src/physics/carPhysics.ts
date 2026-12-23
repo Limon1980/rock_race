@@ -45,6 +45,8 @@ const WALL_TANGENT_RETENTION = 0.68;
 const DRIFT_MIN_LATERAL_SPEED = 55;
 const DRIFT_MAX_LATERAL_SPEED = 200;
 const MIN_FORWARD_FOR_DRIFT = 90;
+const TURN_SCRUB_MIN_LATERAL_SPEED = 35;
+const TURN_SCRUB_DRAG_RATE = 0.42;
 const PITCH_SMOOTHING_RATE = 12;
 const PITCH_MIN_AIR = -0.36;
 const PITCH_MAX_AIR = 0.46;
@@ -119,10 +121,23 @@ export function stepCarPhysics(
 
   // Эффективное гашение неровностей и приземлений от подвески SPRINGS и воздушной подушки Air Blade
   const rawDamping = Number.isFinite(car.stats.bumpDamping) ? (car.stats.bumpDamping ?? 0) : 0;
-  const rawHoverSmooth = Number.isFinite(car.stats.hoverSmoothness)
-    ? (car.stats.hoverSmoothness ?? 0)
-    : 0;
-  const bumpSeverity = 1 - clamp(Math.max(rawDamping, rawHoverSmooth), 0, 1);
+  const hoverSmooth = clamp(
+    Number.isFinite(car.stats.hoverSmoothness) ? (car.stats.hoverSmoothness ?? 0) : 0,
+    0,
+    1,
+  );
+  const effectiveBumpAbsorption = Math.max(clamp(rawDamping, 0, 1), hoverSmooth);
+  const bumpSeverity = 1 - effectiveBumpAbsorption;
+  const iceBonus = clamp(
+    Number.isFinite(car.stats.iceGripBonus) ? (car.stats.iceGripBonus ?? 0) : 0,
+    0,
+    1,
+  );
+  const turnRetention = clamp(
+    Number.isFinite(car.stats.turnSpeedRetention) ? (car.stats.turnSpeedRetention ?? 0) : 0,
+    0,
+    0.8,
+  );
 
   // 1. Обновление таймера нитро и анти-дребезг таймера гребня
   if (car.nitroTimer > 0) {
@@ -196,12 +211,19 @@ export function stepCarPhysics(
     const prevBumpSample =
       prevRampSample === null ? sampleBumpAt({ x: car.pos.x, y: car.pos.y }, track) : null;
 
-    // Модификатор сцепления покрытия планеты (1.0 норма, 0.72 лёд NHO) с безопасным clamp
+    // Модификатор сцепления покрытия планеты (1.0 норма, 0.72 лёд NHO) с учётом перка iceGripBonus (Battle Trak)
     const rawGrip = track.gripMultiplier;
     const gripMultiplier =
       Number.isFinite(rawGrip) && rawGrip > 0
         ? Math.max(0.35, Math.min(1.5, rawGrip))
         : 1.0;
+    const effectiveGripMultiplier =
+      gripMultiplier < 1
+        ? gripMultiplier + (1 - gripMultiplier) * iceBonus
+        : gripMultiplier;
+    // На скользком покрытии тяга разгона слегка снижается, гусеницы Battle Trak компенсируют пробуксовку
+    const tractionFactor =
+      effectiveGripMultiplier < 1 ? 0.75 + 0.25 * effectiveGripMultiplier : 1.0;
 
     // На крутом спуске допускаем временный прирост максимальной скорости до +10%
     const downhillBonus =
@@ -212,7 +234,7 @@ export function stepCarPhysics(
 
     // 5a. На земле: газ, нитро, тормоз, влияние уклона (slope) и боковое сцепление
     if (isNitroActive || (controls.accelerate && !controls.brake)) {
-      forwardSpeed += effectiveAccel * dt;
+      forwardSpeed += effectiveAccel * tractionFactor * dt;
       // Продольная проекция гравитации на подъёмах и спусках
       forwardSpeed -= GRAVITY * prevDirectionalSlope * SLOPE_GRAVITY_FACTOR * dt;
       if (forwardSpeed > slopeMaxSpeed) {
@@ -222,15 +244,22 @@ export function stepCarPhysics(
       }
     } else if (controls.brake && !controls.accelerate) {
       if (forwardSpeed > 15) {
-        forwardSpeed = Math.max(0, forwardSpeed - car.stats.acceleration * BRAKE_FORCE_MULTIPLIER * dt);
+        forwardSpeed = Math.max(
+          0,
+          forwardSpeed -
+            car.stats.acceleration * BRAKE_FORCE_MULTIPLIER * effectiveGripMultiplier * dt,
+        );
       } else {
-        forwardSpeed = Math.max(-maxReverseSpeed, forwardSpeed - car.stats.acceleration * 0.75 * dt);
+        forwardSpeed = Math.max(
+          -maxReverseSpeed,
+          forwardSpeed - car.stats.acceleration * 0.75 * tractionFactor * dt,
+        );
       }
       forwardSpeed -= GRAVITY * prevDirectionalSlope * SLOPE_GRAVITY_FACTOR * 0.5 * dt;
     } else {
       forwardSpeed -= GRAVITY * prevDirectionalSlope * SLOPE_GRAVITY_FACTOR * dt;
-      const effectiveRollingDrag = ROLLING_DRAG * gripMultiplier;
-      const effectiveLinearFriction = LINEAR_FRICTION * gripMultiplier;
+      const effectiveRollingDrag = ROLLING_DRAG * effectiveGripMultiplier;
+      const effectiveLinearFriction = LINEAR_FRICTION * effectiveGripMultiplier;
       const dragFactor = Math.exp(-effectiveRollingDrag * dt);
       forwardSpeed *= dragFactor;
       if (Math.abs(forwardSpeed) <= effectiveLinearFriction * dt) {
@@ -238,6 +267,21 @@ export function stepCarPhysics(
       } else {
         forwardSpeed -= Math.sign(forwardSpeed) * effectiveLinearFriction * dt;
       }
+    }
+
+    // Потеря продольной скорости от бокового трения шин в повороте; turnSpeedRetention (Air Blade) снижает скраб
+    if (
+      turnInput !== 0 &&
+      Math.abs(lateralSpeed) > TURN_SCRUB_MIN_LATERAL_SPEED &&
+      forwardSpeed > 40
+    ) {
+      const scrubRatio = clamp(
+        (Math.abs(lateralSpeed) - TURN_SCRUB_MIN_LATERAL_SPEED) / 165,
+        0,
+        1,
+      );
+      const effectiveScrubRate = TURN_SCRUB_DRAG_RATE * (1 - turnRetention);
+      forwardSpeed *= Math.exp(-effectiveScrubRate * scrubRatio * dt);
     }
 
     // Гашение скорости на гребёнке («стиральной доске») пропорционально bumpSeverity подвески
@@ -263,10 +307,14 @@ export function stepCarPhysics(
       }
     }
 
-    // Гашение поперечного скольжения с учётом планетарного сцепления (на льду занос ощутимо шире)
+    // Ускоренное выравнивание вектора тяги после выхода из поворота (перк turnSpeedRetention)
+    const exitAlignBoost =
+      turnInput === 0 && Math.abs(lateralSpeed) > 20 ? 1 + turnRetention * 0.65 : 1;
+
+    // Гашение поперечного скольжения с учётом планетарного сцепления и перка iceGripBonus
     const effectiveLateralGrip = Math.max(
       0.1,
-      car.stats.lateralGrip * gripMultiplier * bumpGripMultiplier,
+      car.stats.lateralGrip * effectiveGripMultiplier * bumpGripMultiplier * exitAlignBoost,
     );
     const lateralDecay = Math.exp(-effectiveLateralGrip * dt);
     lateralSpeed *= lateralDecay;
@@ -358,7 +406,8 @@ export function stepCarPhysics(
       surfaceZ = Math.max(baseGroundZ, rampSurfaceZ);
     }
   } else if (bumpSample !== null) {
-    surfaceZ = baseGroundZ + bumpSample.heightOffset;
+    // Воздушная подушка (hoverSmoothness = 1.0 у Air Blade) сглаживает локальные бугры/ямы/гребёнку
+    surfaceZ = baseGroundZ + bumpSample.heightOffset * (1 - hoverSmooth);
   }
 
   car.groundZ = surfaceZ;
@@ -376,9 +425,17 @@ export function stepCarPhysics(
     if (rampForwardSpeed > 65 && car.pos.z <= surfaceZ + 5) {
       if (rampSample.progress >= 0.78) {
         const launchSpeedRatio = Math.min(1.3, rampForwardSpeed / Math.max(1, car.stats.maxSpeed));
+        const rampBoostMult = clamp(
+          Number.isFinite(car.stats.rampBoostMultiplier)
+            ? (car.stats.rampBoostMultiplier ?? 1)
+            : 1,
+          0.8,
+          1.35,
+        );
         const desiredLaunchVz =
-          rampForwardSpeed * rampSample.slope * 1.15 +
-          rampSample.ramp.launchBoost * (0.45 + 0.55 * launchSpeedRatio);
+          (rampForwardSpeed * rampSample.slope * 1.15 +
+            rampSample.ramp.launchBoost * (0.45 + 0.55 * launchSpeedRatio)) *
+          rampBoostMult;
 
         if (car.vel.z < desiredLaunchVz * 0.75) {
           car.vel.z = desiredLaunchVz;
@@ -520,7 +577,7 @@ export function stepCarPhysics(
   } else if (rampSample !== null && rampSample.aligned) {
     targetPitch = Math.atan(rampSample.slope);
   } else {
-    const localBumpSlope = bumpSample !== null ? bumpSample.slopeOffset : 0;
+    const localBumpSlope = bumpSample !== null ? bumpSample.slopeOffset * (1 - hoverSmooth) : 0;
     const washboardVibration =
       bumpSample !== null &&
       bumpSample.zone.kind === 'washboard' &&
