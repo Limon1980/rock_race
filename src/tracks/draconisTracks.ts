@@ -41,10 +41,12 @@ export function createDraconisLavaFoundry(): Track {
       { id: 'drak1-ramp-2', nodeIndex: 62, lateralOffset: 42, length: 122, width: 96, height: 27, launchBoost: 240 },
       { id: 'drak1-ramp-3', nodeIndex: 114, lateralOffset: 0, length: 136, width: 132, height: 32, launchBoost: 275 },
     ],
-    bumps: [
-      { id: 'drak1-bump-1', kind: 'bump', nodeIndex: 48, length: 78, width: 160, amplitude: 9 },
-      { id: 'drak1-dip-1', kind: 'dip', nodeIndex: 82, length: 74, width: 140, amplitude: 8.5 },
-      { id: 'drak1-wash-1', kind: 'washboard', nodeIndex: 132, length: 180, width: 156, amplitude: 5.5, cycles: 6 },
+    bumps: [],
+    elevationFeatures: [
+      { startProgress: 0.10, lengthProgress: 0.22, kind: 'plateau_hill', height: 92 },
+      { startProgress: 0.34, lengthProgress: 0.23, kind: 'crest_drop', height: 88 },
+      { startProgress: 0.59, lengthProgress: 0.19, kind: 'plateau_hill', height: 96 },
+      { startProgress: 0.79, lengthProgress: 0.13, kind: 'valley', height: 54 },
     ],
     pickups: [
       { id: 'drak1-money-1', kind: 'money', nodeIndex: 34, lateralOffset: 54 },
@@ -97,10 +99,11 @@ export function createDraconisObsidianRing(): Track {
       { id: 'drak2-ramp-2', nodeIndex: 62, lateralOffset: 0, length: 124, width: 120, height: 22, launchBoost: 215 },
       { id: 'drak2-ramp-3', nodeIndex: 72, lateralOffset: 44, length: 132, width: 96, height: 33, launchBoost: 280 },
     ],
-    bumps: [
-      { id: 'drak2-wash-1', kind: 'washboard', nodeIndex: 36, length: 185, width: 166, amplitude: 5.5, cycles: 6 },
-      { id: 'drak2-bump-1', kind: 'bump', nodeIndex: 96, length: 76, width: 146, amplitude: 9 },
-      { id: 'drak2-dip-1', kind: 'dip', nodeIndex: 128, length: 76, width: 154, amplitude: 8.5 },
+    bumps: [],
+    elevationFeatures: [
+      { startProgress: 0.11, lengthProgress: 0.24, kind: 'crest_drop', height: 92 },
+      { startProgress: 0.37, lengthProgress: 0.25, kind: 'plateau_hill', height: 100 },
+      { startProgress: 0.65, lengthProgress: 0.25, kind: 'crest_drop', height: 88 },
     ],
     pickups: [
       { id: 'drak2-money-1', kind: 'money', nodeIndex: 8, lateralOffset: 54 },

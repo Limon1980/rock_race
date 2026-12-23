@@ -46,8 +46,9 @@ export interface CarStats {
   lateralGrip: number;  // гашение бокового скольжения (1/с)
   jumpImpulse: number;  // вертикальный импульс активного прыжка (ед/с)
   maxHp: number;        // максимальный запас прочности
-  mass: number;         // масса для расчёта тарана
-  bumpDamping?: number; // гашение ударов кочек и гребёнки от подвески SPRINGS (0..0.72)
+  mass: number;            // масса для расчёта тарана
+  bumpDamping?: number;    // гашение ударов кочек и волн от подвески SPRINGS (0..0.65)
+  hoverSmoothness?: number;// гашение неровностей воздушной подушкой (0..1; Air Blade = 1.0)
 }
 
 export interface CarAmmo {
@@ -415,6 +416,7 @@ export interface RaceSessionState {
   countdownTimer: number; // 3..2..1..GO перед стартом
   announcer: AnnouncerMessage | null;
   cameraPos: Vec2;
+  cameraZ?: number; // плавное вертикальное слежение камеры за groundZ игрока на высоких эстакадах
   screenShake: number;
   isPaused: boolean;
   finishDelayTimer: number | null; // таймер финишного замедления (0.8..1.2 с) перед открытием RaceResults

@@ -158,6 +158,7 @@ function createRaceSession(
     countdownTimer: START_COUNTDOWN_SEC,
     announcer: null,
     cameraPos: { x: playerCar.pos.x, y: playerCar.pos.y },
+    cameraZ: playerCar.groundZ * 0.75,
     screenShake: 0,
     isPaused: false,
     finishDelayTimer: null,
@@ -1017,16 +1018,19 @@ function bootstrap(): void {
           if (physicsEvents.outOfJumpCharges || physicsEvents.outOfNitroCharges) {
             announcer.announceOutOfCharges();
           }
+          if (physicsEvents.landed) {
+            race.screenShake = Math.max(race.screenShake, 2.0);
+          }
           if (physicsEvents.washboardIntensity && physicsEvents.washboardIntensity > 0.05) {
             race.screenShake = Math.max(
               race.screenShake,
               1.4 + physicsEvents.washboardIntensity * 2.6,
             );
           }
-          if (physicsEvents.bumpImpact && physicsEvents.bumpImpact > 0.35) {
+          if (physicsEvents.bumpImpact && physicsEvents.bumpImpact > 0.25) {
             race.screenShake = Math.max(
               race.screenShake,
-              1.8 + physicsEvents.bumpImpact * 2.8,
+              1.5 + physicsEvents.bumpImpact * 2.5,
             );
           }
         }
@@ -1266,9 +1270,10 @@ function bootstrap(): void {
         ? (Math.random() - 0.5) * 2 * race.screenShake
         : 0;
 
+      const cameraZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
       const renderCenter: Vec2 = {
         x: viewportCenter.x + shakeX,
-        y: viewportCenter.y + shakeY,
+        y: viewportCenter.y + cameraZ + shakeY,
       };
 
       trackRenderer.render(
@@ -1519,6 +1524,13 @@ function updateCamera(race: RaceSessionState, playerCar: Car, dt: number): void 
 
   race.cameraPos.x += (targetCamX - race.cameraPos.x) * lerpAlpha;
   race.cameraPos.y += (targetCamY - race.cameraPos.y) * lerpAlpha;
+
+  // Плавное вертикальное слежение камеры за высотой полотна groundZ (не за pos.z),
+  // чтобы на высоких эстакадах машина не уезжала в HUD, а прыжки с гребней выглядели высоко
+  const targetCamZ = playerCar.groundZ * 0.75;
+  const currentCamZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : targetCamZ;
+  const camZAlpha = 1 - Math.exp(-5.0 * dt);
+  race.cameraZ = currentCamZ + (targetCamZ - currentCamZ) * camZAlpha;
 }
 
 try {

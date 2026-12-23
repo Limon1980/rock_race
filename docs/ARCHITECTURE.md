@@ -40,7 +40,8 @@
 │   ├── task-18-render-stability-and-optimization-done.md # DONE (фикс «чёрного экрана» после contextlost, self-healing Canvas, батчинг/culling и аудио-оптимизация)
 │   ├── task-19-track-corner-smoothing-and-bot-navigation-done.md # DONE (центрипетальный сплайн, сглаживание поворотов без заломов бортов, строгий валидатор кривизны и навигация ботов по centerline)
 │   ├── task-20-track-variety-and-offset-ramps-done.md # DONE (16 уникальных архетипов трасс с разными поворотами/стартами, смещённые трамплины влево/центр/вправо, arc-length чекпоинты и валидатор разнообразия)
-│   ├── task-21-road-relief-and-bumps.md            # TODO (рельеф elevation, уклоны slope, отрыв на горках, бугры/ямы/гребёнка bumps, объёмные стенки/оттенки асфальта)
+│   ├── task-21-road-relief-and-bumps-done.md       # DONE (базовая физика рельефа elevation/slope, отрыв на горках, groundZ для пикапов/ракет)
+│   ├── task-21b-authentic-3d-hills-and-pillars.md  # TODO (переработка рельефа под оригинал 1994: удаление плоских «зебр», выраженные 3D-подъёмы/спуски/гребни-нырки/волны полотна, массивные колонны-опоры под эстакадой, 5-ступенчатая светотень склонов и cameraZ)
 │   ├── task-22-planet-car-progression-and-traits.md # TODO (привязка 4 планет к 4 классам машин, iceGrip/rampBoost/hoverSmoothness, бейджи в гараже и перебаланс цен)
 │   └── task-23-difficulty-levels-and-smart-bots.md # TODO (меню сложности EASY/NORMAL/HARD, умные боты с объездом мин, мягкий rubberbanding, +25% наград на HARD)
 ├── public/
@@ -598,6 +599,7 @@ export interface RaceSessionState {
   countdownTimer: number;      // 3..2..1..GO перед стартом
   announcer: AnnouncerMessage | null;
   cameraPos: Vec2;
+  cameraZ?: number;            // плавное вертикальное слежение камеры за groundZ игрока на высоких эстакадах (task-21b)
   screenShake: number;
   isPaused: boolean;
   finishDelayTimer: number | null; // таймер финишного замедления (0.8..1.2 с) перед открытием RaceResults

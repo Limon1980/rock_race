@@ -158,7 +158,7 @@ export function projectPointOnTrack(pos: Vec2, track: Track): TrackProjection {
     (-2 * t3 + 3 * t2) * z1 +
     (t3 - t2) * m1;
   const groundZ = Number.isFinite(rawGroundZ)
-    ? clamp(rawGroundZ, Math.min(z0, z1) - 2, Math.max(z0, z1) + 2)
+    ? clamp(rawGroundZ, Math.min(z0, z1) - 4, Math.max(z0, z1) + 4)
     : z0;
 
   const dZdt =
@@ -167,7 +167,7 @@ export function projectPointOnTrack(pos: Vec2, track: Track): TrackProjection {
     (-6 * t2 + 6 * bestT) * z1 +
     (3 * t2 - 2 * bestT) * m1;
   const rawSlope = lenCurr > EPSILON ? dZdt / lenCurr : 0;
-  const groundSlope = Number.isFinite(rawSlope) ? clamp(rawSlope, -0.35, 0.35) : 0;
+  const groundSlope = Number.isFinite(rawSlope) ? clamp(rawSlope, -0.55, 0.55) : 0;
 
   const distanceFromCenter = Math.sqrt(bestDistSq);
 

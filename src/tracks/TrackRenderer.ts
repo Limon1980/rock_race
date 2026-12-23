@@ -2,10 +2,10 @@ import type {
   Car,
   Particle,
   Pickup,
+  PlanetId,
   PlanetVisualTheme,
   Projectile,
   Track,
-  TrackBumpZone,
   TrackProp,
   TrackRamp,
   Vec2,
@@ -56,17 +56,29 @@ type DepthQueueEntry =
   | { kind: 'particle'; depth: number; particle: Particle }
   | { kind: 'custom'; depth: number; draw: () => void };
 
-const DECK_THICKNESS = 22;
+const DECK_THICKNESS = 19;
+const PILLAR_FLOOR_OFFSET = 135;
+const PILLAR_NODE_STEP = 3;
+const PILLAR_INSET = 8;
+const PILLAR_DRAW_WIDTH = 28;
+const PILLAR_SPRITE_WIDTH = 32;
+const PILLAR_SPRITE_HEIGHT = 384;
 const BARRIER_HEIGHT = 17;
 const BARRIER_THICKNESS = 11;
 const CURB_WIDTH = 14;
-const VIEWPORT_MARGIN = 170;
+const VIEWPORT_MARGIN = 220;
 const ENTITY_CULL_MARGIN = 64;
 const PARTICLE_CULL_MARGIN = 40;
-const SLOPE_SHADE_THRESHOLD = 0.018;
+const CREASE_SLOPE_DELTA = 0.065;
+
+// Направленный свет сверху-слева для 5-ступенчатой светотени 3D-склонов эстакады
+const LIGHT_DIR_LEN = Math.hypot(-0.55, -0.35, 0.76);
+const LIGHT_DIR_X = -0.55 / LIGHT_DIR_LEN;
+const LIGHT_DIR_Y = -0.35 / LIGHT_DIR_LEN;
+const LIGHT_DIR_Z = 0.76 / LIGHT_DIR_LEN;
 
 /**
- * Сдвигает яркость hex-цвета (#rrggbb) для предвычисления оттенков асфальта на подъёмах и спусках.
+ * Сдвигает яркость hex-цвета (#rrggbb) для предвычисления оттенков асфальта и бортов на склонах.
  */
 function shadeHexColor(hex: string, multiplier: number, additiveLift = 0): string {
   const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
@@ -78,6 +90,164 @@ function shadeHexColor(hex: string, multiplier: number, additiveLift = 0): strin
   const g = Math.max(0, Math.min(255, Math.round(((num >> 8) & 0xff) * multiplier + additiveLift)));
   const b = Math.max(0, Math.min(255, Math.round((num & 0xff) * multiplier + additiveLift)));
   return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
+/**
+ * Создаёт предвычисленный offscreen-спрайт цилиндрической колонны-опоры (32×384)
+ * в визуальной палитре планеты (металлический объём, пояса с заклёпками, сигнальные лампы).
+ * Позволяет рисовать каждую видимую опору эстакады за 1 drawImage без искажения пропорций.
+ */
+function createPillarSprite(
+  planetId: PlanetId,
+  theme: PlanetVisualTheme,
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+
+  const w = PILLAR_SPRITE_WIDTH;
+  const h = PILLAR_SPRITE_HEIGHT;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const pCtx = canvas.getContext('2d');
+  if (!pCtx) {
+    return null;
+  }
+
+  // Цветовая палитра металлического цилиндра по планете
+  let cDarkEdge = '#141319';
+  let cHighlight = '#7a7f90';
+  let cMid = '#4c505e';
+  let cShadow = '#23252e';
+  let cRimDark = '#0c0b10';
+
+  if (planetId === 'draconis') {
+    cDarkEdge = '#1d0d0d';
+    cHighlight = '#854b3e';
+    cMid = '#522925';
+    cShadow = '#261212';
+    cRimDark = '#110607';
+  } else if (planetId === 'nho') {
+    cDarkEdge = '#0d1f33';
+    cHighlight = '#74afd9';
+    cMid = '#325a7d';
+    cShadow = '#162c45';
+    cRimDark = '#07111e';
+  } else if (planetId === 'inferno') {
+    cDarkEdge = '#130d21';
+    cHighlight = '#6c51a3';
+    cMid = '#38265c';
+    cShadow = '#1b122e';
+    cRimDark = '#090612';
+  } else {
+    // CHEM VI — классическая стальная индустриальная опора (в стиле 1994 года)
+    cDarkEdge = '#191a21';
+    cHighlight = '#818796';
+    cMid = '#4e525f';
+    cShadow = '#252831';
+    cRimDark = '#0d0d12';
+  }
+
+  // 1. Цилиндрический объём (один раз при генерации спрайта)
+  const cylGrad = pCtx.createLinearGradient(0, 0, w, 0);
+  cylGrad.addColorStop(0.0, cDarkEdge);
+  cylGrad.addColorStop(0.14, cMid);
+  cylGrad.addColorStop(0.32, cHighlight);
+  cylGrad.addColorStop(0.56, cMid);
+  cylGrad.addColorStop(0.84, cShadow);
+  cylGrad.addColorStop(1.0, cRimDark);
+  pCtx.fillStyle = cylGrad;
+  pCtx.fillRect(1, 0, w - 2, h);
+
+  // Резкий 16-битный вертикальный блик на цилиндре
+  pCtx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  pCtx.fillRect(8, 0, 3, h);
+
+  // 2. Верхняя капитель / стыковочный воротник под плитой эстакады
+  pCtx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+  pCtx.fillRect(1, 0, w - 2, 7);
+  pCtx.fillStyle = cHighlight;
+  pCtx.fillRect(1, 7, w - 2, 2);
+  pCtx.fillStyle = cRimDark;
+  pCtx.fillRect(1, 9, w - 2, 2);
+
+  // 3. Повторяющиеся горизонтальные пояса, заклёпки и тематические сигнальные лампы
+  const sectionStep = 40;
+  for (let y = 18; y < h - 12; y += sectionStep) {
+    // Горизонтальный стыковочный пояс
+    pCtx.fillStyle = cRimDark;
+    pCtx.fillRect(1, y, w - 2, 2);
+    pCtx.fillStyle = cHighlight;
+    pCtx.fillRect(2, y + 2, w - 4, 2);
+    pCtx.fillStyle = cShadow;
+    pCtx.fillRect(2, y + 4, w - 4, 2);
+
+    // Индустриальные заклёпки на поясе
+    pCtx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+    pCtx.fillRect(5, y + 2, 2, 2);
+    pCtx.fillRect(14, y + 2, 2, 2);
+    pCtx.fillRect(23, y + 2, 2, 2);
+
+    // Тематическая сигнальная деталь посередине пролёта
+    const midY = y + 22;
+    if (planetId === 'chem_vi') {
+      // Фирменная красная круглая сигнальная лампа CHEM VI
+      pCtx.fillStyle = '#18090b';
+      pCtx.beginPath();
+      pCtx.arc(13, midY, 4.6, 0, Math.PI * 2);
+      pCtx.fill();
+
+      pCtx.fillStyle = '#e52521';
+      pCtx.beginPath();
+      pCtx.arc(13, midY, 3.2, 0, Math.PI * 2);
+      pCtx.fill();
+
+      pCtx.fillStyle = '#ffc7c4';
+      pCtx.beginPath();
+      pCtx.arc(11.8, midY - 1.1, 1.2, 0, Math.PI * 2);
+      pCtx.fill();
+    } else if (planetId === 'draconis') {
+      // Раскалённая оранжевая вулканическая полоса-решётка
+      pCtx.fillStyle = '#1c0806';
+      pCtx.fillRect(5, midY - 3, 18, 6);
+      pCtx.fillStyle = '#ff6a1a';
+      pCtx.fillRect(6, midY - 2, 16, 4);
+      pCtx.fillStyle = '#ffd266';
+      pCtx.fillRect(8, midY - 1, 8, 2);
+    } else if (planetId === 'nho') {
+      // Ледяные кристаллические рёбра с холодным бликом
+      pCtx.fillStyle = 'rgba(14, 165, 233, 0.72)';
+      pCtx.fillRect(7, midY - 8, 4, 16);
+      pCtx.fillStyle = '#e0f2fe';
+      pCtx.fillRect(8, midY - 7, 2, 14);
+      pCtx.fillStyle = 'rgba(56, 189, 248, 0.55)';
+      pCtx.fillRect(18, midY - 6, 3, 12);
+    } else {
+      // INFERNO: неоновое фиолетово-оранжевое кольцо космодрома
+      const isAlt = Math.floor(y / sectionStep) % 2 === 0;
+      pCtx.fillStyle = '#0e071a';
+      pCtx.fillRect(2, midY - 3, w - 4, 6);
+      pCtx.fillStyle = isAlt ? theme.barrierTop : theme.curbAccent;
+      pCtx.fillRect(3, midY - 2, w - 6, 4);
+      pCtx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      pCtx.fillRect(7, midY - 1, 7, 2);
+    }
+  }
+
+  // 4. Плавное затухание в глубокую тень к основанию колонны
+  const depthFade = pCtx.createLinearGradient(0, h * 0.55, 0, h);
+  depthFade.addColorStop(0, 'rgba(6, 6, 10, 0)');
+  depthFade.addColorStop(1, 'rgba(6, 6, 10, 0.78)');
+  pCtx.fillStyle = depthFade;
+  pCtx.fillRect(1, Math.floor(h * 0.55), w - 2, Math.ceil(h * 0.45));
+
+  // Чёткая тёмная вертикальная обводка контура колонны
+  pCtx.fillStyle = cRimDark;
+  pCtx.fillRect(0, 0, 1.5, h);
+  pCtx.fillRect(w - 1.5, 0, 1.5, h);
+
+  return canvas;
 }
 
 type PropGlowKind = 'torch' | 'crystal';
@@ -188,17 +358,25 @@ export class TrackRenderer {
   private readonly track: Track;
   private readonly ribbon: TrackRibbonNode[];
   private readonly theme: PlanetVisualTheme;
-  private readonly minElevation: number;
-  private readonly deckBaseZ: number;
-  // Корзины уклона по сегментам: 0 = спуск (темнее), 1 = ровный, 2 = подъём (светлее)
-  private readonly segmentSlopeBuckets: Uint8Array;
-  private readonly asphaltBySlope: readonly [
+  private readonly pillarFloorZ: number;
+  // 5-ступенчатая светотень склонов (0 = крутой спуск .. 2 = ровный .. 4 = крутой подъём)
+  private readonly segmentShadeBuckets: Uint8Array;
+  // Линии перегибов на стыке у узла i: 1 = выпуклый гребень, -1 = вогнутая лощина, 0 = нет
+  private readonly segmentCreaseType: Int8Array;
+  private readonly segmentDepths: Float32Array;
+  private readonly segmentNearSide: Int8Array;
+  private readonly asphaltByShade: readonly [
+    readonly [string, string],
+    readonly [string, string],
     readonly [string, string],
     readonly [string, string],
     readonly [string, string],
   ];
-  private readonly rampBaseZ: number[];
-  private readonly bumpBaseZ: number[];
+  private readonly barrierTopByShade: readonly [string, string, string, string, string];
+  private readonly deckNearFill: string;
+  private readonly deckRimHighlight: string;
+  private readonly rampBaseZEnds: Array<readonly [number, number]>;
+  private pillarSprite: HTMLCanvasElement | null = null;
   private bgGradient: CanvasGradient | null = null;
   private bgGradientHeight = -1;
   private bgGradientCtx: CanvasRenderingContext2D | null = null;
@@ -221,49 +399,142 @@ export class TrackRenderer {
         }
       }
     }
-    this.minElevation = minElev;
-    this.deckBaseZ = Math.min(-DECK_THICKNESS, minElev - DECK_THICKNESS);
+    this.pillarFloorZ = minElev - PILLAR_FLOOR_OFFSET;
 
-    // Предвычисляем 3 пары оттенков асфальта (спуск / ровный / подъём) без аллокаций в цикле рендера
-    this.asphaltBySlope = [
+    // 5 контрастных уровней яркости асфальта (0.62× .. 1.35×) и верхней грани бортов
+    this.asphaltByShade = [
       [
-        shadeHexColor(this.theme.asphaltEven, 0.87, -2),
-        shadeHexColor(this.theme.asphaltOdd, 0.87, -2),
+        shadeHexColor(this.theme.asphaltEven, 0.62, -6),
+        shadeHexColor(this.theme.asphaltOdd, 0.62, -6),
+      ],
+      [
+        shadeHexColor(this.theme.asphaltEven, 0.82, -2),
+        shadeHexColor(this.theme.asphaltOdd, 0.82, -2),
       ],
       [this.theme.asphaltEven, this.theme.asphaltOdd],
       [
-        shadeHexColor(this.theme.asphaltEven, 1.13, 5),
-        shadeHexColor(this.theme.asphaltOdd, 1.13, 5),
+        shadeHexColor(this.theme.asphaltEven, 1.18, 7),
+        shadeHexColor(this.theme.asphaltOdd, 1.18, 7),
+      ],
+      [
+        shadeHexColor(this.theme.asphaltEven, 1.35, 16),
+        shadeHexColor(this.theme.asphaltOdd, 1.35, 16),
       ],
     ];
 
-    this.segmentSlopeBuckets = new Uint8Array(count);
+    this.barrierTopByShade = [
+      shadeHexColor(this.theme.barrierTop, 0.72, -6),
+      shadeHexColor(this.theme.barrierTop, 0.88, -2),
+      this.theme.barrierTop,
+      shadeHexColor(this.theme.barrierTop, 1.12, 6),
+      shadeHexColor(this.theme.barrierTop, 1.24, 14),
+    ];
+
+    this.deckNearFill = shadeHexColor(this.theme.deckSideFill, 1.18, 8);
+    this.deckRimHighlight = shadeHexColor(this.theme.deckSideFill, 1.65, 22);
+
+    this.segmentShadeBuckets = new Uint8Array(count);
+    this.segmentCreaseType = new Int8Array(count);
+    this.segmentDepths = new Float32Array(count);
+    this.segmentNearSide = new Int8Array(count);
+
+    const segmentSlopes = new Float32Array(count);
+    const flatDot = LIGHT_DIR_Z;
+
     for (let i = 0; i < count; i += 1) {
       const a = this.ribbon[i];
       const b = this.ribbon[(i + 1) % count];
-      const ds = Math.hypot(b.center.x - a.center.x, b.center.y - a.center.y);
-      const slope = ds > 1e-4 ? (b.elevation - a.elevation) / ds : 0;
-      if (slope > SLOPE_SHADE_THRESHOLD) {
-        this.segmentSlopeBuckets[i] = 2;
-      } else if (slope < -SLOPE_SHADE_THRESHOLD) {
-        this.segmentSlopeBuckets[i] = 0;
+      const dx = b.center.x - a.center.x;
+      const dy = b.center.y - a.center.y;
+      const dz = b.elevation - a.elevation;
+      const ds = Math.hypot(dx, dy);
+      const slope = ds > 1e-4 ? dz / ds : 0;
+      segmentSlopes[i] = slope;
+
+      // 3D-нормаль поверхности полотна N = tangent3D × rightNormal3D (направлена вверх +Z)
+      const len3 = Math.hypot(dx, dy, dz);
+      const t3x = len3 > 1e-4 ? dx / len3 : 1;
+      const t3y = len3 > 1e-4 ? dy / len3 : 0;
+      const t3z = len3 > 1e-4 ? dz / len3 : 0;
+      const r3x = a.rightNormal.x;
+      const r3y = a.rightNormal.y;
+      const nx = -t3z * r3y;
+      const ny = t3z * r3x;
+      const nz = t3x * r3y - t3y * r3x;
+      const nLen = Math.hypot(nx, ny, nz);
+      const unx = nLen > 1e-4 ? nx / nLen : 0;
+      const uny = nLen > 1e-4 ? ny / nLen : 0;
+      const unz = nLen > 1e-4 ? nz / nLen : 1;
+
+      const lightDot = unx * LIGHT_DIR_X + uny * LIGHT_DIR_Y + unz * LIGHT_DIR_Z;
+      const normalDelta = lightDot - flatDot;
+
+      // Комбинируем реальное 3D-освещение с продольным уклоном, чтобы подъём/спуск читались на любом курсе
+      const shadeSignal = slope * 1.15 + normalDelta * 0.45;
+      if (shadeSignal <= -0.19) {
+        this.segmentShadeBuckets[i] = 0;
+      } else if (shadeSignal <= -0.045) {
+        this.segmentShadeBuckets[i] = 1;
+      } else if (shadeSignal < 0.045) {
+        this.segmentShadeBuckets[i] = 2;
+      } else if (shadeSignal < 0.19) {
+        this.segmentShadeBuckets[i] = 3;
       } else {
-        this.segmentSlopeBuckets[i] = 1;
+        this.segmentShadeBuckets[i] = 4;
+      }
+
+      const centerDepth = (a.center.x + a.center.y + b.center.x + b.center.y) * 0.5;
+      const leftDepth = (a.left.x + a.left.y + b.left.x + b.left.y) * 0.5;
+      this.segmentDepths[i] = centerDepth;
+      this.segmentNearSide[i] = leftDepth > centerDepth ? -1 : 1;
+    }
+
+    // Определение резких перегибов (выпуклых гребней и вогнутых лощин) между соседними сегментами
+    for (let i = 0; i < count; i += 1) {
+      const prevSlope = segmentSlopes[(i - 1 + count) % count];
+      const currSlope = segmentSlopes[i];
+      const deltaSlope = currSlope - prevSlope;
+      if (deltaSlope < -CREASE_SLOPE_DELTA) {
+        this.segmentCreaseType[i] = 1; // выпуклый гребень (светлый блик)
+      } else if (deltaSlope > CREASE_SLOPE_DELTA) {
+        this.segmentCreaseType[i] = -1; // вогнутая лощина (тёмная складка)
+      } else {
+        this.segmentCreaseType[i] = 0;
       }
     }
 
-    // Кэшируем базовые высоты полотна под трамплинами и зонами неровностей
-    this.rampBaseZ = track.ramps.map((ramp) => projectPointOnTrack(ramp.pos, track).groundZ);
-    this.bumpBaseZ = (track.bumps ?? []).map((bump) => projectPointOnTrack(bump.pos, track).groundZ);
+    // Кэшируем базовые высоты полотна под началом и концом каждого трамплина
+    this.rampBaseZEnds = track.ramps.map((ramp) => {
+      const cosA = Math.cos(ramp.angle);
+      const sinA = Math.sin(ramp.angle);
+      const halfL = ramp.length * 0.5;
+      const backZ = projectPointOnTrack(
+        { x: ramp.pos.x - cosA * halfL, y: ramp.pos.y - sinA * halfL },
+        track,
+      ).groundZ;
+      const frontZ = projectPointOnTrack(
+        { x: ramp.pos.x + cosA * halfL, y: ramp.pos.y + sinA * halfL },
+        track,
+      ).groundZ;
+      return [backZ, frontZ] as const;
+    });
   }
 
   /**
-   * Сбрасывает кэшированный градиент фона (например, после события contextrestored).
+   * Сбрасывает кэшированный градиент фона и offscreen-спрайт колонны (например, после contextrestored).
    */
   public invalidateCache(): void {
     this.bgGradient = null;
     this.bgGradientHeight = -1;
     this.bgGradientCtx = null;
+    this.pillarSprite = null;
+  }
+
+  private getPillarSprite(): HTMLCanvasElement | null {
+    if (!this.pillarSprite) {
+      this.pillarSprite = createPillarSprite(this.track.planetId, this.theme);
+    }
+    return this.pillarSprite;
   }
 
   /**
@@ -290,7 +561,6 @@ export class TrackRenderer {
     this.renderIndustrialBackground(ctx, camera, viewportCenter, width, height);
     this.renderTrackDeckAndSurface(ctx, camera, viewportCenter, width, height);
     this.renderStartFinishLine(ctx, camera, viewportCenter, width, height);
-    this.renderBumps(ctx, camera, viewportCenter, width, height);
     this.renderRamps(ctx, camera, viewportCenter, width, height);
 
     // Наземные эффекты (следы шин) рисуются непосредственно на полотне
@@ -451,24 +721,25 @@ export class TrackRenderer {
     const minY = Math.floor((camera.y - 1100) / gridStep) * gridStep;
     const maxY = Math.ceil((camera.y + 1100) / gridStep) * gridStep;
 
+    const floorZ = this.pillarFloorZ;
     ctx.strokeStyle = this.theme.gridColor;
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = minX; x <= maxX; x += gridStep) {
-      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, this.deckBaseZ);
-      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, this.deckBaseZ);
+      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, floorZ);
+      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, floorZ);
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
     }
     for (let y = minY; y <= maxY; y += gridStep) {
-      const p0 = world2DToIso({ x: minX, y }, camera, viewportCenter, this.deckBaseZ);
-      const p1 = world2DToIso({ x: maxX, y }, camera, viewportCenter, this.deckBaseZ);
+      const p0 = world2DToIso({ x: minX, y }, camera, viewportCenter, floorZ);
+      const p1 = world2DToIso({ x: maxX, y }, camera, viewportCenter, floorZ);
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
     }
     ctx.stroke();
 
-    // Крупные индустриальные трубопроводы / лавовые каналы под эстакадой
+    // Крупные индустриальные трубопроводы / лавовые каналы глубоко под эстакадой
     const pipeStep = 480;
     const pipeMinX = Math.floor((camera.x - 1100) / pipeStep) * pipeStep;
     const pipeMaxX = Math.ceil((camera.x + 1100) / pipeStep) * pipeStep;
@@ -476,8 +747,8 @@ export class TrackRenderer {
     ctx.lineWidth = 8;
     ctx.beginPath();
     for (let x = pipeMinX; x <= pipeMaxX; x += pipeStep) {
-      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, this.deckBaseZ - 14);
-      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, this.deckBaseZ - 14);
+      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, floorZ - 14);
+      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, floorZ - 14);
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
     }
@@ -485,7 +756,66 @@ export class TrackRenderer {
   }
 
   /**
-   * Рисует объёмную боковину эстакады, дорожное полотно, кромку безопасности и осевую разметку батчами.
+   * Рисует массивную цилиндрическую колонну-опору под ближним краем эстакады
+   * с использованием кэшированного offscreen-спрайта (1 drawImage на опору).
+   */
+  private drawSupportPillar(
+    ctx: CanvasRenderingContext2D,
+    sprite: HTMLCanvasElement | null,
+    node: TrackRibbonNode,
+    nearSide: number,
+    camera: Vec2,
+    viewportCenter: Vec2,
+  ): void {
+    const edge = nearSide < 0 ? node.left : node.right;
+    // Смещаем ось колонны чуть внутрь от кромки, чтобы опора надёжно подпирала плиту снизу
+    const pillarWorld: Vec2 = {
+      x: edge.x - node.rightNormal.x * nearSide * PILLAR_INSET,
+      y: edge.y - node.rightNormal.y * nearSide * PILLAR_INSET,
+    };
+
+    const topZ = node.elevation - DECK_THICKNESS * 0.55;
+    const topScreen = world2DToIso(pillarWorld, camera, viewportCenter, topZ);
+    const botScreen = world2DToIso(pillarWorld, camera, viewportCenter, this.pillarFloorZ);
+    const drawH = botScreen.y - topScreen.y;
+    if (drawH <= 4) {
+      return;
+    }
+
+    const halfW = PILLAR_DRAW_WIDTH * 0.5;
+    const drawX = topScreen.x - halfW;
+
+    if (sprite) {
+      // Берём срез спрайта сверху вниз, сохраняя натуральные пропорции ламп и поясов
+      const srcH = Math.min(PILLAR_SPRITE_HEIGHT, drawH);
+      ctx.drawImage(
+        sprite,
+        0,
+        0,
+        PILLAR_SPRITE_WIDTH,
+        srcH,
+        drawX,
+        topScreen.y,
+        PILLAR_DRAW_WIDTH,
+        drawH,
+      );
+      return;
+    }
+
+    // Fallback без offscreen-спрайта: 3-полосная цилиндрическая заливка
+    ctx.fillStyle = this.theme.deckSideFill;
+    ctx.fillRect(drawX, topScreen.y, PILLAR_DRAW_WIDTH, drawH);
+    ctx.fillStyle = this.deckRimHighlight;
+    ctx.fillRect(drawX + 5, topScreen.y, 7, drawH);
+    ctx.strokeStyle = this.theme.deckSideStroke;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(drawX, topScreen.y, PILLAR_DRAW_WIDTH, drawH);
+  }
+
+  /**
+   * Рисует объёмную эстакаду в строгом порядке Painter's Algorithm (от дальних сегментов к ближним):
+   * цилиндрические колонны-опоры, толстый боковой торец плиты, 5-ступенчатую светотень асфальта,
+   * кромки безопасности, осевую разметку и контрастные линии рёбер на перегибах.
    */
   private renderTrackDeckAndSurface(
     ctx: CanvasRenderingContext2D,
@@ -499,7 +829,7 @@ export class TrackRenderer {
       return;
     }
 
-    // За один проход собираем индексы видимых сегментов (переиспользуются также в collectBarrierSegments)
+    // Собираем видимые сегменты (переиспользуются также в collectBarrierSegments)
     const visible = this.visibleSegmentIndices;
     visible.length = 0;
     for (let i = 0; i < count; i += 1) {
@@ -514,194 +844,149 @@ export class TrackRenderer {
       return;
     }
 
-    // 1. Все видимые боковины эстакады переменной высоты (до единой опорной плоскости deckBaseZ) — 1 fill + 1 stroke
-    const baseZ = this.deckBaseZ;
-    ctx.beginPath();
+    // Сортируем видимые сегменты от дальних к ближним (~40–70 шт. -> < 0.01 мс)
+    const depths = this.segmentDepths;
+    visible.sort((idxA, idxB) => depths[idxA] - depths[idxB]);
+
+    const pillarSprite = this.getPillarSprite();
+
     for (let v = 0; v < visible.length; v += 1) {
       const i = visible[v];
       const a = this.ribbon[i];
       const b = this.ribbon[(i + 1) % count];
+      const nearSide = this.segmentNearSide[i];
 
-      const l0Top = world2DToIso(a.left, camera, viewportCenter, a.elevation);
-      const l1Top = world2DToIso(b.left, camera, viewportCenter, b.elevation);
-      const l1Bot = world2DToIso(b.left, camera, viewportCenter, baseZ);
-      const l0Bot = world2DToIso(a.left, camera, viewportCenter, baseZ);
-      ctx.moveTo(l0Top.x, l0Top.y);
-      ctx.lineTo(l1Top.x, l1Top.y);
-      ctx.lineTo(l1Bot.x, l1Bot.y);
-      ctx.lineTo(l0Bot.x, l0Bot.y);
-      ctx.closePath();
-
-      const r0Top = world2DToIso(a.right, camera, viewportCenter, a.elevation);
-      const r1Top = world2DToIso(b.right, camera, viewportCenter, b.elevation);
-      const r1Bot = world2DToIso(b.right, camera, viewportCenter, baseZ);
-      const r0Bot = world2DToIso(a.right, camera, viewportCenter, baseZ);
-      ctx.moveTo(r0Top.x, r0Top.y);
-      ctx.lineTo(r1Top.x, r1Top.y);
-      ctx.lineTo(r1Bot.x, r1Bot.y);
-      ctx.lineTo(r0Bot.x, r0Bot.y);
-      ctx.closePath();
-    }
-    ctx.fillStyle = this.theme.deckSideFill;
-    ctx.fill();
-    ctx.strokeStyle = this.theme.deckSideStroke;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // 1b. Вертикальные рёбра опор на высоких участках эстакады (> 12 ед. над минимумом) — 1 батч stroke
-    ctx.beginPath();
-    let hasPillarRibs = false;
-    const ribThreshold = this.minElevation + 12;
-    for (let v = 0; v < visible.length; v += 1) {
-      const i = visible[v];
-      if ((i & 1) !== 0) {
-        continue;
+      // 1. Массивная цилиндрическая колонна-опора под ближним к камере краем эстакады
+      if (i % PILLAR_NODE_STEP === 0) {
+        this.drawSupportPillar(ctx, pillarSprite, a, nearSide, camera, viewportCenter);
       }
-      const a = this.ribbon[i];
-      if (a.elevation <= ribThreshold) {
-        continue;
-      }
-      const lTop = world2DToIso(a.left, camera, viewportCenter, a.elevation);
-      const lBot = world2DToIso(a.left, camera, viewportCenter, baseZ);
-      ctx.moveTo(lTop.x, lTop.y);
-      ctx.lineTo(lBot.x, lBot.y);
 
-      const rTop = world2DToIso(a.right, camera, viewportCenter, a.elevation);
-      const rBot = world2DToIso(a.right, camera, viewportCenter, baseZ);
-      ctx.moveTo(rTop.x, rTop.y);
-      ctx.lineTo(rBot.x, rBot.y);
-      hasPillarRibs = true;
-    }
-    if (hasPillarRibs) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
+      const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
+      const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
+      const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
+      const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
 
-    // 2. Плиты асфальта по 3 корзинам уклона (спуск / ровный / подъём) × 2 чётности (<= 6 батчей)
-    ctx.strokeStyle = this.theme.asphaltStroke;
-    ctx.lineWidth = 0.6;
-    for (let slopeBucket = 0; slopeBucket <= 2; slopeBucket += 1) {
-      for (let parity = 0; parity <= 1; parity += 1) {
-        ctx.beginPath();
-        let hasPath = false;
-        for (let v = 0; v < visible.length; v += 1) {
-          const i = visible[v];
-          if ((i & 1) !== parity || this.segmentSlopeBuckets[i] !== slopeBucket) {
-            continue;
-          }
-          const a = this.ribbon[i];
-          const b = this.ribbon[(i + 1) % count];
-          const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
-          const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
-          const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
-          const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
-          ctx.moveTo(aL.x, aL.y);
-          ctx.lineTo(aR.x, aR.y);
-          ctx.lineTo(bR.x, bR.y);
-          ctx.lineTo(bL.x, bL.y);
-          ctx.closePath();
-          hasPath = true;
-        }
-        if (hasPath) {
-          ctx.fillStyle = this.asphaltBySlope[slopeBucket][parity];
-          ctx.fill();
-          ctx.stroke();
-        }
-      }
-    }
+      // 2. Толстый боковой торец плиты на ближней к камере стороне эстакады
+      const nearA = nearSide < 0 ? a.left : a.right;
+      const nearB = nearSide < 0 ? b.left : b.right;
+      const nearATop = nearSide < 0 ? aL : aR;
+      const nearBTop = nearSide < 0 ? bL : bR;
+      const nearABot = world2DToIso(nearA, camera, viewportCenter, a.elevation - DECK_THICKNESS);
+      const nearBBot = world2DToIso(nearB, camera, viewportCenter, b.elevation - DECK_THICKNESS);
 
-    // 3. Чётные и нечётные сегменты кромки безопасности — по 1 fill на цвет
-    for (let parity = 0; parity <= 1; parity += 1) {
       ctx.beginPath();
-      let hasPath = false;
-      for (let v = 0; v < visible.length; v += 1) {
-        const i = visible[v];
-        if ((i & 1) !== parity) {
-          continue;
-        }
-        const a = this.ribbon[i];
-        const b = this.ribbon[(i + 1) % count];
-
-        const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
-        const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
-        const aLeftInner = world2DToIso(
-          {
-            x: a.left.x + a.rightNormal.x * CURB_WIDTH,
-            y: a.left.y + a.rightNormal.y * CURB_WIDTH,
-          },
-          camera,
-          viewportCenter,
-          a.elevation,
-        );
-        const bLeftInner = world2DToIso(
-          {
-            x: b.left.x + b.rightNormal.x * CURB_WIDTH,
-            y: b.left.y + b.rightNormal.y * CURB_WIDTH,
-          },
-          camera,
-          viewportCenter,
-          b.elevation,
-        );
-        ctx.moveTo(aL.x, aL.y);
-        ctx.lineTo(aLeftInner.x, aLeftInner.y);
-        ctx.lineTo(bLeftInner.x, bLeftInner.y);
-        ctx.lineTo(bL.x, bL.y);
-        ctx.closePath();
-
-        const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
-        const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
-        const aRightInner = world2DToIso(
-          {
-            x: a.right.x - a.rightNormal.x * CURB_WIDTH,
-            y: a.right.y - a.rightNormal.y * CURB_WIDTH,
-          },
-          camera,
-          viewportCenter,
-          a.elevation,
-        );
-        const bRightInner = world2DToIso(
-          {
-            x: b.right.x - b.rightNormal.x * CURB_WIDTH,
-            y: b.right.y - b.rightNormal.y * CURB_WIDTH,
-          },
-          camera,
-          viewportCenter,
-          b.elevation,
-        );
-        ctx.moveTo(aRightInner.x, aRightInner.y);
-        ctx.lineTo(aR.x, aR.y);
-        ctx.lineTo(bR.x, bR.y);
-        ctx.lineTo(bRightInner.x, bRightInner.y);
-        ctx.closePath();
-        hasPath = true;
-      }
-      if (hasPath) {
-        ctx.fillStyle = parity === 0 ? this.theme.curbAccent : this.theme.curbDark;
-        ctx.fill();
-      }
-    }
-
-    // 4. Прерывистая центральная разметка — единый beginPath() + stroke()
-    ctx.strokeStyle = this.theme.centerLineColor;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    let hasCenterLine = false;
-    for (let v = 0; v < visible.length; v += 1) {
-      const i = visible[v];
-      if (i % 3 !== 0) {
-        continue;
-      }
-      const a = this.ribbon[i];
-      const b = this.ribbon[(i + 1) % count];
-      const c0 = world2DToIso(a.center, camera, viewportCenter, a.elevation);
-      const c1 = world2DToIso(b.center, camera, viewportCenter, b.elevation);
-      ctx.moveTo(c0.x, c0.y);
-      ctx.lineTo(c1.x, c1.y);
-      hasCenterLine = true;
-    }
-    if (hasCenterLine) {
+      ctx.moveTo(nearATop.x, nearATop.y);
+      ctx.lineTo(nearBTop.x, nearBTop.y);
+      ctx.lineTo(nearBBot.x, nearBBot.y);
+      ctx.lineTo(nearABot.x, nearABot.y);
+      ctx.closePath();
+      ctx.fillStyle = this.deckNearFill;
+      ctx.fill();
+      ctx.strokeStyle = this.theme.deckSideStroke;
+      ctx.lineWidth = 1.1;
       ctx.stroke();
+
+      // Контрастная металлическая кайма вдоль нижней кромки торца плиты
+      ctx.beginPath();
+      ctx.moveTo(nearATop.x, nearATop.y + 2);
+      ctx.lineTo(nearBTop.x, nearBTop.y + 2);
+      ctx.strokeStyle = this.deckRimHighlight;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // 3. Плита асфальта с 5-ступенчатой контрастной светотенью 3D-склона
+      const shadeBucket = this.segmentShadeBuckets[i];
+      ctx.beginPath();
+      ctx.moveTo(aL.x, aL.y);
+      ctx.lineTo(aR.x, aR.y);
+      ctx.lineTo(bR.x, bR.y);
+      ctx.lineTo(bL.x, bL.y);
+      ctx.closePath();
+      ctx.fillStyle = this.asphaltByShade[shadeBucket][i & 1];
+      ctx.fill();
+      ctx.strokeStyle = this.theme.asphaltStroke;
+      ctx.lineWidth = 0.6;
+      ctx.stroke();
+
+      // 4. Кромка безопасности (левая и правая)
+      const aLeftInner = world2DToIso(
+        {
+          x: a.left.x + a.rightNormal.x * CURB_WIDTH,
+          y: a.left.y + a.rightNormal.y * CURB_WIDTH,
+        },
+        camera,
+        viewportCenter,
+        a.elevation,
+      );
+      const bLeftInner = world2DToIso(
+        {
+          x: b.left.x + b.rightNormal.x * CURB_WIDTH,
+          y: b.left.y + b.rightNormal.y * CURB_WIDTH,
+        },
+        camera,
+        viewportCenter,
+        b.elevation,
+      );
+      const aRightInner = world2DToIso(
+        {
+          x: a.right.x - a.rightNormal.x * CURB_WIDTH,
+          y: a.right.y - a.rightNormal.y * CURB_WIDTH,
+        },
+        camera,
+        viewportCenter,
+        a.elevation,
+      );
+      const bRightInner = world2DToIso(
+        {
+          x: b.right.x - b.rightNormal.x * CURB_WIDTH,
+          y: b.right.y - b.rightNormal.y * CURB_WIDTH,
+        },
+        camera,
+        viewportCenter,
+        b.elevation,
+      );
+
+      ctx.beginPath();
+      ctx.moveTo(aL.x, aL.y);
+      ctx.lineTo(aLeftInner.x, aLeftInner.y);
+      ctx.lineTo(bLeftInner.x, bLeftInner.y);
+      ctx.lineTo(bL.x, bL.y);
+      ctx.closePath();
+      ctx.moveTo(aRightInner.x, aRightInner.y);
+      ctx.lineTo(aR.x, aR.y);
+      ctx.lineTo(bR.x, bR.y);
+      ctx.lineTo(bRightInner.x, bRightInner.y);
+      ctx.closePath();
+      ctx.fillStyle = (i & 1) === 0 ? this.theme.curbAccent : this.theme.curbDark;
+      ctx.fill();
+
+      // 5. Прерывистая центральная разметка
+      if (i % 3 === 0) {
+        const c0 = world2DToIso(a.center, camera, viewportCenter, a.elevation);
+        const c1 = world2DToIso(b.center, camera, viewportCenter, b.elevation);
+        ctx.beginPath();
+        ctx.moveTo(c0.x, c0.y);
+        ctx.lineTo(c1.x, c1.y);
+        ctx.strokeStyle = this.theme.centerLineColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      // 6. Поперечная линия ребра перегиба (светлый блик на гребне, тёмная складка в лощине)
+      const crease = this.segmentCreaseType[i];
+      if (crease !== 0) {
+        ctx.beginPath();
+        ctx.moveTo(aL.x, aL.y);
+        ctx.lineTo(aR.x, aR.y);
+        if (crease > 0) {
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+          ctx.lineWidth = 2.0;
+        } else {
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.48)';
+          ctx.lineWidth = 2.2;
+        }
+        ctx.stroke();
+      }
     }
   }
 
@@ -795,211 +1080,8 @@ export class TrackRenderer {
   }
 
   /**
-   * Рисует локальные зоны неровностей полотна: бугры (bump), ямы (dip) и гребёнку (washboard).
-   */
-  private renderBumps(
-    ctx: CanvasRenderingContext2D,
-    camera: Vec2,
-    viewportCenter: Vec2,
-    width: number,
-    height: number,
-  ): void {
-    const bumps = this.track.bumps;
-    if (!bumps || bumps.length === 0) {
-      return;
-    }
-
-    for (let i = 0; i < bumps.length; i += 1) {
-      const bump = bumps[i];
-      const baseZ = this.bumpBaseZ[i] ?? 0;
-      const centerIso = world2DToIso(bump.pos, camera, viewportCenter, baseZ);
-      if (!isNearViewport(centerIso, width, height)) {
-        continue;
-      }
-      this.renderSingleBump(ctx, bump, baseZ, camera, viewportCenter);
-    }
-  }
-
-  private renderSingleBump(
-    ctx: CanvasRenderingContext2D,
-    bump: TrackBumpZone,
-    baseZ: number,
-    camera: Vec2,
-    viewportCenter: Vec2,
-  ): void {
-    const cosA = Math.cos(bump.angle);
-    const sinA = Math.sin(bump.angle);
-    const halfL = bump.length * 0.5;
-    const halfW = bump.width * 0.5;
-
-    const toIso = (lx: number, ly: number, dz = 0): Vec2 =>
-      worldToIso(
-        {
-          x: bump.pos.x + lx * cosA - ly * sinA,
-          y: bump.pos.y + lx * sinA + ly * cosA,
-          z: baseZ + dz,
-        },
-        camera,
-        viewportCenter,
-      );
-
-    if (bump.kind === 'bump') {
-      // Выпуклый поперечный бугор: освещённый заездной склон + тёмный теневой скат + блик гребня
-      const peakZ = Math.min(8, bump.amplitude * 0.65);
-      const frontFace = [
-        toIso(-halfL, -halfW, 0.3),
-        toIso(0, -halfW, peakZ),
-        toIso(0, halfW, peakZ),
-        toIso(-halfL, halfW, 0.3),
-      ];
-      drawPolygon(ctx, frontFace, 'rgba(255, 248, 224, 0.20)');
-
-      const backFace = [
-        toIso(0, -halfW, peakZ),
-        toIso(halfL, -halfW, 0.3),
-        toIso(halfL, halfW, 0.3),
-        toIso(0, halfW, peakZ),
-      ];
-      drawPolygon(ctx, backFace, 'rgba(6, 8, 14, 0.36)');
-
-      // Контрастная светлая кромка гребня
-      const ridgeL = toIso(0, -halfW + 4, peakZ + 0.4);
-      const ridgeR = toIso(0, halfW - 4, peakZ + 0.4);
-      ctx.strokeStyle = 'rgba(255, 220, 140, 0.52)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(ridgeL.x, ridgeL.y);
-      ctx.lineTo(ridgeR.x, ridgeR.y);
-      ctx.stroke();
-
-      // Боковые предупреждающие метки по краям бугра
-      for (const side of [-1, 1] as const) {
-        const y0 = side * (halfW - 7);
-        const y1 = side * halfW;
-        drawPolygon(
-          ctx,
-          [
-            toIso(-halfL * 0.45, y0, 0.6),
-            toIso(halfL * 0.45, y0, 0.6),
-            toIso(halfL * 0.45, y1, 0.6),
-            toIso(-halfL * 0.45, y1, 0.6),
-          ],
-          'rgba(244, 180, 26, 0.72)',
-          '#18181f',
-          0.9,
-        );
-      }
-      return;
-    }
-
-    if (bump.kind === 'dip') {
-      // Вогнутая яма/ухаб: тёмная просадка на входе и светлый откос на выходе
-      const troughZ = -Math.min(5, bump.amplitude * 0.4);
-      const leadFace = [
-        toIso(-halfL, -halfW, 0.2),
-        toIso(0, -halfW, troughZ),
-        toIso(0, halfW, troughZ),
-        toIso(-halfL, halfW, 0.2),
-      ];
-      drawPolygon(ctx, leadFace, 'rgba(4, 6, 12, 0.46)');
-
-      const exitFace = [
-        toIso(0, -halfW, troughZ),
-        toIso(halfL, -halfW, 0.2),
-        toIso(halfL, halfW, 0.2),
-        toIso(0, halfW, troughZ),
-      ];
-      drawPolygon(ctx, exitFace, 'rgba(220, 232, 255, 0.16)');
-
-      // Тёмная линия дна просадки и тонкий блик выходной кромки
-      const troughL = toIso(-halfL * 0.1, -halfW + 5, troughZ);
-      const troughR = toIso(-halfL * 0.1, halfW - 5, troughZ);
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(troughL.x, troughL.y);
-      ctx.lineTo(troughR.x, troughR.y);
-      ctx.stroke();
-
-      const lipL = toIso(halfL * 0.85, -halfW + 4, 0.4);
-      const lipR = toIso(halfL * 0.85, halfW - 4, 0.4);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(lipL.x, lipL.y);
-      ctx.lineTo(lipR.x, lipR.y);
-      ctx.stroke();
-      return;
-    }
-
-    // Гребёнка («стиральная доска»): серия контрастных поперечных рёбер батчами (светлое + тёмное)
-    const cycles = Math.max(3, Math.min(10, Math.round(bump.cycles)));
-    const stepLen = bump.length / cycles;
-    const innerW = Math.max(8, halfW - 7);
-
-    // Светлые гребни волн — единый path
-    ctx.beginPath();
-    for (let c = 0; c < cycles; c += 1) {
-      const x0 = -halfL + c * stepLen;
-      const xMid = x0 + stepLen * 0.48;
-      const p0 = toIso(x0, -innerW, 0.4);
-      const p1 = toIso(xMid, -innerW, 1.8);
-      const p2 = toIso(xMid, innerW, 1.8);
-      const p3 = toIso(x0, innerW, 0.4);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
-      ctx.lineTo(p3.x, p3.y);
-      ctx.closePath();
-    }
-    ctx.fillStyle = 'rgba(240, 245, 255, 0.22)';
-    ctx.fill();
-
-    // Тёмные впадины волн — единый path
-    ctx.beginPath();
-    for (let c = 0; c < cycles; c += 1) {
-      const xMid = -halfL + c * stepLen + stepLen * 0.48;
-      const x1 = -halfL + (c + 1) * stepLen;
-      const p0 = toIso(xMid, -innerW, 1.6);
-      const p1 = toIso(x1, -innerW, 0.2);
-      const p2 = toIso(x1, innerW, 0.2);
-      const p3 = toIso(xMid, innerW, 1.6);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
-      ctx.lineTo(p3.x, p3.y);
-      ctx.closePath();
-    }
-    ctx.fillStyle = 'rgba(6, 8, 14, 0.40)';
-    ctx.fill();
-
-    // Боковые жёлто-тёмные предупредительные метки на обоих краях гребёнки (2 батча)
-    for (let parity = 0; parity <= 1; parity += 1) {
-      ctx.beginPath();
-      for (let c = parity; c < cycles; c += 2) {
-        const x0 = -halfL + c * stepLen;
-        const x1 = x0 + stepLen;
-        for (const side of [-1, 1] as const) {
-          const yIn = side * innerW;
-          const yOut = side * halfW;
-          const m0 = toIso(x0, yIn, 0.7);
-          const m1 = toIso(x1, yIn, 0.7);
-          const m2 = toIso(x1, yOut, 0.7);
-          const m3 = toIso(x0, yOut, 0.7);
-          ctx.moveTo(m0.x, m0.y);
-          ctx.lineTo(m1.x, m1.y);
-          ctx.lineTo(m2.x, m2.y);
-          ctx.lineTo(m3.x, m3.y);
-          ctx.closePath();
-        }
-      }
-      ctx.fillStyle = parity === 0 ? 'rgba(244, 180, 26, 0.82)' : 'rgba(20, 20, 28, 0.85)';
-      ctx.fill();
-    }
-  }
-
-  /**
-   * Рисует металлические решётчатые трамплины со стрелками и видимым наклоном по оси Z.
+   * Рисует металлические решётчатые трамплины со стрелками и видимым наклоном по оси Z,
+   * учитывая наклон полотна между началом и концом трамплина.
    */
   private renderRamps(
     ctx: CanvasRenderingContext2D,
@@ -1010,19 +1092,21 @@ export class TrackRenderer {
   ): void {
     for (let i = 0; i < this.track.ramps.length; i += 1) {
       const ramp = this.track.ramps[i];
-      const baseZ = this.rampBaseZ[i] ?? 0;
-      const centerIso = world2DToIso(ramp.pos, camera, viewportCenter, baseZ);
+      const ends = this.rampBaseZEnds[i] ?? ([0, 0] as const);
+      const midZ = (ends[0] + ends[1]) * 0.5;
+      const centerIso = world2DToIso(ramp.pos, camera, viewportCenter, midZ);
       if (!isNearViewport(centerIso, width, height)) {
         continue;
       }
-      this.renderSingleRamp(ctx, ramp, baseZ, camera, viewportCenter);
+      this.renderSingleRamp(ctx, ramp, ends[0], ends[1], camera, viewportCenter);
     }
   }
 
   private renderSingleRamp(
     ctx: CanvasRenderingContext2D,
     ramp: TrackRamp,
-    baseZ: number,
+    baseZBack: number,
+    baseZFront: number,
     camera: Vec2,
     viewportCenter: Vec2,
   ): void {
@@ -1031,16 +1115,19 @@ export class TrackRenderer {
     const halfL = ramp.length * 0.5;
     const halfW = ramp.width * 0.5;
 
-    const toIso = (lx: number, ly: number, lz: number): Vec2 =>
-      worldToIso(
+    const toIso = (lx: number, ly: number, lz: number): Vec2 => {
+      const frac = ramp.length > 1e-4 ? (lx + halfL) / ramp.length : 0.5;
+      const localBaseZ = baseZBack + (baseZFront - baseZBack) * frac;
+      return worldToIso(
         {
           x: ramp.pos.x + lx * cosA - ly * sinA,
           y: ramp.pos.y + lx * sinA + ly * cosA,
-          z: baseZ + lz,
+          z: localBaseZ + lz,
         },
         camera,
         viewportCenter,
       );
+    };
 
     // Боковые металлические опоры рампы (треугольники подъёма) и задняя стенка,
     // отсортированные по изометрической глубине для корректного отображения при любом угле трамплина
@@ -1196,8 +1283,9 @@ export class TrackRenderer {
       drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
       drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
     }
-    // Верхняя грань отбойника
-    drawPolygon(ctx, [t0, t1, ot1, ot0], this.theme.barrierTop, '#221e24', 1);
+    // Верхняя грань отбойника с 5-ступенчатой светотенью, подчёркивающей излом бортов на склонах
+    const barrierTopColor = this.barrierTopByShade[this.segmentShadeBuckets[segmentIndex] ?? 2];
+    drawPolygon(ctx, [t0, t1, ot1, ot0], barrierTopColor, '#221e24', 1);
 
     // Стальные шипы, направленные внутрь трассы (знаковая деталь Rock n' Roll Racing)
     if (segmentIndex % 2 === 0) {

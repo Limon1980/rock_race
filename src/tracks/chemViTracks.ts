@@ -51,6 +51,21 @@ export interface PickupBlueprint {
   lateralOffset: number;
 }
 
+export type ElevationFeatureKind = 'plateau_hill' | 'crest_drop' | 'valley' | 'rollers';
+
+export interface ElevationFeature {
+  /** Позиция начала секции в долях длины круга (0.08..0.88 — строго вне зоны старта/финиша). */
+  startProgress: number;
+  /** Протяжённость секции в долях длины круга (например, 0.12..0.28). */
+  lengthProgress: number;
+  /** Тип 3D-рельефа. */
+  kind: ElevationFeatureKind;
+  /** Высота подъёма (положительная) или глубина лощины (положительная величина для valley), в ед. Z. */
+  height: number;
+  /** Число волн (только для kind === 'rollers', обычно 2..3). */
+  waves?: number;
+}
+
 export interface CircuitTrackSpec {
   id: string;
   name: string;
@@ -61,12 +76,132 @@ export interface CircuitTrackSpec {
   waypoints: readonly ControlWaypoint[];
   ramps: readonly RampBlueprint[];
   bumps?: readonly BumpBlueprint[];
+  elevationFeatures?: readonly ElevationFeature[];
   pickups: readonly PickupBlueprint[];
   propPattern?: readonly TrackPropKind[];
 }
 
-const SPLINE_SUBDIVISIONS = 10;
+const BASE_SPEC_SUBDIVISIONS = 10;
+const SPLINE_SUBDIVISIONS = 14;
 const START_GRID_BACK_DISTANCE = 96;
+const START_FLAT_HARD_MARGIN = 0.068;
+const START_FLAT_SOFT_MARGIN = 0.082;
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function smoothstep01(t: number): number {
+  const x = clamp01(t);
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Вычисляет локальную высоту 3D-профиля ElevationFeature в точке u ∈ [0, 1]
+ * с гладкими стыками на краях секции и выразительным переломом на гребне crest_drop.
+ */
+function evalElevationFeature(feature: ElevationFeature, u: number): number {
+  const h = feature.height;
+  if (!Number.isFinite(h) || h === 0) {
+    return 0;
+  }
+
+  if (feature.kind === 'plateau_hill') {
+    if (u <= 0.28) {
+      return h * smoothstep01(u / 0.28);
+    }
+    if (u <= 0.68) {
+      const plateauU = (u - 0.28) / 0.4;
+      const crown = 3.5 * (0.5 - 0.5 * Math.cos(2 * Math.PI * plateauU));
+      return h + crown;
+    }
+    return h * (1 - smoothstep01((u - 0.68) / 0.32));
+  }
+
+  if (feature.kind === 'crest_drop') {
+    if (u <= 0.42) {
+      // Крутой заезд к гребню с сохранением сильного положительного уклона прямо на вершине (f'(1) = 1.0)
+      const t = clamp01(u / 0.42);
+      return h * (t * t * (2.0 - t));
+    }
+    if (u <= 0.72) {
+      // Резкий перелом на вершине (h'(1) = 1.0) и быстрый нырок вниз до -0.28 * height
+      const s = clamp01((u - 0.42) / 0.3);
+      const q = 1 - s;
+      const dropCurve = q * q * (2.0 - q);
+      return -h * 0.28 + h * 1.28 * dropCurve;
+    }
+    // Плавный выход из лощины обратно на нулевой уровень
+    const w = clamp01((u - 0.72) / 0.28);
+    return -h * 0.28 * (1 - smoothstep01(w));
+  }
+
+  if (feature.kind === 'valley') {
+    if (u <= 0.32) {
+      return -h * smoothstep01(u / 0.32);
+    }
+    if (u <= 0.64) {
+      return -h;
+    }
+    return -h * (1 - smoothstep01((u - 0.64) / 0.36));
+  }
+
+  // 'rollers': каскад реальных геометрических волн полотна и бортов
+  const waves = Math.max(1, Math.round(feature.waves ?? 2));
+  const edgeRatio = Math.min(u, 1 - u) / 0.14;
+  const envelope = smoothstep01(edgeRatio);
+  return h * envelope * (0.5 - 0.5 * Math.cos(2 * Math.PI * waves * u));
+}
+
+/**
+ * Применяет декларативные 3D-профили рельефа напрямую к плотной сетке centerline
+ * по нормализованной длине дуги (0..1), оставляя стартово-финишную зону строго на elevation = 0.
+ */
+function applyElevationFeatures(
+  centerline: TrackPoint[],
+  arcLengths: readonly number[],
+  totalLength: number,
+  features: readonly ElevationFeature[],
+): void {
+  if (totalLength <= 1e-6 || features.length === 0) {
+    return;
+  }
+
+  const count = centerline.length;
+  for (let i = 0; i < count; i += 1) {
+    const progress = arcLengths[i] / totalLength;
+
+    // Защитная маска стартово-финишной зоны: первые и последние ~7% круга строго ровные (elevation = 0)
+    let startFlatMask = 1;
+    if (progress <= START_FLAT_HARD_MARGIN || progress >= 1 - START_FLAT_HARD_MARGIN) {
+      startFlatMask = 0;
+    } else if (progress < START_FLAT_SOFT_MARGIN) {
+      startFlatMask = smoothstep01(
+        (progress - START_FLAT_HARD_MARGIN) / (START_FLAT_SOFT_MARGIN - START_FLAT_HARD_MARGIN),
+      );
+    } else if (progress > 1 - START_FLAT_SOFT_MARGIN) {
+      startFlatMask = smoothstep01(
+        (1 - START_FLAT_HARD_MARGIN - progress) / (START_FLAT_SOFT_MARGIN - START_FLAT_HARD_MARGIN),
+      );
+    }
+
+    let z = 0;
+    if (startFlatMask > 0) {
+      for (let f = 0; f < features.length; f += 1) {
+        const feat = features[f];
+        if (!Number.isFinite(feat.lengthProgress) || feat.lengthProgress <= 1e-4) {
+          continue;
+        }
+        const rel = progress - feat.startProgress;
+        if (rel >= 0 && rel <= feat.lengthProgress) {
+          z += evalElevationFeature(feat, rel / feat.lengthProgress);
+        }
+      }
+    }
+
+    centerline[i].elevation = Number.isFinite(z) ? z * startFlatMask : 0;
+  }
+}
 
 /**
  * Линейная интерполяция значения на узловом интервале [ta, tb] с защитой от деления на ноль.
@@ -186,8 +321,30 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
     throw new Error(`Трасса "${spec.name}" нарушает инвариант CW (isTrackClockwise === false)`);
   }
 
-  const ribbon = buildTrackRibbon(centerline);
   const totalNodes = centerline.length;
+
+  // Предвычисление накопленной длины дуги вдоль замкнутого кольца centerline
+  const arcLengths: number[] = new Array(totalNodes + 1);
+  arcLengths[0] = 0;
+  for (let i = 0; i < totalNodes; i += 1) {
+    const curr = centerline[i];
+    const next = centerline[(i + 1) % totalNodes];
+    arcLengths[i + 1] = arcLengths[i] + Math.hypot(next.x - curr.x, next.y - curr.y);
+  }
+  const totalLength = arcLengths[totalNodes];
+
+  // Применяем декларативный 3D-рельеф непосредственно к плотной сетке centerline до построения ленты
+  if (spec.elevationFeatures && spec.elevationFeatures.length > 0) {
+    applyElevationFeatures(centerline, arcLengths, totalLength, spec.elevationFeatures);
+  }
+
+  const ribbon = buildTrackRibbon(centerline);
+
+  // Масштабирование индексов из базовой сетки (10 сегментов/waypoint) на текущую плотность сплайна
+  const scaleSpecIndex = (specNodeIndex: number): number => {
+    const scaled = Math.round(specNodeIndex * (SPLINE_SUBDIVISIONS / BASE_SPEC_SUBDIVISIONS));
+    return ((scaled % totalNodes) + totalNodes) % totalNodes;
+  };
 
   const getNodeAngle = (index: number): number => {
     const node = ribbon[((index % totalNodes) + totalNodes) % totalNodes];
@@ -195,7 +352,7 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   };
 
   const ramps: TrackRamp[] = spec.ramps.map((cfg) => {
-    const idx = ((cfg.nodeIndex % totalNodes) + totalNodes) % totalNodes;
+    const idx = scaleSpecIndex(cfg.nodeIndex);
     const node = ribbon[idx];
     const rawOffset =
       typeof cfg.lateralOffset === 'number' && Number.isFinite(cfg.lateralOffset)
@@ -216,7 +373,7 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   });
 
   const bumps: TrackBumpZone[] = (spec.bumps ?? []).map((cfg) => {
-    const idx = ((cfg.nodeIndex % totalNodes) + totalNodes) % totalNodes;
+    const idx = scaleSpecIndex(cfg.nodeIndex);
     const node = ribbon[idx];
     const rawOffset =
       typeof cfg.lateralOffset === 'number' && Number.isFinite(cfg.lateralOffset)
@@ -241,16 +398,6 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
       cycles,
     };
   });
-
-  // Предвычисление накопленной длины дуги вдоль замкнутого кольца centerline
-  const arcLengths: number[] = new Array(totalNodes + 1);
-  arcLengths[0] = 0;
-  for (let i = 0; i < totalNodes; i += 1) {
-    const curr = centerline[i];
-    const next = centerline[(i + 1) % totalNodes];
-    arcLengths[i + 1] = arcLengths[i] + Math.hypot(next.x - curr.x, next.y - curr.y);
-  }
-  const totalLength = arcLengths[totalNodes];
 
   // 8 равномерно распределённых по длине дуги чекпоинтов вдоль кольца
   const checkpointCount = 8;
@@ -321,7 +468,7 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   }
 
   const pickupSpawns: PickupSpawn[] = spec.pickups.map((p) => {
-    const idx = ((p.nodeIndex % totalNodes) + totalNodes) % totalNodes;
+    const idx = scaleSpecIndex(p.nodeIndex);
     const node = ribbon[idx];
     return {
       id: p.id,
@@ -361,9 +508,9 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   const propPattern: readonly TrackPropKind[] = spec.propPattern ?? planet.propPattern;
   let propCounter = 0;
 
-  for (let i = 0; i < totalNodes; i += 4) {
+  for (let i = 0; i < totalNodes; i += 6) {
     const node = ribbon[i];
-    const side = (i / 4) % 2 === 0 ? -1 : 1;
+    const side = (i / 6) % 2 === 0 ? -1 : 1;
     const extraOffset = 58 + ((i * 17) % 34);
     const worldX = node.center.x + node.rightNormal.x * side * (node.halfWidth + extraOffset);
     const worldY = node.center.y + node.rightNormal.y * side * (node.halfWidth + extraOffset);
@@ -441,9 +588,11 @@ export function createChemViCircuit1(): Track {
       { id: 'chem1-ramp-1', nodeIndex: 62, lateralOffset: 0, length: 130, width: 132, height: 28, launchBoost: 245 },
       { id: 'chem1-ramp-2', nodeIndex: 112, lateralOffset: 42, length: 122, width: 96, height: 26, launchBoost: 230 },
     ],
-    bumps: [
-      { id: 'chem1-bump-1', kind: 'bump', nodeIndex: 36, length: 76, width: 156, amplitude: 7 },
-      { id: 'chem1-wash-1', kind: 'washboard', nodeIndex: 94, length: 165, width: 152, amplitude: 4.5, cycles: 5 },
+    bumps: [],
+    elevationFeatures: [
+      { startProgress: 0.11, lengthProgress: 0.27, kind: 'plateau_hill', height: 78 },
+      { startProgress: 0.48, lengthProgress: 0.23, kind: 'crest_drop', height: 72 },
+      { startProgress: 0.74, lengthProgress: 0.18, kind: 'plateau_hill', height: 66 },
     ],
     pickups: [
       { id: 'chem1-money-1', kind: 'money', nodeIndex: 16, lateralOffset: -36 },
@@ -498,9 +647,11 @@ export function createChemViCircuit2(): Track {
       { id: 'chem2-ramp-2', nodeIndex: 120, lateralOffset: 0, length: 136, width: 136, height: 32, launchBoost: 270 },
       { id: 'chem2-ramp-3', nodeIndex: 156, lateralOffset: 40, length: 122, width: 96, height: 27, launchBoost: 240 },
     ],
-    bumps: [
-      { id: 'chem2-bump-1', kind: 'bump', nodeIndex: 82, length: 74, width: 148, amplitude: 7 },
-      { id: 'chem2-wash-1', kind: 'washboard', nodeIndex: 172, length: 170, width: 160, amplitude: 4.5, cycles: 5 },
+    bumps: [],
+    elevationFeatures: [
+      { startProgress: 0.10, lengthProgress: 0.26, kind: 'plateau_hill', height: 84 },
+      { startProgress: 0.38, lengthProgress: 0.19, kind: 'valley', height: 52 },
+      { startProgress: 0.59, lengthProgress: 0.20, kind: 'crest_drop', height: 74 },
     ],
     pickups: [
       { id: 'chem2-money-1', kind: 'money', nodeIndex: 34, lateralOffset: 54 },

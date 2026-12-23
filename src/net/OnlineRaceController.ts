@@ -168,6 +168,7 @@ export class OnlineRaceController {
       countdownTimer: 3.0,
       announcer: null,
       cameraPos: { x: localCar.pos.x, y: localCar.pos.y },
+      cameraZ: localCar.groundZ * 0.75,
       screenShake: 0,
       isPaused: false,
       finishDelayTimer: null,
