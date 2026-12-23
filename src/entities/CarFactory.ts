@@ -5,11 +5,19 @@ import type {
   CarColorId,
   CarStats,
   DifficultyLevel,
+  GarageUpgrades,
   HeroId,
   PlayerProfile,
   Track,
 } from '../types/index.ts';
-import { getCarCatalogEntry, getDifficultyPreset } from '../core/GameData.ts';
+import {
+  getCarCatalogEntry,
+  getDifficultyPreset,
+  PLANET_CAR_ORDER,
+  UPGRADE_MAX_LEVEL,
+  UPGRADE_MIN_LEVEL,
+} from '../core/GameData.ts';
+import { calculateCarStats } from '../core/StatCalculator.ts';
 import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
 
 export interface CarColorPalette {
@@ -96,13 +104,6 @@ const HERO_DISPLAY_NAMES: Record<HeroId, string> = {
   cyberhawk: 'CYBERHAWK',
 };
 
-const ALL_CAR_CLASSES: readonly CarClassId[] = [
-  'dirt_devil',
-  'marauder',
-  'battle_trak',
-  'air_blade',
-];
-
 const ALL_CAR_COLORS: readonly CarColorId[] = [
   'red',
   'blue',
@@ -117,6 +118,146 @@ const ALL_HERO_IDS: readonly HeroId[] = [
   'katarina',
   'cyberhawk',
 ];
+
+const BOT_SLOT_SPEED_OFFSETS: readonly [number, number, number] = [0.02, 0, -0.02];
+
+type UpgradeTuple = readonly [number, number, number, number];
+
+/**
+ * Таблицы карьерной прокачки узлов [engine, tires, suspension, armor]
+ * по сложности, номеру гонки на планете (0..3) и роли бота (0 = лидер, 1 = середняк, 2 = аутсайдер).
+ */
+const BOT_UPGRADE_TABLES: Record<
+  DifficultyLevel,
+  readonly [
+    readonly [UpgradeTuple, UpgradeTuple, UpgradeTuple],
+    readonly [UpgradeTuple, UpgradeTuple, UpgradeTuple],
+    readonly [UpgradeTuple, UpgradeTuple, UpgradeTuple],
+    readonly [UpgradeTuple, UpgradeTuple, UpgradeTuple],
+  ]
+> = {
+  easy: [
+    [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]],
+    [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]],
+    [[2, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]],
+    [[2, 2, 1, 1], [2, 1, 1, 1], [1, 1, 1, 1]],
+  ],
+  normal: [
+    [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]],
+    [[2, 2, 1, 1], [2, 1, 1, 1], [1, 1, 1, 1]],
+    [[2, 2, 2, 2], [2, 2, 1, 1], [2, 1, 1, 1]],
+    [[3, 3, 2, 2], [3, 2, 2, 1], [2, 2, 1, 1]],
+  ],
+  hard: [
+    [[2, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]],
+    [[2, 2, 2, 2], [2, 2, 1, 1], [2, 1, 1, 1]],
+    [[3, 3, 2, 2], [3, 2, 2, 2], [2, 2, 2, 1]],
+    [[4, 4, 3, 3], [3, 3, 3, 2], [3, 3, 2, 2]],
+  ],
+};
+
+export interface BotCareerLoadout {
+  classId: CarClassId;
+  upgrades: GarageUpgrades;
+}
+
+function clampCareerIndex(value: number): 0 | 1 | 2 | 3 {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(3, Math.round(value))) as 0 | 1 | 2 | 3;
+}
+
+function clampUpgradeLevel(level: number): number {
+  return Math.max(UPGRADE_MIN_LEVEL, Math.min(UPGRADE_MAX_LEVEL, Math.round(level)));
+}
+
+/**
+ * Детерминированно подбирает класс машины и уровни апгрейдов (1..5) для ИИ-бота
+ * в соответствии с текущей планетой (0..3), номером гонки на планете (0..3),
+ * сложностью карьеры и ролью бота (0 = лидер/ас, 1 = середняк, 2 = аутсайдер).
+ */
+export function buildBotCareerLoadout(
+  botSlot: 0 | 1 | 2,
+  planetIndex: number,
+  raceIndex: number,
+  difficulty: DifficultyLevel,
+): BotCareerLoadout {
+  const planet = clampCareerIndex(planetIndex);
+  const race = clampCareerIndex(raceIndex);
+
+  let classId: CarClassId = PLANET_CAR_ORDER[planet] ?? 'dirt_devil';
+  let isEarlyNextPlanetCar = false;
+  let isPreviousPlanetCar = false;
+
+  if (planet === 1) {
+    // DRAKONIS: в 1-й гонке на EASY аутсайдер ещё доезжает на прокачанном Dirt Devil;
+    // в финале планеты на HARD лидер может досрочно пересесть на стоковый Battle Trak
+    if (race === 0 && difficulty === 'easy' && botSlot === 2) {
+      classId = 'dirt_devil';
+      isPreviousPlanetCar = true;
+    } else if (race === 3 && difficulty === 'hard' && botSlot === 0) {
+      classId = 'battle_trak';
+      isEarlyNextPlanetCar = true;
+    }
+  } else if (planet === 2) {
+    // NHO (лёд): в 1-й гонке на EASY аутсайдер ещё на Marauder;
+    // к концу планеты на NORMAL (гонка 4) и HARD (гонки 3-4) лидер пересаживается на стоковый Air Blade
+    if (race === 0 && difficulty === 'easy' && botSlot === 2) {
+      classId = 'marauder';
+      isPreviousPlanetCar = true;
+    } else if (
+      botSlot === 0 &&
+      ((difficulty === 'normal' && race === 3) || (difficulty === 'hard' && race >= 2))
+    ) {
+      classId = 'air_blade';
+      isEarlyNextPlanetCar = true;
+    }
+  } else if (planet === 3) {
+    // INFERNO: в 1-й гонке на EASY/NORMAL аутсайдер ещё на прокачанном Battle Trak
+    if (race === 0 && (difficulty === 'easy' || difficulty === 'normal') && botSlot === 2) {
+      classId = 'battle_trak';
+      isPreviousPlanetCar = true;
+    }
+  }
+
+  // Если бот только что досрочно купил машину следующей планеты — её узлы стоковые (1/1/1/1)
+  if (isEarlyNextPlanetCar) {
+    return {
+      classId,
+      upgrades: { engine: 1, tires: 1, suspension: 1, armor: 1 },
+    };
+  }
+
+  // Если аутсайдер остался на машине предыдущей планеты — она уже хорошо прокачана (3/3/2/2)
+  if (isPreviousPlanetCar) {
+    return {
+      classId,
+      upgrades: { engine: 3, tires: 3, suspension: 2, armor: 2 },
+    };
+  }
+
+  const baseTuple = BOT_UPGRADE_TABLES[difficulty][race][botSlot];
+  let [engine, tires, suspension, armor] = baseTuple;
+
+  // На EASY в гонке 2 на планетах 3-4 лидер получает +1 к двигателю (2/1/1/1)
+  if (difficulty === 'easy' && race === 1 && botSlot === 0 && planet >= 2) {
+    engine = 2;
+  }
+
+  // На финальной планете INFERNO в гонках 2..4 добавляем +1 к апгрейдам (clamp <= 5)
+  const infernoBonus = planet === 3 && race >= 1 ? 1 : 0;
+
+  return {
+    classId,
+    upgrades: {
+      engine: clampUpgradeLevel(engine + infernoBonus),
+      tires: clampUpgradeLevel(tires + infernoBonus),
+      suspension: clampUpgradeLevel(suspension + infernoBonus),
+      armor: clampUpgradeLevel(armor + infernoBonus),
+    },
+  };
+}
 
 export interface CreateCarOptions {
   id?: string;
@@ -149,13 +290,13 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
   const gripScale = options.gripScale ?? 1;
 
   const baseStats = options.statsOverride ?? CAR_CLASS_STATS[classId];
-  const stats: CarStats = options.statsOverride
-    ? { ...options.statsOverride }
-    : {
+  const hasScale = scale !== 1 || gripScale !== 1;
+  const stats: CarStats = hasScale
+    ? {
         maxSpeed: Math.round(baseStats.maxSpeed * scale),
         acceleration: Math.round(baseStats.acceleration * scale),
-        turnRate: baseStats.turnRate * gripScale,
-        lateralGrip: baseStats.lateralGrip * gripScale,
+        turnRate: Number((baseStats.turnRate * gripScale).toFixed(3)),
+        lateralGrip: Number((baseStats.lateralGrip * gripScale).toFixed(3)),
         jumpImpulse: baseStats.jumpImpulse,
         maxHp: baseStats.maxHp,
         mass: baseStats.mass,
@@ -164,7 +305,8 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
         rampBoostMultiplier: baseStats.rampBoostMultiplier ?? 1,
         hoverSmoothness: baseStats.hoverSmoothness ?? 0,
         turnSpeedRetention: baseStats.turnSpeedRetention ?? 0,
-      };
+      }
+    : { ...baseStats };
 
   const ammo: CarAmmo = {
     missiles: Math.max(BASE_RACE_AMMO.missiles, options.ammo?.missiles ?? BASE_RACE_AMMO.missiles),
@@ -226,21 +368,21 @@ export function createPlayerCar(track: Track, options: CreateCarOptions = {}): C
 
 /**
  * Создаёт полный состав заезда из 4 машин (1 игрок + 3 ИИ-бота) на стартовой решётке.
- * Все 4 участника имеют разные силуэты (классы машин), цвета и имена пилотов.
+ * Все 4 участника гарантированно имеют разные цвета окраски и имена пилотов,
+ * а классы машин и апгрейды ботов следуют честной карьерной прогрессии планеты и сложности.
  */
 export function createRaceCars(
   track: Track,
   profile: PlayerProfile,
   playerStatsOverride?: CarStats,
   playerAmmoOverride?: CarAmmo,
-  botSkill?: number,
+  _botSkill?: number,
   difficulty?: DifficultyLevel,
 ): Car[] {
   const playerClass = profile.activeCar;
   const playerColor = profile.carColor;
   const playerHero = profile.heroId;
 
-  const botClasses = ALL_CAR_CLASSES.filter((cls) => cls !== playerClass);
   const botColors = ALL_CAR_COLORS.filter((clr) => clr !== playerColor);
   const botHeroes = ALL_HERO_IDS.filter((hero) => hero !== playerHero);
 
@@ -265,27 +407,10 @@ export function createRaceCars(
     statsOverride: playerStatsOverride,
   });
 
-  // Честное масштабирование темпа и сцепления ботов с 1-й планеты по выбранному пресету сложности
+  // Карьерная прогрессия классов, апгрейдов и честных множителей сложности (без лишнего planetBonus)
   const preset = getDifficultyPreset(difficulty ?? profile.difficulty);
-  const effectiveSkill =
-    typeof botSkill === 'number' && Number.isFinite(botSkill)
-      ? botSkill
-      : profile.progress.division === 'A'
-        ? 0.95
-        : 0.7;
-  // Прогресс планеты: 0.0 на CHEM VI (effectiveSkill = 0.70) → 1.0 на INFERNO (effectiveSkill = 1.05)
-  const planetProgress = Math.max(0, Math.min(1, (effectiveSkill - 0.7) / 0.35));
-  const planetBonus =
-    preset.id === 'hard' ? 0.1 : preset.id === 'easy' ? 0.08 : 0.09;
-  const baseBotSpeedScale = Math.max(
-    0.8,
-    Math.min(1.18, preset.botSpeedScale + planetProgress * planetBonus),
-  );
-  const botScales = [
-    Math.min(1.18, baseBotSpeedScale + 0.025),
-    baseBotSpeedScale,
-    Math.max(0.8, baseBotSpeedScale - 0.025),
-  ];
+  const planetIndex = clampCareerIndex(profile.progress.planetIndex);
+  const raceIndex = clampCareerIndex(profile.progress.racesRun);
 
   // Стартовый боезапас ботов: на HARD расширенный (+1 ракета, +1 мина, +1 нитро, +1 прыжок)
   const botAmmo: CarAmmo =
@@ -293,19 +418,29 @@ export function createRaceCars(
       ? { missiles: 4, mines: 3, nitro: 3, jumps: 3 }
       : { ...BASE_RACE_AMMO };
 
-  const bots: Car[] = [0, 1, 2].map((idx) =>
-    createCar(track, {
-      id: `bot-${idx + 1}`,
+  const botSlots: readonly (0 | 1 | 2)[] = [0, 1, 2];
+  const bots: Car[] = botSlots.map((slot) => {
+    const loadout = buildBotCareerLoadout(slot, planetIndex, raceIndex, preset.id);
+    // Передаём heroId = undefined, чтобы сила бота прозрачно определялась классом, апгрейдами и сложностью
+    const botBaseStats = calculateCarStats(loadout.classId, loadout.upgrades);
+    const botSpeedScale = Math.max(
+      0.75,
+      Math.min(1.2, preset.botSpeedScale + BOT_SLOT_SPEED_OFFSETS[slot]),
+    );
+
+    return createCar(track, {
+      id: `bot-${slot + 1}`,
       isPlayer: false,
-      heroId: botHeroes[idx % botHeroes.length],
-      classId: botClasses[idx % botClasses.length],
-      color: botColors[idx % botColors.length],
-      gridIndex: shuffledGridIndices[idx + 1],
+      heroId: botHeroes[slot % botHeroes.length],
+      classId: loadout.classId,
+      color: botColors[slot % botColors.length],
+      gridIndex: shuffledGridIndices[slot + 1],
       ammo: botAmmo,
-      statScale: botScales[idx],
+      statsOverride: botBaseStats,
+      statScale: botSpeedScale,
       gripScale: preset.botGripScale,
-    }),
-  );
+    });
+  });
 
   // Игрок всегда первый в массиве для удобного доступа (cars[0])
   return [playerCar, ...bots];

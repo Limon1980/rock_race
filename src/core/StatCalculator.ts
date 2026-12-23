@@ -1,6 +1,9 @@
 import type {
   CarAmmo,
+  CarClassId,
   CarStats,
+  GarageUpgrades,
+  HeroId,
   PlayerProfile,
   RaceResultEntry,
 } from '../types/index.ts';
@@ -23,18 +26,16 @@ function clampLevel(level: number): number {
 }
 
 /**
- * Рассчитывает итоговые физические характеристики машины игрока
- * с учётом класса машины, уровней апгрейдов в гараже (1..5) и пассивных бонусов героя.
+ * Универсальный расчёт физических характеристик любой машины (игрока или ИИ-бота)
+ * на основе класса машины, уровней апгрейдов (1..5) и опциональных пассивных бонусов пилота.
  */
-export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
-  const carEntry = getCarCatalogEntry(profile.activeCar);
-  const hero = getHeroDefinition(profile.heroId);
-  const upgrades = profile.upgradesByCar[profile.activeCar] ?? {
-    engine: UPGRADE_MIN_LEVEL,
-    tires: UPGRADE_MIN_LEVEL,
-    suspension: UPGRADE_MIN_LEVEL,
-    armor: UPGRADE_MIN_LEVEL,
-  };
+export function calculateCarStats(
+  classId: CarClassId,
+  upgrades: GarageUpgrades,
+  heroId?: HeroId,
+): CarStats {
+  const carEntry = getCarCatalogEntry(classId);
+  const heroBonuses = heroId ? getHeroDefinition(heroId).bonuses : null;
 
   const engineSteps = clampLevel(upgrades.engine) - UPGRADE_MIN_LEVEL;
   const tiresSteps = clampLevel(upgrades.tires) - UPGRADE_MIN_LEVEL;
@@ -46,20 +47,20 @@ export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
   const maxSpeed = Math.round(
     base.maxSpeed +
       engineSteps * (UPGRADE_CONFIG.engine.bonusesPerLevel.maxSpeed ?? 0) +
-      hero.bonuses.topSpeed * HERO_BONUS_DELTAS.topSpeed,
+      (heroBonuses ? heroBonuses.topSpeed * HERO_BONUS_DELTAS.topSpeed : 0),
   );
 
   const acceleration = Math.round(
     base.acceleration +
       engineSteps * (UPGRADE_CONFIG.engine.bonusesPerLevel.acceleration ?? 0) +
-      hero.bonuses.acceleration * HERO_BONUS_DELTAS.acceleration,
+      (heroBonuses ? heroBonuses.acceleration * HERO_BONUS_DELTAS.acceleration : 0),
   );
 
   const turnRate = Number(
     (
       base.turnRate +
       tiresSteps * (UPGRADE_CONFIG.tires.bonusesPerLevel.turnRate ?? 0) +
-      hero.bonuses.cornering * HERO_BONUS_DELTAS.corneringTurn
+      (heroBonuses ? heroBonuses.cornering * HERO_BONUS_DELTAS.corneringTurn : 0)
     ).toFixed(3),
   );
 
@@ -67,27 +68,27 @@ export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
     (
       base.lateralGrip +
       tiresSteps * (UPGRADE_CONFIG.tires.bonusesPerLevel.lateralGrip ?? 0) +
-      hero.bonuses.cornering * HERO_BONUS_DELTAS.corneringGrip
+      (heroBonuses ? heroBonuses.cornering * HERO_BONUS_DELTAS.corneringGrip : 0)
     ).toFixed(3),
   );
 
   const jumpImpulse = Math.round(
     base.jumpImpulse +
       suspensionSteps * (UPGRADE_CONFIG.suspension.bonusesPerLevel.jumpImpulse ?? 0) +
-      hero.bonuses.jumping * HERO_BONUS_DELTAS.jumping,
+      (heroBonuses ? heroBonuses.jumping * HERO_BONUS_DELTAS.jumping : 0),
   );
 
   // Гашение ударов кочек и гребёнки (0.00 на 1-м ур. SPRINGS -> 0.64 на 5-м + 0.08 бонус героя jumping, clamp 0..0.65)
   const rawBumpDamping =
     (base.bumpDamping ?? 0) +
     suspensionSteps * (UPGRADE_CONFIG.suspension.bonusesPerLevel.bumpDamping ?? 0) +
-    hero.bonuses.jumping * HERO_BONUS_DELTAS.jumpingBumpDamping;
+    (heroBonuses ? heroBonuses.jumping * HERO_BONUS_DELTAS.jumpingBumpDamping : 0);
   const bumpDamping = Number(Math.max(0, Math.min(0.65, rawBumpDamping)).toFixed(3));
 
   const maxHp = Math.round(
     base.maxHp +
       armorSteps * (UPGRADE_CONFIG.armor.bonusesPerLevel.maxHp ?? 0) +
-      hero.bonuses.armor * HERO_BONUS_DELTAS.armorHp,
+      (heroBonuses ? heroBonuses.armor * HERO_BONUS_DELTAS.armorHp : 0),
   );
 
   return {
@@ -104,6 +105,20 @@ export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
     hoverSmoothness: base.hoverSmoothness ?? 0,
     turnSpeedRetention: base.turnSpeedRetention ?? 0,
   };
+}
+
+/**
+ * Рассчитывает итоговые физические характеристики машины игрока
+ * с учётом класса машины, уровней апгрейдов в гараже (1..5) и пассивных бонусов героя.
+ */
+export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
+  const upgrades = profile.upgradesByCar[profile.activeCar] ?? {
+    engine: UPGRADE_MIN_LEVEL,
+    tires: UPGRADE_MIN_LEVEL,
+    suspension: UPGRADE_MIN_LEVEL,
+    armor: UPGRADE_MIN_LEVEL,
+  };
+  return calculateCarStats(profile.activeCar, upgrades, profile.heroId);
 }
 
 /**

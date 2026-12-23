@@ -45,7 +45,8 @@
 │   ├── task-21c-smooth-camera-render-batching-and-online-sync-done.md # DONE (возврат батчинга в TrackRenderer <60 draw calls, стабильная камера без качки, O(1) проекция и серверное время интерполяции в онлайне)
 │   ├── task-22-planet-car-progression-and-traits-done.md # DONE (привязка 4 планет к 4 классам машин, iceGrip/rampBoost/hoverSmoothness/turnSpeedRetention, бейджи в гараже и перебаланс цен $0/$14k/$26k/$42k)
 │   ├── task-23-difficulty-levels-and-smart-bots-done.md # DONE (меню сложности EASY/NORMAL/HARD, сохранение в localStorage/MySQL, объезд/перепрыгивание мин, мягкий rubberbanding, +25% наград на HARD)
-│   ├── task-23b-hard-bot-pace-rebalance.md         # TODO (ребаланс темпа ботов: аркадное прохождение поворотов без лишнего торможения, дистанционный lookAhead и честный темп HARD на 1-й планете)
+│   ├── task-23b-hard-bot-pace-rebalance-done.md    # DONE (ребаланс прохождения поворотов ботами, дистанционный lookAhead и пиковая локальная кривизна)
+│   ├── task-23c-bot-career-progression-and-balance.md # TODO (постепенная карьерная прогрессия машин и апгрейдов ботов по планетам 1..4 и гонкам 1..4, привязка к классу планеты и сложности EASY/NORMAL/HARD)
 │   └── task-24-figure8-overpass-tracks.md          # TODO (трассы-восьмёрки Figure-8 с разноуровневым мостом-эстакадой, тенью моста, 2-слойным Z-порядком и безопасной физикой/ИИ)
 ├── public/
 │   └── audio/

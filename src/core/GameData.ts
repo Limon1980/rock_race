@@ -204,6 +204,16 @@ export const CAR_CATALOG: readonly CarCatalogEntry[] = [
 
 export const ALL_CAR_CLASSES: readonly CarClassId[] = CAR_CATALOG.map((car) => car.id);
 
+/**
+ * Порядок классов машин по планетам карьеры (0: CHEM VI → 1: DRAKONIS → 2: NHO → 3: INFERNO).
+ */
+export const PLANET_CAR_ORDER: readonly CarClassId[] = [
+  'dirt_devil',
+  'marauder',
+  'battle_trak',
+  'air_blade',
+];
+
 export const ALL_CAR_COLORS: readonly CarColorId[] = [
   'red',
   'blue',
@@ -445,8 +455,8 @@ export const DIFFICULTY_CONFIG: Record<DifficultyLevel, DifficultyPreset> = {
     label: 'EASY',
     description: 'RELAXED BOTS • STANDARD REWARDS',
     accentColor: '#4ade80',
-    botSpeedScale: 0.83,
-    botGripScale: 0.92,
+    botSpeedScale: 0.86,
+    botGripScale: 0.94,
     corneringPrecision: 0.78,
     weaponAggression: 0.60,
     mineReaction: 'low',
@@ -459,7 +469,7 @@ export const DIFFICULTY_CONFIG: Record<DifficultyLevel, DifficultyPreset> = {
     label: 'NORMAL',
     description: 'BALANCED CHALLENGE • STANDARD REWARDS',
     accentColor: '#fbbf24',
-    botSpeedScale: 0.94,
+    botSpeedScale: 0.96,
     botGripScale: 1.00,
     corneringPrecision: 0.96,
     weaponAggression: 1.00,
@@ -473,8 +483,8 @@ export const DIFFICULTY_CONFIG: Record<DifficultyLevel, DifficultyPreset> = {
     label: 'HARD',
     description: 'SMART AGGRESSIVE BOTS • +25% $ & SCORE',
     accentColor: '#f87171',
-    botSpeedScale: 1.04,
-    botGripScale: 1.14,
+    botSpeedScale: 1.03,
+    botGripScale: 1.08,
     corneringPrecision: 1.15,
     weaponAggression: 1.45,
     mineReaction: 'evade_or_jump',

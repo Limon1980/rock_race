@@ -2,6 +2,7 @@ import type {
   CarClassId,
   CarColorId,
   CarStats,
+  GarageUpgrades,
   HeroId,
   OnlineRaceInit,
   PlayerProfile,
@@ -13,10 +14,10 @@ import type {
 import {
   ALL_CAR_COLORS,
   ALL_HERO_IDS,
-  CAR_CATALOG,
-  getCarCatalogEntry,
+  getDifficultyPreset,
+  PLANET_CAR_ORDER,
 } from '../../../src/core/GameData.ts';
-import { calculatePlayerCarStats } from '../../../src/core/StatCalculator.ts';
+import { calculateCarStats, calculatePlayerCarStats } from '../../../src/core/StatCalculator.ts';
 import { getPlanetByIndex } from '../../../src/tracks/planets.ts';
 import { getTracksForPlanet, TRACK_CATALOG } from '../../../src/tracks/trackCatalog.ts';
 import type { RoomRaceEngine } from '../game/RoomRaceEngine.ts';
@@ -76,28 +77,27 @@ function clampIndex03(value: number | undefined): 0 | 1 | 2 | 3 {
   return rounded as 0 | 1 | 2 | 3;
 }
 
-function buildBotStats(classId: CarClassId, botSkill: number): CarStats {
-  const base = getCarCatalogEntry(classId).baseStats;
-  const clampedSkill = Math.max(0.65, Math.min(1.15, botSkill));
-  // Плавное масштабирование характеристик ИИ-бота под сложность планеты
-  const paceScale = 0.88 + (clampedSkill - 0.7) * 0.34;
-  // Мягкая настройка подвески ботов в зависимости от планеты (от 0.08 на CHEM VI до 0.44 на INFERNO)
-  const bumpDamping = Number(
-    Math.max(0, Math.min(0.65, (base.bumpDamping ?? 0) + 0.08 + (clampedSkill - 0.7) * 1.0)).toFixed(3),
-  );
+const ONLINE_BOT_UPGRADES: GarageUpgrades = {
+  engine: 2,
+  tires: 2,
+  suspension: 2,
+  armor: 2,
+};
+
+const ONLINE_BOT_SPEED_OFFSETS: readonly [number, number, number] = [0.02, 0, -0.02];
+
+function buildOnlineBotStats(classId: CarClassId, botIndex: number): CarStats {
+  const base = calculateCarStats(classId, ONLINE_BOT_UPGRADES);
+  const normalPreset = getDifficultyPreset('normal');
+  const offset = ONLINE_BOT_SPEED_OFFSETS[botIndex % ONLINE_BOT_SPEED_OFFSETS.length] ?? 0;
+  const paceScale = Math.max(0.8, Math.min(1.15, normalPreset.botSpeedScale + offset));
+  const gripScale = normalPreset.botGripScale;
   return {
+    ...base,
     maxSpeed: Math.round(base.maxSpeed * paceScale),
     acceleration: Math.round(base.acceleration * paceScale),
-    turnRate: Number((base.turnRate * (0.94 + (clampedSkill - 0.7) * 0.14)).toFixed(3)),
-    lateralGrip: Number((base.lateralGrip * (0.95 + (clampedSkill - 0.7) * 0.12)).toFixed(3)),
-    jumpImpulse: base.jumpImpulse,
-    maxHp: base.maxHp,
-    mass: base.mass,
-    bumpDamping,
-    iceGripBonus: base.iceGripBonus ?? 0,
-    rampBoostMultiplier: base.rampBoostMultiplier ?? 1,
-    hoverSmoothness: base.hoverSmoothness ?? 0,
-    turnSpeedRetention: base.turnSpeedRetention ?? 0,
+    turnRate: Number((base.turnRate * gripScale).toFixed(3)),
+    lateralGrip: Number((base.lateralGrip * gripScale).toFixed(3)),
   };
 }
 
@@ -365,26 +365,23 @@ export class Room {
       }
     }
 
-    const planet = getPlanetByIndex(this.planetIndex);
+    const planetClass: CarClassId = PLANET_CAR_ORDER[this.planetIndex] ?? 'dirt_devil';
     const usedHeroes = new Set<HeroId>();
-    const usedClasses = new Set<CarClassId>();
     const usedColors = new Set<CarColorId>();
 
     for (const slot of this.slots) {
       if (slot !== null) {
         usedHeroes.add(slot.heroId);
-        usedClasses.add(slot.activeCar);
         usedColors.add(slot.carColor);
       }
     }
 
     const availableHeroes = ALL_HERO_IDS.filter((h) => !usedHeroes.has(h));
-    const availableClasses = CAR_CATALOG.map((c) => c.id).filter((c) => !usedClasses.has(c));
     const availableColors = ALL_CAR_COLORS.filter((c) => !usedColors.has(c));
 
     let botHeroCursor = 0;
-    let botClassCursor = 0;
     let botColorCursor = 0;
+    let botIndex = 0;
 
     const roster: OnlineRaceInit['cars'] = [];
     this.botSlotsByIndex.clear();
@@ -418,17 +415,15 @@ export class Room {
           ALL_HERO_IDS[botHeroCursor % ALL_HERO_IDS.length];
         botHeroCursor += 1;
 
-        const classId =
-          availableClasses[botClassCursor] ??
-          CAR_CATALOG[botClassCursor % CAR_CATALOG.length].id;
-        botClassCursor += 1;
+        const classId = planetClass;
 
         const color =
           availableColors[botColorCursor] ??
           ALL_CAR_COLORS[botColorCursor % ALL_CAR_COLORS.length];
         botColorCursor += 1;
 
-        const stats = buildBotStats(classId, planet.botSkill);
+        const stats = buildOnlineBotStats(classId, botIndex);
+        botIndex += 1;
         const botId = `bot-${slotIndex}`;
         const botName = BOT_NAMES_BY_HERO[heroId];
 
