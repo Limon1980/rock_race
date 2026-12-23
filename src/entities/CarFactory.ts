@@ -265,7 +265,7 @@ export function createRaceCars(
     statsOverride: playerStatsOverride,
   });
 
-  // Плавное масштабирование темпа и сцепления ботов по сложности планеты и выбранному пресету сложности
+  // Честное масштабирование темпа и сцепления ботов с 1-й планеты по выбранному пресету сложности
   const preset = getDifficultyPreset(difficulty ?? profile.difficulty);
   const effectiveSkill =
     typeof botSkill === 'number' && Number.isFinite(botSkill)
@@ -273,9 +273,25 @@ export function createRaceCars(
       : profile.progress.division === 'A'
         ? 0.95
         : 0.7;
-  const planetFactor = 0.9 + (effectiveSkill - 0.7) * 0.34;
-  const baseBotSpeedScale = Math.max(0.76, Math.min(1.14, preset.botSpeedScale * planetFactor));
-  const botScales = [baseBotSpeedScale + 0.02, baseBotSpeedScale, baseBotSpeedScale - 0.02];
+  // Прогресс планеты: 0.0 на CHEM VI (effectiveSkill = 0.70) → 1.0 на INFERNO (effectiveSkill = 1.05)
+  const planetProgress = Math.max(0, Math.min(1, (effectiveSkill - 0.7) / 0.35));
+  const planetBonus =
+    preset.id === 'hard' ? 0.1 : preset.id === 'easy' ? 0.08 : 0.09;
+  const baseBotSpeedScale = Math.max(
+    0.8,
+    Math.min(1.18, preset.botSpeedScale + planetProgress * planetBonus),
+  );
+  const botScales = [
+    Math.min(1.18, baseBotSpeedScale + 0.025),
+    baseBotSpeedScale,
+    Math.max(0.8, baseBotSpeedScale - 0.025),
+  ];
+
+  // Стартовый боезапас ботов: на HARD расширенный (+1 ракета, +1 мина, +1 нитро, +1 прыжок)
+  const botAmmo: CarAmmo =
+    preset.id === 'hard'
+      ? { missiles: 4, mines: 3, nitro: 3, jumps: 3 }
+      : { ...BASE_RACE_AMMO };
 
   const bots: Car[] = [0, 1, 2].map((idx) =>
     createCar(track, {
@@ -285,6 +301,7 @@ export function createRaceCars(
       classId: botClasses[idx % botClasses.length],
       color: botColors[idx % botColors.length],
       gridIndex: shuffledGridIndices[idx + 1],
+      ammo: botAmmo,
       statScale: botScales[idx],
       gripScale: preset.botGripScale,
     }),

@@ -139,33 +139,54 @@ function sampleCenterlineAt(
 }
 
 /**
- * Оценивает суммарную (по модулю) и знаковую кривизну трассы на горизонте [startOffset..endOffset] узлов.
- * Знак signedCurvature совпадает с направлением rightNormal: >0 — поворот вправо, <0 — поворот влево.
+ * Оценивает пиковую локальную кривизну трассы на скользящем окне из windowSize узлов
+ * в пределах горизонта [startOffset..endOffset] узлов впереди.
+ * Такой подход отличает плавную длинную дугу (которую проходят на полном газу в дрифте)
+ * от настоящей острой шпильки с резким разворотом на коротком участке.
+ * Знак peakSigned совпадает с направлением rightNormal: >0 — поворот вправо, <0 — влево.
  */
-function computeUpcomingCurvature(
+function computePeakWindowCurvature(
   track: Track,
   baseIndex: number,
   startOffset: number,
   endOffset: number,
-): { absCurvature: number; signedCurvature: number } {
-  let cumulativeAbs = 0;
-  let cumulativeSigned = 0;
+  windowSize: number,
+): { peakAbs: number; peakSigned: number } {
+  const count = endOffset - startOffset + 1;
+  if (count <= 0) {
+    return { peakAbs: 0, peakSigned: 0 };
+  }
+
+  const deltas: number[] = new Array<number>(count);
   const prevTangent = getCenterlineTangent(track, baseIndex + startOffset - 1);
   let prevAngle = Math.atan2(prevTangent.y, prevTangent.x);
 
-  for (let offset = startOffset; offset <= endOffset; offset += 1) {
-    const currTangent = getCenterlineTangent(track, baseIndex + offset);
+  for (let i = 0; i < count; i += 1) {
+    const currTangent = getCenterlineTangent(track, baseIndex + startOffset + i);
     const currAngle = Math.atan2(currTangent.y, currTangent.x);
-    const delta = normalizeAngle(currAngle - prevAngle);
-    cumulativeAbs += Math.abs(delta);
-    cumulativeSigned += delta;
+    deltas[i] = normalizeAngle(currAngle - prevAngle);
     prevAngle = currAngle;
   }
 
-  return {
-    absCurvature: cumulativeAbs,
-    signedCurvature: cumulativeSigned,
-  };
+  const win = Math.max(1, Math.min(windowSize, count));
+  let peakAbs = 0;
+  let peakSigned = 0;
+
+  for (let start = 0; start <= count - win; start += 1) {
+    let winAbs = 0;
+    let winSigned = 0;
+    for (let k = 0; k < win; k += 1) {
+      const d = deltas[start + k];
+      winAbs += Math.abs(d);
+      winSigned += d;
+    }
+    if (winAbs > peakAbs) {
+      peakAbs = winAbs;
+      peakSigned = winSigned;
+    }
+  }
+
+  return { peakAbs, peakSigned };
 }
 
 /**
@@ -215,8 +236,11 @@ export class BotAIController {
       return 1.0;
     }
 
-    if (gap > 1.8 && this.preset.rubberbandMaxBoost > 0) {
-      const t = smoothstep((gap - 1.8) / 2.7);
+    // На HARD мягкое подтягивание отстающих начинается раньше (с 1.0 чекпоинта, выход на +8% к 3.2)
+    const boostStartGap = this.preset.id === 'hard' ? 1.0 : 1.8;
+    const boostSpan = this.preset.id === 'hard' ? 2.2 : 2.7;
+    if (gap > boostStartGap && this.preset.rubberbandMaxBoost > 0) {
+      const t = smoothstep((gap - boostStartGap) / boostSpan);
       return clamp(1 + this.preset.rubberbandMaxBoost * t, 0.92, 1.08);
     }
 
@@ -309,27 +333,16 @@ export class BotAIController {
     // 2. Плавная смена полосы движения (чтобы боты не ехали паровозиком)
     state.laneOffset += (state.targetLaneOffset - state.laneOffset) * Math.min(1, dt * 1.8);
 
-    // 3. Оценка кривизны впереди и выбор точки упреждения вдоль centerline
-    const precision = this.preset.corneringPrecision;
+    // 3. Оценка пиковой локальной кривизны (скользящее окно 4 узлов) и выбор точки упреждения
     const isHard = this.preset.id === 'hard';
     const isEasy = this.preset.id === 'easy';
-    const nearCurve = computeUpcomingCurvature(
-      track,
-      projection.segmentIndex,
-      1,
-      isHard ? 9 : 8,
-    );
-    const farCurve = computeUpcomingCurvature(
-      track,
-      projection.segmentIndex,
-      isHard ? 1 : 4,
-      isHard ? 15 : 12,
-    );
-    const upcomingCurvature = Math.max(nearCurve.absCurvature, farCurve.absCurvature);
-    const signedCurvature =
-      Math.abs(nearCurve.signedCurvature) >= Math.abs(farCurve.signedCurvature)
-        ? nearCurve.signedCurvature
-        : farCurve.signedCurvature;
+    const nearWindow = computePeakWindowCurvature(track, projection.segmentIndex, 1, 6, 4);
+    const farWindow = computePeakWindowCurvature(track, projection.segmentIndex, 1, 14, 4);
+    const peakWindowTurn = Math.max(nearWindow.peakAbs, farWindow.peakAbs);
+    const signedWindowTurn =
+      Math.abs(nearWindow.peakSigned) >= Math.abs(farWindow.peakSigned)
+        ? nearWindow.peakSigned
+        : farWindow.peakSigned;
 
     // Заблаговременная проверка мин спереди (для объезда на HARD и прыжка на NORMAL/HARD/EASY)
     const mineAhead = car.finished ? null : this.findMineAhead(car, race);
@@ -398,12 +411,16 @@ export class BotAIController {
       }
     }
 
-    const speedRatio = clamp(speed / Math.max(1, car.stats.maxSpeed), 0, 1.2);
-    const lookAheadBase = isHard ? 3.8 : isEasy ? 4.3 : 4.0;
+    // Дистанционно-инвариантное упреждение под плотный сплайн (SPLINE_SUBDIVISIONS = 14)
+    const densityScale = clamp(centerline.length / 140, 0.85, 1.35);
+    const speedRatio = clamp(speed / Math.max(1, car.stats.maxSpeed), 0, 1.25);
+    const lookAheadBase = (isHard ? 5.6 : isEasy ? 6.1 : 5.8) * densityScale;
     const lookAheadNodes = clamp(
-      lookAheadBase + speedRatio * 3.0 - Math.min(1.9, upcomingCurvature * 1.2),
-      3.4,
-      7.0,
+      lookAheadBase +
+        speedRatio * 3.4 * densityScale -
+        Math.min(2.2, peakWindowTurn * 2.4) * densityScale,
+      5.0 * densityScale,
+      9.8 * densityScale,
     );
     const targetSample = sampleCenterlineAt(
       track,
@@ -412,17 +429,17 @@ export class BotAIController {
 
     // Ограничиваем боковое смещение безопасным коридором и плавно сводим к центру/апексу в поворотах
     const maxSafeLane = Math.max(16, targetSample.halfWidth * 0.45);
-    const curvatureLaneScale = clamp(1 - (upcomingCurvature - 0.25) / 0.85, 0.12, 1);
+    const curvatureLaneScale = clamp(1 - (peakWindowTurn - 0.22) / 0.55, 0.15, 1);
     const edgeLaneScale =
       projection.distanceToEdge < 55 ? clamp(projection.distanceToEdge / 55, 0, 1) : 1;
     let effectiveLane =
       clamp(state.laneOffset, -maxSafeLane, maxSafeLane) * curvatureLaneScale * edgeLaneScale;
 
-    // На HARD при входе в крутой поворот плавно смещаемся к внутреннему апексу (с запасом >= 38 ед. от борта)
-    if (isHard && upcomingCurvature > 0.35 && Math.abs(signedCurvature) > 0.2) {
-      const apexDir = Math.sign(signedCurvature);
+    // На HARD при входе в поворот плавно смещаемся к внутреннему апексу (с запасом >= 38 ед. от борта)
+    if (isHard && peakWindowTurn > 0.28 && Math.abs(signedWindowTurn) > 0.18) {
+      const apexDir = Math.sign(signedWindowTurn);
       const maxApexOffset = Math.max(0, targetSample.halfWidth - 38);
-      const apexBlend = clamp((upcomingCurvature - 0.35) / 0.65, 0, 0.85);
+      const apexBlend = clamp((peakWindowTurn - 0.28) / 0.45, 0, 0.85);
       const desiredApexLane = apexDir * maxApexOffset * 0.82;
       effectiveLane = effectiveLane * (1 - apexBlend) + desiredApexLane * apexBlend;
     }
@@ -453,39 +470,48 @@ export class BotAIController {
     const turnLeft = angleError < -turnDeadzone;
     const turnRight = angleError > turnDeadzone;
 
-    // Управление газом и упреждающее притормаживание с учётом кривизны, сцепления и точности пресета
+    // Аркадное управление газом: плавные и средние дуги проходятся в дрифте на полном газу,
+    // сброс газа и тормоз применяются только на острых шпильках, льду или сильном срыве курса
     const gripMultiplier =
       Number.isFinite(track.gripMultiplier) && track.gripMultiplier > 0
         ? clamp(track.gripMultiplier, 0.65, 1.1)
         : 1.0;
-    const gripSpeedFactor = 0.78 + 0.22 * gripMultiplier;
-    const baseCornerRatio = Math.min(
-      0.96,
-      (0.56 + this.difficulty * 0.24) * gripSpeedFactor * (0.94 + precision * 0.06),
-    );
-    const sharpTurnThreshold = (isHard ? 0.44 : isEasy ? 0.60 : 0.52) * gripMultiplier;
-    const approachingSharpTurn = upcomingCurvature > sharpTurnThreshold;
+    const gripSpeedFactor = 0.86 + 0.14 * gripMultiplier;
+    const skillProgress = clamp((this.difficulty - 0.7) / 0.35, 0, 1);
+    const baseCornerRatio = isHard
+      ? clamp((0.94 + skillProgress * 0.05) * gripSpeedFactor, 0.9, 0.99)
+      : isEasy
+        ? clamp((0.72 + skillProgress * 0.08) * gripSpeedFactor, 0.66, 0.8)
+        : clamp((0.84 + skillProgress * 0.08) * gripSpeedFactor, 0.78, 0.92);
+    const minCornerRatio = isHard ? 0.72 : isEasy ? 0.5 : 0.6;
+    const sharpTurnThreshold = (isHard ? 0.6 : isEasy ? 0.46 : 0.52) * gripMultiplier;
+    const approachingSharpTurn = peakWindowTurn > sharpTurnThreshold;
+    const cornerSlope = isHard ? 0.22 : isEasy ? 0.34 : 0.28;
     const cornerTargetSpeed =
       car.stats.maxSpeed *
       clamp(
-        baseCornerRatio - Math.max(0, upcomingCurvature - sharpTurnThreshold) * (isHard ? 0.25 : 0.22),
-        0.40,
-        0.96,
+        baseCornerRatio - Math.max(0, peakWindowTurn - sharpTurnThreshold) * cornerSlope,
+        minCornerRatio,
+        0.99,
       );
-    const hardMisaligned = absAngleError > (isHard ? 0.84 : 0.92);
+    const hardMisaligned = absAngleError > (isHard ? 1.05 : isEasy ? 0.88 : 0.98);
+    const coastAngleThreshold = isHard ? 0.78 : isEasy ? 0.55 : 0.68;
 
     let accelerate = true;
     let brake = false;
 
-    if (hardMisaligned && speed > car.stats.maxSpeed * 0.45) {
+    if (hardMisaligned && speed > car.stats.maxSpeed * (isHard ? 0.65 : 0.5)) {
       accelerate = false;
       brake = true;
     } else if (approachingSharpTurn && speed > cornerTargetSpeed) {
       accelerate = false;
-      const brakeCurveThreshold = (isHard ? 0.72 : 0.85) * gripMultiplier;
-      const brakeSpeedMargin = isHard ? 1.05 : 1.12;
-      brake = upcomingCurvature > brakeCurveThreshold && speed > cornerTargetSpeed * brakeSpeedMargin;
-    } else if (absAngleError > 0.48 && speed > car.stats.maxSpeed * (baseCornerRatio + 0.06)) {
+      const extremeIceHairpin =
+        gripMultiplier < 0.8 && peakWindowTurn > 0.78 && speed > cornerTargetSpeed * 1.06;
+      const extremeHairpin =
+        peakWindowTurn > (isHard ? 0.98 : isEasy ? 0.76 : 0.88) * gripMultiplier &&
+        speed > cornerTargetSpeed * (isHard ? 1.14 : 1.1);
+      brake = extremeIceHairpin || extremeHairpin;
+    } else if (absAngleError > coastAngleThreshold && speed > car.stats.maxSpeed * baseCornerRatio) {
       accelerate = false;
     }
 
@@ -519,26 +545,32 @@ export class BotAIController {
       } else if (
         car.ammo.mines > 0 &&
         car.mineCooldown <= 0 &&
-        this.hasPursuerBehind(car, race, upcomingCurvature)
+        this.hasPursuerBehind(car, race, peakWindowTurn)
       ) {
         dropMine = true;
         state.combatCooldown = Math.max(0.45, 1.4 / (this.difficulty * aggression));
       }
     }
 
-    // Нитро на прямом участке
+    // Нитро на прямых, подъёмах и выходах из поворотов (на HARD — значительно агрессивнее)
+    const nitroMaxAngle = isHard ? 0.24 : isEasy ? 0.14 : 0.2;
+    const nitroMaxCurve = isHard ? 0.45 : isEasy ? 0.3 : 0.38;
+    const nitroMinSpeedRatio = isHard ? 0.48 : isEasy ? 0.58 : 0.52;
+    const nitroMinEdge = isHard ? 32 : 38;
     if (
       state.nitroCooldown <= 0 &&
       car.ammo.nitro > 0 &&
       car.nitroTimer <= 0 &&
       !car.isAirborne &&
-      absAngleError < 0.16 &&
-      upcomingCurvature < 0.36 &&
-      projection.distanceToEdge > 38 &&
-      speed > car.stats.maxSpeed * 0.55
+      absAngleError < nitroMaxAngle &&
+      peakWindowTurn < nitroMaxCurve &&
+      projection.distanceToEdge > nitroMinEdge &&
+      speed > car.stats.maxSpeed * nitroMinSpeedRatio
     ) {
       useNitro = true;
-      state.nitroCooldown = Math.max(1.8, 3.6 / (this.difficulty * Math.max(0.75, aggression)));
+      state.nitroCooldown = isHard
+        ? 1.6
+        : Math.max(2.0, 3.6 / (this.difficulty * Math.max(0.75, aggression)));
     }
 
     return {
@@ -570,7 +602,8 @@ export class BotAIController {
         lastProgress: null,
         goodProgressTimer: 0,
         combatCooldown: 1.0 + (hash % 4) * 0.35,
-        nitroCooldown: 1.8 + (hash % 3) * 0.7,
+        nitroCooldown:
+          this.preset.id === 'hard' ? 1.2 + (hash % 3) * 0.4 : 1.8 + (hash % 3) * 0.7,
       };
       this.states.set(car.id, existing);
     }
@@ -690,7 +723,7 @@ export class BotAIController {
       if (
         isHard &&
         bot.rank === 1 &&
-        upcomingCurvature > 0.42 &&
+        upcomingCurvature > 0.32 &&
         dist >= 45 &&
         dist <= 320 &&
         diff <= 0.85
