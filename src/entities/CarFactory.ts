@@ -8,6 +8,7 @@ import type {
   PlayerProfile,
   Track,
 } from '../types/index.ts';
+import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
 
 export interface CarColorPalette {
   bodyTop: string;
@@ -76,6 +77,7 @@ export const CAR_CLASS_STATS: Record<CarClassId, CarStats> = {
     jumpImpulse: 280,
     maxHp: 100,
     mass: 1.0,
+    bumpDamping: 0,
   },
   marauder: {
     maxSpeed: 432,
@@ -85,6 +87,7 @@ export const CAR_CLASS_STATS: Record<CarClassId, CarStats> = {
     jumpImpulse: 295,
     maxHp: 115,
     mass: 0.92,
+    bumpDamping: 0,
   },
   battle_trak: {
     maxSpeed: 418,
@@ -94,6 +97,7 @@ export const CAR_CLASS_STATS: Record<CarClassId, CarStats> = {
     jumpImpulse: 275,
     maxHp: 160,
     mass: 1.6,
+    bumpDamping: 0,
   },
   air_blade: {
     maxSpeed: 452,
@@ -103,6 +107,7 @@ export const CAR_CLASS_STATS: Record<CarClassId, CarStats> = {
     jumpImpulse: 315,
     maxHp: 140,
     mass: 1.15,
+    bumpDamping: 0,
   },
 };
 
@@ -186,6 +191,7 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
         jumpImpulse: baseStats.jumpImpulse,
         maxHp: baseStats.maxHp,
         mass: baseStats.mass,
+        bumpDamping: baseStats.bumpDamping ?? 0,
       };
 
   const ammo: CarAmmo = {
@@ -195,6 +201,8 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
     jumps: Math.max(BASE_RACE_AMMO.jumps, options.ammo?.jumps ?? BASE_RACE_AMMO.jumps),
   };
 
+  const startZ = projectPointOnTrack(spawn.pos, track).groundZ;
+
   return {
     id: options.id ?? (options.isPlayer === false ? `bot-${gridIndex}` : 'player-1'),
     name: options.name ?? HERO_DISPLAY_NAMES[heroId],
@@ -203,11 +211,11 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
     classId,
     color,
 
-    pos: { x: spawn.pos.x, y: spawn.pos.y, z: 0 },
+    pos: { x: spawn.pos.x, y: spawn.pos.y, z: startZ },
     vel: { x: 0, y: 0, z: 0 },
     angle: spawn.angle,
     pitch: 0,
-    groundZ: 0,
+    groundZ: startZ,
     isAirborne: false,
 
     stats,

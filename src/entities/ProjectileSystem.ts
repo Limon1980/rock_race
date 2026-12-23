@@ -157,8 +157,9 @@ export function renderProjectile(
     return;
   }
 
-  // Рендер ракеты в полёте
-  const shadow = world2DToIso(proj.pos, camera, viewportCenter, 0);
+  // Рендер ракеты в полёте (тень проецируется на полотно под ракетой)
+  const missileShadowZ = Math.max(0, proj.pos.z - 11);
+  const shadow = world2DToIso(proj.pos, camera, viewportCenter, missileShadowZ);
   if (
     shadow.x < -PROJECTILE_CULL_MARGIN ||
     shadow.x > ctx.canvas.width + PROJECTILE_CULL_MARGIN ||

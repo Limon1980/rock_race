@@ -1,5 +1,5 @@
 import type { Car, CarPhysicsEvents, ControlState, Track } from '../types/index.ts';
-import { projectPointOnTrack, sampleRampAt } from '../tracks/trackGeometry.ts';
+import { projectPointOnTrack, sampleBumpAt, sampleRampAt } from '../tracks/trackGeometry.ts';
 
 /**
  * Константы аркадной 2.5D-физики вождения (плоскость XY + ось Z).
@@ -10,12 +10,24 @@ export const MINE_CLEARANCE_Z = 14;
 
 const GRAVITY = 640;
 const GROUND_EPSILON = 2.5;
+const GROUND_SNAP_MAX_DROP = 6.0;
 const AIR_TURN_FACTOR = 0.28;
 const AIR_DRAG = 0.18;
 const NITRO_ACCEL_MULTIPLIER = 1.45;
 const NITRO_MAX_SPEED_MULTIPLIER = 1.25;
 const NITRO_AIR_THRUST_RATIO = 0.45;
 const SPEED_DECAY_RATE = 3.2;
+
+const SLOPE_GRAVITY_FACTOR = 0.30;
+const DOWNHILL_MAX_SPEED_BONUS = 0.07;
+const CREST_MIN_SPEED_RATIO = 0.62;
+const CREST_MIN_VERTICAL_VEL = 35;
+const CREST_MIN_SLOPE = 0.05;
+const CREST_CURVATURE_GRAVITY_RATIO = 0.18;
+const BUMP_HIGH_SPEED_RATIO = 0.52;
+const BUMP_HOP_MIN_VZ = 58;
+const WASHBOARD_MIN_SPEED = 65;
+const WASHBOARD_DRAG_RATE = 1.30;
 
 const BRAKE_FORCE_MULTIPLIER = 1.65;
 const REVERSE_SPEED_RATIO = 0.42;
@@ -30,6 +42,12 @@ const MIN_FORWARD_FOR_DRIFT = 90;
 const PITCH_SMOOTHING_RATE = 12;
 const PITCH_MIN_AIR = -0.34;
 const PITCH_MAX_AIR = 0.42;
+const PITCH_MIN_GROUND = -0.28;
+const PITCH_MAX_GROUND = 0.32;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
 
 /**
  * Нормализует угол в диапазон [-PI, PI].
@@ -74,6 +92,11 @@ export function stepCarPhysics(
   }
 
   const wasAirborne = car.isAirborne;
+  const prevPosZ = car.pos.z;
+
+  // Эффективное гашение неровностей от подвески SPRINGS (в task-22 сюда добавится hoverSmoothness)
+  const rawDamping = Number.isFinite(car.stats.bumpDamping) ? (car.stats.bumpDamping ?? 0) : 0;
+  const bumpSeverity = 1 - clamp(rawDamping, 0, 1);
 
   // 1. Обновление таймера и активация нитро
   if (car.nitroTimer > 0) {
@@ -121,12 +144,26 @@ export function stepCarPhysics(
 
   let forwardSpeed = car.vel.x * forwardX + car.vel.y * forwardY;
   let lateralSpeed = car.vel.x * rightX + car.vel.y * rightY;
+  const forwardSpeedBefore = forwardSpeed;
 
   const effectiveAccel = car.stats.acceleration * (isNitroActive ? NITRO_ACCEL_MULTIPLIER : 1);
   const effectiveMaxSpeed = car.stats.maxSpeed * (isNitroActive ? NITRO_MAX_SPEED_MULTIPLIER : 1);
   const maxReverseSpeed = car.stats.maxSpeed * REVERSE_SPEED_RATIO;
 
+  // Снимаем уклон и неровность под машиной ДО шага по XY для расчёта тяги, сцепления и отрыва на горке
+  let prevDirectionalSlope = 0;
+  let prevVerticalVel = 0;
+
   if (!car.isAirborne) {
+    const prevProj = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track);
+    const prevHeadingAlign = forwardX * prevProj.tangent.x + forwardY * prevProj.tangent.y;
+    prevDirectionalSlope = prevProj.groundSlope * prevHeadingAlign;
+    prevVerticalVel = forwardSpeedBefore * prevDirectionalSlope;
+
+    const prevRampSample = sampleRampAt({ x: car.pos.x, y: car.pos.y }, track, car.angle);
+    const prevBumpSample =
+      prevRampSample === null ? sampleBumpAt({ x: car.pos.x, y: car.pos.y }, track) : null;
+
     // Модификатор сцепления покрытия планеты (1.0 норма, 0.72 лёд NHO) с безопасным clamp
     const rawGrip = track.gripMultiplier;
     const gripMultiplier =
@@ -134,13 +171,22 @@ export function stepCarPhysics(
         ? Math.max(0.35, Math.min(1.5, rawGrip))
         : 1.0;
 
-    // 5a. На земле: газ, нитро, тормоз и боковое сцепление (дрифт с учётом покрытия планеты)
+    // На спуске допускаем небольшой временный перебор максимальной скорости (до +7%)
+    const downhillBonus =
+      prevDirectionalSlope < -0.01
+        ? Math.min(DOWNHILL_MAX_SPEED_BONUS, -prevDirectionalSlope * 0.45)
+        : 0;
+    const slopeMaxSpeed = effectiveMaxSpeed * (1 + downhillBonus);
+
+    // 5a. На земле: газ, нитро, тормоз, влияние уклона (slope) и боковое сцепление
     if (isNitroActive || (controls.accelerate && !controls.brake)) {
       forwardSpeed += effectiveAccel * dt;
-      if (forwardSpeed > effectiveMaxSpeed) {
-        // Плавное возвращение к пределу после окончания нитро
-        const excess = forwardSpeed - effectiveMaxSpeed;
-        forwardSpeed = effectiveMaxSpeed + excess * Math.exp(-SPEED_DECAY_RATE * dt);
+      // Продольная проекция гравитации на подъёмах и спусках
+      forwardSpeed -= GRAVITY * prevDirectionalSlope * SLOPE_GRAVITY_FACTOR * dt;
+      if (forwardSpeed > slopeMaxSpeed) {
+        // Плавное возвращение к пределу после нитро или выравнивания спуска
+        const excess = forwardSpeed - slopeMaxSpeed;
+        forwardSpeed = slopeMaxSpeed + excess * Math.exp(-SPEED_DECAY_RATE * dt);
       }
     } else if (controls.brake && !controls.accelerate) {
       if (forwardSpeed > 15) {
@@ -148,7 +194,9 @@ export function stepCarPhysics(
       } else {
         forwardSpeed = Math.max(-maxReverseSpeed, forwardSpeed - car.stats.acceleration * 0.75 * dt);
       }
+      forwardSpeed -= GRAVITY * prevDirectionalSlope * SLOPE_GRAVITY_FACTOR * 0.5 * dt;
     } else {
+      forwardSpeed -= GRAVITY * prevDirectionalSlope * SLOPE_GRAVITY_FACTOR * dt;
       const effectiveRollingDrag = ROLLING_DRAG * gripMultiplier;
       const effectiveLinearFriction = LINEAR_FRICTION * gripMultiplier;
       const dragFactor = Math.exp(-effectiveRollingDrag * dt);
@@ -160,8 +208,34 @@ export function stepCarPhysics(
       }
     }
 
+    // Гашение скорости на гребёнке («стиральной доске») пропорционально bumpSeverity подвески
+    let bumpGripMultiplier = 1;
+    if (prevBumpSample !== null) {
+      if (prevBumpSample.zone.kind === 'washboard') {
+        if (currentPlanarSpeed > WASHBOARD_MIN_SPEED && bumpSeverity > 0.02) {
+          forwardSpeed *= Math.exp(-WASHBOARD_DRAG_RATE * bumpSeverity * dt);
+          const washSpeedRatio = clamp(
+            (currentPlanarSpeed - WASHBOARD_MIN_SPEED) /
+              Math.max(1, car.stats.maxSpeed - WASHBOARD_MIN_SPEED),
+            0,
+            1,
+          );
+          events.washboardIntensity = clamp(washSpeedRatio * bumpSeverity, 0, 1);
+        }
+      } else if (
+        currentPlanarSpeed >= car.stats.maxSpeed * BUMP_HIGH_SPEED_RATIO &&
+        bumpSeverity > 0.05
+      ) {
+        // Кратковременная потеря части бокового сцепления на кочке/яме при высокой скорости
+        bumpGripMultiplier = 1 - 0.35 * bumpSeverity;
+      }
+    }
+
     // Гашение поперечного скольжения с учётом планетарного сцепления (на льду занос ощутимо шире)
-    const effectiveLateralGrip = Math.max(0.1, car.stats.lateralGrip * gripMultiplier);
+    const effectiveLateralGrip = Math.max(
+      0.1,
+      car.stats.lateralGrip * gripMultiplier * bumpGripMultiplier,
+    );
     const lateralDecay = Math.exp(-effectiveLateralGrip * dt);
     lateralSpeed *= lateralDecay;
 
@@ -234,9 +308,11 @@ export function stepCarPhysics(
     }
   }
 
-  // 8. Вертикальная физика (ось Z): трамплины, гравитация и приземление
+  // 8. Вертикальная физика (ось Z): трамплины, бугры/ямы, отрыв на горках, гравитация и приземление
   const baseGroundZ = projection.groundZ;
   const rampSample = sampleRampAt({ x: car.pos.x, y: car.pos.y }, track, car.angle);
+  const bumpSample =
+    rampSample === null ? sampleBumpAt({ x: car.pos.x, y: car.pos.y }, track) : null;
 
   let surfaceZ = baseGroundZ;
   if (rampSample !== null) {
@@ -245,9 +321,15 @@ export function stepCarPhysics(
     if (rampSample.aligned || car.pos.z >= rampSurfaceZ - 6) {
       surfaceZ = Math.max(baseGroundZ, rampSurfaceZ);
     }
+  } else if (bumpSample !== null) {
+    surfaceZ = baseGroundZ + bumpSample.heightOffset;
   }
 
   car.groundZ = surfaceZ;
+
+  const planarSpeed = Math.hypot(car.vel.x, car.vel.y);
+  const currHeadingAlign = forwardX * projection.tangent.x + forwardY * projection.tangent.y;
+  const currDirectionalSlope = projection.groundSlope * currHeadingAlign;
 
   // Подъём по трамплину и вылет с верхней кромки
   if (rampSample !== null && rampSample.aligned) {
@@ -274,34 +356,114 @@ export function stepCarPhysics(
         car.vel.z = Math.max(car.vel.z, rampForwardSpeed * rampSample.slope * 0.9);
       }
     }
-  }
+  } else if (!wasAirborne && !car.isAirborne && !events.jumped) {
+    // 8a. Короткий подброс на одиночном бугре (bump) или выходе из ямы (dip) на высокой скорости
+    if (
+      bumpSample !== null &&
+      (bumpSample.zone.kind === 'bump' || bumpSample.zone.kind === 'dip') &&
+      planarSpeed >= car.stats.maxSpeed * BUMP_HIGH_SPEED_RATIO &&
+      bumpSeverity > 0.05
+    ) {
+      const inLaunchWindow =
+        bumpSample.zone.kind === 'bump'
+          ? bumpSample.progress >= 0.45 && bumpSample.progress <= 0.75
+          : bumpSample.progress >= 0.65 && bumpSample.progress <= 0.92;
 
-  // Гравитация и интегрирование высоты
-  if (car.pos.z > surfaceZ || car.vel.z > 0) {
-    car.vel.z -= GRAVITY * dt;
-    car.pos.z += car.vel.z * dt;
-  }
-
-  // Проверка контакта с поверхностью и приземления
-  if (car.pos.z <= surfaceZ) {
-    if (wasAirborne && car.vel.z < -85) {
-      events.landed = true;
+      if (inLaunchWindow) {
+        const bumpSpeedRatio = clamp(planarSpeed / Math.max(1, car.stats.maxSpeed), 0, 1.3);
+        const rawImpact = clamp(bumpSpeedRatio * bumpSeverity, 0, 1);
+        const rawHopVz = bumpSample.zone.amplitude * 13.5 * bumpSpeedRatio * bumpSeverity;
+        if (rawHopVz >= BUMP_HOP_MIN_VZ) {
+          car.vel.z = clamp(rawHopVz, 70, 165);
+          car.pos.z = Math.max(car.pos.z, surfaceZ + 2.0);
+          car.isAirborne = true;
+          events.bumpImpact = rawImpact;
+        } else {
+          // Прокачанная подвеска гасит удар без отрыва колёс
+          events.bumpImpact = rawImpact * 0.45;
+        }
+      }
     }
+
+    // 8b. Естественный отрыв от полотна на вершине горки (crest launch)
+    if (
+      !car.isAirborne &&
+      planarSpeed > car.stats.maxSpeed * CREST_MIN_SPEED_RATIO &&
+      prevVerticalVel > CREST_MIN_VERTICAL_VEL &&
+      prevDirectionalSlope > CREST_MIN_SLOPE
+    ) {
+      const extrapolatedZ = prevPosZ + prevVerticalVel * dt - 0.5 * GRAVITY * dt * dt;
+      const slopeDropRate = (prevDirectionalSlope - currDirectionalSlope) / dt;
+      const requiredDownAccel = planarSpeed * slopeDropRate;
+      const nearHillPeak = currDirectionalSlope < prevDirectionalSlope && currDirectionalSlope <= 0.075;
+
+      if (
+        extrapolatedZ - surfaceZ > GROUND_EPSILON ||
+        (nearHillPeak && requiredDownAccel > GRAVITY * CREST_CURVATURE_GRAVITY_RATIO)
+      ) {
+        car.vel.z = clamp(prevVerticalVel * 0.92, 75, 195);
+        car.pos.z = Math.max(car.pos.z, surfaceZ + GROUND_EPSILON + 0.5);
+        car.isAirborne = true;
+        events.crestLaunch = true;
+      }
+    }
+  }
+
+  // Гравитация и интегрирование высоты (на пологих спусках без отрыва машина остаётся прижатой к полотну)
+  const stayGrounded =
+    !wasAirborne &&
+    !car.isAirborne &&
+    !events.jumped &&
+    !events.rampLaunch &&
+    !events.crestLaunch &&
+    car.vel.z <= 0 &&
+    car.pos.z - surfaceZ <= GROUND_SNAP_MAX_DROP;
+
+  if (stayGrounded) {
     car.pos.z = surfaceZ;
     car.vel.z = 0;
     car.isAirborne = false;
   } else {
-    car.isAirborne = car.pos.z - surfaceZ > GROUND_EPSILON;
+    if (car.pos.z > surfaceZ || car.vel.z > 0) {
+      car.vel.z -= GRAVITY * dt;
+      car.pos.z += car.vel.z * dt;
+    }
+
+    // Проверка контакта с поверхностью и приземления
+    if (car.pos.z <= surfaceZ) {
+      if (wasAirborne && car.vel.z < -85) {
+        events.landed = true;
+      }
+      car.pos.z = surfaceZ;
+      car.vel.z = 0;
+      car.isAirborne = false;
+    } else {
+      car.isAirborne = car.pos.z - surfaceZ > GROUND_EPSILON;
+    }
   }
 
-  // 9. Расчёт наклона корпуса по тангажу (pitch): полёт -> трамплин -> ровное полотно
-  const planarSpeed = Math.hypot(car.vel.x, car.vel.y);
+  // 9. Расчёт наклона корпуса по тангажу (pitch): полёт -> трамплин -> уклон и кочки полотна
   let targetPitch = 0;
   if (car.isAirborne) {
     const rawAirPitch = Math.atan2(car.vel.z, Math.max(140, planarSpeed)) * 0.85;
-    targetPitch = Math.max(PITCH_MIN_AIR, Math.min(PITCH_MAX_AIR, rawAirPitch));
+    targetPitch = clamp(rawAirPitch, PITCH_MIN_AIR, PITCH_MAX_AIR);
   } else if (rampSample !== null && rampSample.aligned) {
     targetPitch = Math.atan(rampSample.slope);
+  } else {
+    const localBumpSlope = bumpSample !== null ? bumpSample.slopeOffset : 0;
+    const washboardVibration =
+      bumpSample !== null &&
+      bumpSample.zone.kind === 'washboard' &&
+      planarSpeed > WASHBOARD_MIN_SPEED
+        ? Math.sin(bumpSample.progress * Math.PI * Math.max(1, bumpSample.zone.cycles) * 2) *
+          0.05 *
+          bumpSeverity
+        : 0;
+    targetPitch = clamp(
+      Math.atan(currDirectionalSlope + localBumpSlope * 0.45) + washboardVibration,
+      PITCH_MIN_GROUND,
+      PITCH_MAX_GROUND,
+    );
   }
 
   const currentPitch = Number.isFinite(car.pitch) ? car.pitch : 0;
@@ -319,14 +481,15 @@ export function stepCarPhysics(
     !Number.isFinite(car.pitch)
   ) {
     const fallback = track.startGrid[0];
+    const fallbackZ = projectPointOnTrack(fallback.pos, track).groundZ;
     car.pos.x = fallback.pos.x;
     car.pos.y = fallback.pos.y;
-    car.pos.z = 0;
+    car.pos.z = fallbackZ;
     car.vel.x = 0;
     car.vel.y = 0;
     car.vel.z = 0;
     car.pitch = 0;
-    car.groundZ = 0;
+    car.groundZ = fallbackZ;
     car.isAirborne = false;
   }
 

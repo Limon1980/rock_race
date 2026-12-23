@@ -106,6 +106,7 @@ export const CAR_CATALOG: readonly CarCatalogEntry[] = [
       jumpImpulse: 280,
       maxHp: 100,
       mass: 1.0,
+      bumpDamping: 0,
     },
   },
   {
@@ -122,6 +123,7 @@ export const CAR_CATALOG: readonly CarCatalogEntry[] = [
       jumpImpulse: 295,
       maxHp: 115,
       mass: 0.92,
+      bumpDamping: 0,
     },
   },
   {
@@ -138,6 +140,7 @@ export const CAR_CATALOG: readonly CarCatalogEntry[] = [
       jumpImpulse: 275,
       maxHp: 160,
       mass: 1.6,
+      bumpDamping: 0,
     },
   },
   {
@@ -154,6 +157,7 @@ export const CAR_CATALOG: readonly CarCatalogEntry[] = [
       jumpImpulse: 315,
       maxHp: 140,
       mass: 1.15,
+      bumpDamping: 0,
     },
   },
 ];
@@ -189,6 +193,7 @@ export interface UpgradeConfigItem {
     turnRate?: number;
     lateralGrip?: number;
     jumpImpulse?: number;
+    bumpDamping?: number;
     maxHp?: number;
   };
 }
@@ -236,6 +241,7 @@ export const UPGRADE_CONFIG: Record<UpgradeKey, UpgradeConfigItem> = {
     maxLevel: UPGRADE_MAX_LEVEL,
     bonusesPerLevel: {
       jumpImpulse: 32,
+      bumpDamping: 0.16,
     },
   },
   armor: {
@@ -367,5 +373,6 @@ export const HERO_BONUS_DELTAS = {
   corneringGrip: 0.45,
   corneringTurn: 0.14,
   jumping: 26,
+  jumpingBumpDamping: 0.08,
   armorHp: 20,
 } as const;

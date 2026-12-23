@@ -302,8 +302,10 @@ export function updateProjectilesPure(
       proj.pos.y += proj.vel.y * dt;
       proj.pos.z += proj.vel.z * dt;
 
-      // Столкновение ракеты с отбойником
+      // Столкновение ракеты с отбойником и адаптация высоты полёта к рельефу полотна
       const wallProj = projectPointOnTrack({ x: proj.pos.x, y: proj.pos.y }, track);
+      const targetZ = wallProj.groundZ + 11;
+      proj.pos.z += (targetZ - proj.pos.z) * Math.min(1, dt * 14);
       if (wallProj.distanceToEdge <= 5) {
         proj.active = false;
         events.push({

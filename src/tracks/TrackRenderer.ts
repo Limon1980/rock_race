@@ -5,13 +5,14 @@ import type {
   PlanetVisualTheme,
   Projectile,
   Track,
+  TrackBumpZone,
   TrackProp,
   TrackRamp,
   Vec2,
 } from '../types/index.ts';
 import { isoDepth, world2DToIso, worldToIso } from './isoProjection.ts';
 import { getPlanetById } from './planets.ts';
-import { buildTrackRibbon, type TrackRibbonNode } from './trackGeometry.ts';
+import { buildTrackRibbon, projectPointOnTrack, type TrackRibbonNode } from './trackGeometry.ts';
 
 export interface DepthRenderable {
   depth: number;
@@ -62,6 +63,22 @@ const CURB_WIDTH = 14;
 const VIEWPORT_MARGIN = 170;
 const ENTITY_CULL_MARGIN = 64;
 const PARTICLE_CULL_MARGIN = 40;
+const SLOPE_SHADE_THRESHOLD = 0.018;
+
+/**
+ * Сдвигает яркость hex-цвета (#rrggbb) для предвычисления оттенков асфальта на подъёмах и спусках.
+ */
+function shadeHexColor(hex: string, multiplier: number, additiveLift = 0): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!match) {
+    return hex;
+  }
+  const num = Number.parseInt(match[1], 16);
+  const r = Math.max(0, Math.min(255, Math.round(((num >> 16) & 0xff) * multiplier + additiveLift)));
+  const g = Math.max(0, Math.min(255, Math.round(((num >> 8) & 0xff) * multiplier + additiveLift)));
+  const b = Math.max(0, Math.min(255, Math.round((num & 0xff) * multiplier + additiveLift)));
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
 
 type PropGlowKind = 'torch' | 'crystal';
 const propGlowCache = new Map<PropGlowKind, HTMLCanvasElement>();
@@ -171,6 +188,17 @@ export class TrackRenderer {
   private readonly track: Track;
   private readonly ribbon: TrackRibbonNode[];
   private readonly theme: PlanetVisualTheme;
+  private readonly minElevation: number;
+  private readonly deckBaseZ: number;
+  // Корзины уклона по сегментам: 0 = спуск (темнее), 1 = ровный, 2 = подъём (светлее)
+  private readonly segmentSlopeBuckets: Uint8Array;
+  private readonly asphaltBySlope: readonly [
+    readonly [string, string],
+    readonly [string, string],
+    readonly [string, string],
+  ];
+  private readonly rampBaseZ: number[];
+  private readonly bumpBaseZ: number[];
   private bgGradient: CanvasGradient | null = null;
   private bgGradientHeight = -1;
   private bgGradientCtx: CanvasRenderingContext2D | null = null;
@@ -182,6 +210,51 @@ export class TrackRenderer {
     this.track = track;
     this.ribbon = buildTrackRibbon(track.centerline);
     this.theme = theme ?? getPlanetById(track.planetId).theme;
+
+    let minElev = 0;
+    const count = this.ribbon.length;
+    if (count > 0) {
+      minElev = this.ribbon[0].elevation;
+      for (let i = 1; i < count; i += 1) {
+        if (this.ribbon[i].elevation < minElev) {
+          minElev = this.ribbon[i].elevation;
+        }
+      }
+    }
+    this.minElevation = minElev;
+    this.deckBaseZ = Math.min(-DECK_THICKNESS, minElev - DECK_THICKNESS);
+
+    // Предвычисляем 3 пары оттенков асфальта (спуск / ровный / подъём) без аллокаций в цикле рендера
+    this.asphaltBySlope = [
+      [
+        shadeHexColor(this.theme.asphaltEven, 0.87, -2),
+        shadeHexColor(this.theme.asphaltOdd, 0.87, -2),
+      ],
+      [this.theme.asphaltEven, this.theme.asphaltOdd],
+      [
+        shadeHexColor(this.theme.asphaltEven, 1.13, 5),
+        shadeHexColor(this.theme.asphaltOdd, 1.13, 5),
+      ],
+    ];
+
+    this.segmentSlopeBuckets = new Uint8Array(count);
+    for (let i = 0; i < count; i += 1) {
+      const a = this.ribbon[i];
+      const b = this.ribbon[(i + 1) % count];
+      const ds = Math.hypot(b.center.x - a.center.x, b.center.y - a.center.y);
+      const slope = ds > 1e-4 ? (b.elevation - a.elevation) / ds : 0;
+      if (slope > SLOPE_SHADE_THRESHOLD) {
+        this.segmentSlopeBuckets[i] = 2;
+      } else if (slope < -SLOPE_SHADE_THRESHOLD) {
+        this.segmentSlopeBuckets[i] = 0;
+      } else {
+        this.segmentSlopeBuckets[i] = 1;
+      }
+    }
+
+    // Кэшируем базовые высоты полотна под трамплинами и зонами неровностей
+    this.rampBaseZ = track.ramps.map((ramp) => projectPointOnTrack(ramp.pos, track).groundZ);
+    this.bumpBaseZ = (track.bumps ?? []).map((bump) => projectPointOnTrack(bump.pos, track).groundZ);
   }
 
   /**
@@ -217,6 +290,7 @@ export class TrackRenderer {
     this.renderIndustrialBackground(ctx, camera, viewportCenter, width, height);
     this.renderTrackDeckAndSurface(ctx, camera, viewportCenter, width, height);
     this.renderStartFinishLine(ctx, camera, viewportCenter, width, height);
+    this.renderBumps(ctx, camera, viewportCenter, width, height);
     this.renderRamps(ctx, camera, viewportCenter, width, height);
 
     // Наземные эффекты (следы шин) рисуются непосредственно на полотне
@@ -237,7 +311,7 @@ export class TrackRenderer {
         if (!pickup.active) {
           continue;
         }
-        const screen = world2DToIso(pickup.pos, camera, viewportCenter, 0);
+        const screen = world2DToIso(pickup.pos, camera, viewportCenter, pickup.groundZ);
         if (!isNearViewport(screen, width, height, ENTITY_CULL_MARGIN)) {
           continue;
         }
@@ -381,14 +455,14 @@ export class TrackRenderer {
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = minX; x <= maxX; x += gridStep) {
-      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, -DECK_THICKNESS);
-      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, -DECK_THICKNESS);
+      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, this.deckBaseZ);
+      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, this.deckBaseZ);
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
     }
     for (let y = minY; y <= maxY; y += gridStep) {
-      const p0 = world2DToIso({ x: minX, y }, camera, viewportCenter, -DECK_THICKNESS);
-      const p1 = world2DToIso({ x: maxX, y }, camera, viewportCenter, -DECK_THICKNESS);
+      const p0 = world2DToIso({ x: minX, y }, camera, viewportCenter, this.deckBaseZ);
+      const p1 = world2DToIso({ x: maxX, y }, camera, viewportCenter, this.deckBaseZ);
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
     }
@@ -402,8 +476,8 @@ export class TrackRenderer {
     ctx.lineWidth = 8;
     ctx.beginPath();
     for (let x = pipeMinX; x <= pipeMaxX; x += pipeStep) {
-      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, -DECK_THICKNESS - 14);
-      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, -DECK_THICKNESS - 14);
+      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, this.deckBaseZ - 14);
+      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, this.deckBaseZ - 14);
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
     }
@@ -440,7 +514,8 @@ export class TrackRenderer {
       return;
     }
 
-    // 1. Все видимые боковины эстакады — единый path (1 fill + 1 stroke)
+    // 1. Все видимые боковины эстакады переменной высоты (до единой опорной плоскости deckBaseZ) — 1 fill + 1 stroke
+    const baseZ = this.deckBaseZ;
     ctx.beginPath();
     for (let v = 0; v < visible.length; v += 1) {
       const i = visible[v];
@@ -449,8 +524,8 @@ export class TrackRenderer {
 
       const l0Top = world2DToIso(a.left, camera, viewportCenter, a.elevation);
       const l1Top = world2DToIso(b.left, camera, viewportCenter, b.elevation);
-      const l1Bot = world2DToIso(b.left, camera, viewportCenter, b.elevation - DECK_THICKNESS);
-      const l0Bot = world2DToIso(a.left, camera, viewportCenter, a.elevation - DECK_THICKNESS);
+      const l1Bot = world2DToIso(b.left, camera, viewportCenter, baseZ);
+      const l0Bot = world2DToIso(a.left, camera, viewportCenter, baseZ);
       ctx.moveTo(l0Top.x, l0Top.y);
       ctx.lineTo(l1Top.x, l1Top.y);
       ctx.lineTo(l1Bot.x, l1Bot.y);
@@ -459,8 +534,8 @@ export class TrackRenderer {
 
       const r0Top = world2DToIso(a.right, camera, viewportCenter, a.elevation);
       const r1Top = world2DToIso(b.right, camera, viewportCenter, b.elevation);
-      const r1Bot = world2DToIso(b.right, camera, viewportCenter, b.elevation - DECK_THICKNESS);
-      const r0Bot = world2DToIso(a.right, camera, viewportCenter, a.elevation - DECK_THICKNESS);
+      const r1Bot = world2DToIso(b.right, camera, viewportCenter, baseZ);
+      const r0Bot = world2DToIso(a.right, camera, viewportCenter, baseZ);
       ctx.moveTo(r0Top.x, r0Top.y);
       ctx.lineTo(r1Top.x, r1Top.y);
       ctx.lineTo(r1Bot.x, r1Bot.y);
@@ -473,34 +548,66 @@ export class TrackRenderer {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // 2. Чётные и нечётные плиты асфальта — по 1 fill + 1 stroke на оттенок
+    // 1b. Вертикальные рёбра опор на высоких участках эстакады (> 12 ед. над минимумом) — 1 батч stroke
+    ctx.beginPath();
+    let hasPillarRibs = false;
+    const ribThreshold = this.minElevation + 12;
+    for (let v = 0; v < visible.length; v += 1) {
+      const i = visible[v];
+      if ((i & 1) !== 0) {
+        continue;
+      }
+      const a = this.ribbon[i];
+      if (a.elevation <= ribThreshold) {
+        continue;
+      }
+      const lTop = world2DToIso(a.left, camera, viewportCenter, a.elevation);
+      const lBot = world2DToIso(a.left, camera, viewportCenter, baseZ);
+      ctx.moveTo(lTop.x, lTop.y);
+      ctx.lineTo(lBot.x, lBot.y);
+
+      const rTop = world2DToIso(a.right, camera, viewportCenter, a.elevation);
+      const rBot = world2DToIso(a.right, camera, viewportCenter, baseZ);
+      ctx.moveTo(rTop.x, rTop.y);
+      ctx.lineTo(rBot.x, rBot.y);
+      hasPillarRibs = true;
+    }
+    if (hasPillarRibs) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+
+    // 2. Плиты асфальта по 3 корзинам уклона (спуск / ровный / подъём) × 2 чётности (<= 6 батчей)
     ctx.strokeStyle = this.theme.asphaltStroke;
     ctx.lineWidth = 0.6;
-    for (let parity = 0; parity <= 1; parity += 1) {
-      ctx.beginPath();
-      let hasPath = false;
-      for (let v = 0; v < visible.length; v += 1) {
-        const i = visible[v];
-        if ((i & 1) !== parity) {
-          continue;
+    for (let slopeBucket = 0; slopeBucket <= 2; slopeBucket += 1) {
+      for (let parity = 0; parity <= 1; parity += 1) {
+        ctx.beginPath();
+        let hasPath = false;
+        for (let v = 0; v < visible.length; v += 1) {
+          const i = visible[v];
+          if ((i & 1) !== parity || this.segmentSlopeBuckets[i] !== slopeBucket) {
+            continue;
+          }
+          const a = this.ribbon[i];
+          const b = this.ribbon[(i + 1) % count];
+          const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
+          const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
+          const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
+          const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
+          ctx.moveTo(aL.x, aL.y);
+          ctx.lineTo(aR.x, aR.y);
+          ctx.lineTo(bR.x, bR.y);
+          ctx.lineTo(bL.x, bL.y);
+          ctx.closePath();
+          hasPath = true;
         }
-        const a = this.ribbon[i];
-        const b = this.ribbon[(i + 1) % count];
-        const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
-        const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
-        const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
-        const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
-        ctx.moveTo(aL.x, aL.y);
-        ctx.lineTo(aR.x, aR.y);
-        ctx.lineTo(bR.x, bR.y);
-        ctx.lineTo(bL.x, bL.y);
-        ctx.closePath();
-        hasPath = true;
-      }
-      if (hasPath) {
-        ctx.fillStyle = parity === 0 ? this.theme.asphaltEven : this.theme.asphaltOdd;
-        ctx.fill();
-        ctx.stroke();
+        if (hasPath) {
+          ctx.fillStyle = this.asphaltBySlope[slopeBucket][parity];
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     }
 
@@ -688,6 +795,210 @@ export class TrackRenderer {
   }
 
   /**
+   * Рисует локальные зоны неровностей полотна: бугры (bump), ямы (dip) и гребёнку (washboard).
+   */
+  private renderBumps(
+    ctx: CanvasRenderingContext2D,
+    camera: Vec2,
+    viewportCenter: Vec2,
+    width: number,
+    height: number,
+  ): void {
+    const bumps = this.track.bumps;
+    if (!bumps || bumps.length === 0) {
+      return;
+    }
+
+    for (let i = 0; i < bumps.length; i += 1) {
+      const bump = bumps[i];
+      const baseZ = this.bumpBaseZ[i] ?? 0;
+      const centerIso = world2DToIso(bump.pos, camera, viewportCenter, baseZ);
+      if (!isNearViewport(centerIso, width, height)) {
+        continue;
+      }
+      this.renderSingleBump(ctx, bump, baseZ, camera, viewportCenter);
+    }
+  }
+
+  private renderSingleBump(
+    ctx: CanvasRenderingContext2D,
+    bump: TrackBumpZone,
+    baseZ: number,
+    camera: Vec2,
+    viewportCenter: Vec2,
+  ): void {
+    const cosA = Math.cos(bump.angle);
+    const sinA = Math.sin(bump.angle);
+    const halfL = bump.length * 0.5;
+    const halfW = bump.width * 0.5;
+
+    const toIso = (lx: number, ly: number, dz = 0): Vec2 =>
+      worldToIso(
+        {
+          x: bump.pos.x + lx * cosA - ly * sinA,
+          y: bump.pos.y + lx * sinA + ly * cosA,
+          z: baseZ + dz,
+        },
+        camera,
+        viewportCenter,
+      );
+
+    if (bump.kind === 'bump') {
+      // Выпуклый поперечный бугор: освещённый заездной склон + тёмный теневой скат + блик гребня
+      const peakZ = Math.min(8, bump.amplitude * 0.65);
+      const frontFace = [
+        toIso(-halfL, -halfW, 0.3),
+        toIso(0, -halfW, peakZ),
+        toIso(0, halfW, peakZ),
+        toIso(-halfL, halfW, 0.3),
+      ];
+      drawPolygon(ctx, frontFace, 'rgba(255, 248, 224, 0.20)');
+
+      const backFace = [
+        toIso(0, -halfW, peakZ),
+        toIso(halfL, -halfW, 0.3),
+        toIso(halfL, halfW, 0.3),
+        toIso(0, halfW, peakZ),
+      ];
+      drawPolygon(ctx, backFace, 'rgba(6, 8, 14, 0.36)');
+
+      // Контрастная светлая кромка гребня
+      const ridgeL = toIso(0, -halfW + 4, peakZ + 0.4);
+      const ridgeR = toIso(0, halfW - 4, peakZ + 0.4);
+      ctx.strokeStyle = 'rgba(255, 220, 140, 0.52)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(ridgeL.x, ridgeL.y);
+      ctx.lineTo(ridgeR.x, ridgeR.y);
+      ctx.stroke();
+
+      // Боковые предупреждающие метки по краям бугра
+      for (const side of [-1, 1] as const) {
+        const y0 = side * (halfW - 7);
+        const y1 = side * halfW;
+        drawPolygon(
+          ctx,
+          [
+            toIso(-halfL * 0.45, y0, 0.6),
+            toIso(halfL * 0.45, y0, 0.6),
+            toIso(halfL * 0.45, y1, 0.6),
+            toIso(-halfL * 0.45, y1, 0.6),
+          ],
+          'rgba(244, 180, 26, 0.72)',
+          '#18181f',
+          0.9,
+        );
+      }
+      return;
+    }
+
+    if (bump.kind === 'dip') {
+      // Вогнутая яма/ухаб: тёмная просадка на входе и светлый откос на выходе
+      const troughZ = -Math.min(5, bump.amplitude * 0.4);
+      const leadFace = [
+        toIso(-halfL, -halfW, 0.2),
+        toIso(0, -halfW, troughZ),
+        toIso(0, halfW, troughZ),
+        toIso(-halfL, halfW, 0.2),
+      ];
+      drawPolygon(ctx, leadFace, 'rgba(4, 6, 12, 0.46)');
+
+      const exitFace = [
+        toIso(0, -halfW, troughZ),
+        toIso(halfL, -halfW, 0.2),
+        toIso(halfL, halfW, 0.2),
+        toIso(0, halfW, troughZ),
+      ];
+      drawPolygon(ctx, exitFace, 'rgba(220, 232, 255, 0.16)');
+
+      // Тёмная линия дна просадки и тонкий блик выходной кромки
+      const troughL = toIso(-halfL * 0.1, -halfW + 5, troughZ);
+      const troughR = toIso(-halfL * 0.1, halfW - 5, troughZ);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.52)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(troughL.x, troughL.y);
+      ctx.lineTo(troughR.x, troughR.y);
+      ctx.stroke();
+
+      const lipL = toIso(halfL * 0.85, -halfW + 4, 0.4);
+      const lipR = toIso(halfL * 0.85, halfW - 4, 0.4);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(lipL.x, lipL.y);
+      ctx.lineTo(lipR.x, lipR.y);
+      ctx.stroke();
+      return;
+    }
+
+    // Гребёнка («стиральная доска»): серия контрастных поперечных рёбер батчами (светлое + тёмное)
+    const cycles = Math.max(3, Math.min(10, Math.round(bump.cycles)));
+    const stepLen = bump.length / cycles;
+    const innerW = Math.max(8, halfW - 7);
+
+    // Светлые гребни волн — единый path
+    ctx.beginPath();
+    for (let c = 0; c < cycles; c += 1) {
+      const x0 = -halfL + c * stepLen;
+      const xMid = x0 + stepLen * 0.48;
+      const p0 = toIso(x0, -innerW, 0.4);
+      const p1 = toIso(xMid, -innerW, 1.8);
+      const p2 = toIso(xMid, innerW, 1.8);
+      const p3 = toIso(x0, innerW, 0.4);
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.lineTo(p3.x, p3.y);
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(240, 245, 255, 0.22)';
+    ctx.fill();
+
+    // Тёмные впадины волн — единый path
+    ctx.beginPath();
+    for (let c = 0; c < cycles; c += 1) {
+      const xMid = -halfL + c * stepLen + stepLen * 0.48;
+      const x1 = -halfL + (c + 1) * stepLen;
+      const p0 = toIso(xMid, -innerW, 1.6);
+      const p1 = toIso(x1, -innerW, 0.2);
+      const p2 = toIso(x1, innerW, 0.2);
+      const p3 = toIso(xMid, innerW, 1.6);
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.lineTo(p3.x, p3.y);
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(6, 8, 14, 0.40)';
+    ctx.fill();
+
+    // Боковые жёлто-тёмные предупредительные метки на обоих краях гребёнки (2 батча)
+    for (let parity = 0; parity <= 1; parity += 1) {
+      ctx.beginPath();
+      for (let c = parity; c < cycles; c += 2) {
+        const x0 = -halfL + c * stepLen;
+        const x1 = x0 + stepLen;
+        for (const side of [-1, 1] as const) {
+          const yIn = side * innerW;
+          const yOut = side * halfW;
+          const m0 = toIso(x0, yIn, 0.7);
+          const m1 = toIso(x1, yIn, 0.7);
+          const m2 = toIso(x1, yOut, 0.7);
+          const m3 = toIso(x0, yOut, 0.7);
+          ctx.moveTo(m0.x, m0.y);
+          ctx.lineTo(m1.x, m1.y);
+          ctx.lineTo(m2.x, m2.y);
+          ctx.lineTo(m3.x, m3.y);
+          ctx.closePath();
+        }
+      }
+      ctx.fillStyle = parity === 0 ? 'rgba(244, 180, 26, 0.82)' : 'rgba(20, 20, 28, 0.85)';
+      ctx.fill();
+    }
+  }
+
+  /**
    * Рисует металлические решётчатые трамплины со стрелками и видимым наклоном по оси Z.
    */
   private renderRamps(
@@ -697,18 +1008,21 @@ export class TrackRenderer {
     width: number,
     height: number,
   ): void {
-    for (const ramp of this.track.ramps) {
-      const centerIso = world2DToIso(ramp.pos, camera, viewportCenter, 0);
+    for (let i = 0; i < this.track.ramps.length; i += 1) {
+      const ramp = this.track.ramps[i];
+      const baseZ = this.rampBaseZ[i] ?? 0;
+      const centerIso = world2DToIso(ramp.pos, camera, viewportCenter, baseZ);
       if (!isNearViewport(centerIso, width, height)) {
         continue;
       }
-      this.renderSingleRamp(ctx, ramp, camera, viewportCenter);
+      this.renderSingleRamp(ctx, ramp, baseZ, camera, viewportCenter);
     }
   }
 
   private renderSingleRamp(
     ctx: CanvasRenderingContext2D,
     ramp: TrackRamp,
+    baseZ: number,
     camera: Vec2,
     viewportCenter: Vec2,
   ): void {
@@ -722,7 +1036,7 @@ export class TrackRenderer {
         {
           x: ramp.pos.x + lx * cosA - ly * sinA,
           y: ramp.pos.y + lx * sinA + ly * cosA,
-          z: lz,
+          z: baseZ + lz,
         },
         camera,
         viewportCenter,

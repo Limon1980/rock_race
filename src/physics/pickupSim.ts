@@ -25,6 +25,7 @@ export function createPickupsForTrack(track: Track): Pickup[] {
     spawnId: spawn.id,
     kind: spawn.kind,
     pos: { x: spawn.pos.x, y: spawn.pos.y },
+    groundZ: projectPointOnTrack(spawn.pos, track).groundZ,
     radius: PICKUP_RADIUS,
     value: spawn.kind === 'money' ? MONEY_PICKUP_VALUE : REPAIR_PICKUP_RATIO,
     active: true,

@@ -1008,12 +1008,26 @@ function bootstrap(): void {
         if (car.isPlayer && !isFinishSlowmo) {
           if (physicsEvents.jumped || physicsEvents.rampLaunch) {
             audio.playJump();
+          } else if (physicsEvents.crestLaunch && car.vel.z > 120) {
+            audio.playJump();
           }
           if (physicsEvents.nitroActivated) {
             audio.playNitro();
           }
           if (physicsEvents.outOfJumpCharges || physicsEvents.outOfNitroCharges) {
             announcer.announceOutOfCharges();
+          }
+          if (physicsEvents.washboardIntensity && physicsEvents.washboardIntensity > 0.05) {
+            race.screenShake = Math.max(
+              race.screenShake,
+              1.4 + physicsEvents.washboardIntensity * 2.6,
+            );
+          }
+          if (physicsEvents.bumpImpact && physicsEvents.bumpImpact > 0.35) {
+            race.screenShake = Math.max(
+              race.screenShake,
+              1.8 + physicsEvents.bumpImpact * 2.8,
+            );
           }
         }
 

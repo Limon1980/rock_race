@@ -14,6 +14,7 @@ import {
   analyzeTrackDiversityMetrics,
   analyzeTrackRibbonGeometry,
   isTrackClockwise,
+  orientedBoxesOverlap2D,
   projectPointOnTrack,
   TRACK_BARRIER_OFFSET,
   type RampLateralZone,
@@ -46,21 +47,21 @@ function createChemViRefineryLoop(): Track {
   const planet = getPlanetById('chem_vi');
   // 15 узлов -> 150 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: -60, y: -740, width: 248, elevation: 0 },  // 0: старт/финиш (вправо, 0°)
-    { x: 420, y: -740, width: 246, elevation: 0 },  // 1: северная стартовая прямая
-    { x: 900, y: -630, width: 256, elevation: 0 },  // 2: северо-восточный поворот
-    { x: 1010, y: -320, width: 248, elevation: 0 }, // 3: вход в 1-ю S-змейку
-    { x: 880, y: -20, width: 212, elevation: 0 },   // 4: внутренний левый вираж (узкий коридор)
-    { x: 840, y: 300, width: 204, elevation: 0 },   // 5: апекс узкой змейки
-    { x: 920, y: 580, width: 240, elevation: 0 },   // 6: выход из 1-й змейки (трамплин 1 вправо)
-    { x: 800, y: 850, width: 258, elevation: 0 },   // 7: юго-восточный разворот
-    { x: 360, y: 940, width: 254, elevation: 0 },   // 8: южная прямая (шахматная пара: левый)
-    { x: -260, y: 940, width: 254, elevation: 0 },  // 9: продолжение южной прямой (правый)
-    { x: -820, y: 840, width: 258, elevation: 0 },  // 10: юго-западный вираж
-    { x: -1100, y: 460, width: 250, elevation: 0 }, // 11: западный подъём (2-я S-перекладка)
-    { x: -960, y: 40, width: 226, elevation: 0 },   // 12: левый перегиб на западе
-    { x: -1020, y: -390, width: 246, elevation: 0 },// 13: северо-западный вираж
-    { x: -640, y: -740, width: 248, elevation: 0 }, // 14: подход к старту сзади
+    { x: -60, y: -740, width: 248, elevation: 0 },   // 0: старт/финиш (вправо, 0°)
+    { x: 420, y: -740, width: 246, elevation: 0 },   // 1: северная стартовая прямая
+    { x: 900, y: -630, width: 256, elevation: 10 },  // 2: северо-восточный поворот
+    { x: 1010, y: -320, width: 248, elevation: 20 }, // 3: вход в 1-ю S-змейку
+    { x: 880, y: -20, width: 212, elevation: 24 },   // 4: внутренний левый вираж (узкий коридор)
+    { x: 840, y: 300, width: 204, elevation: 18 },   // 5: апекс узкой змейки
+    { x: 920, y: 580, width: 240, elevation: 8 },    // 6: выход из 1-й змейки (трамплин 1 вправо)
+    { x: 800, y: 850, width: 258, elevation: 0 },    // 7: юго-восточный разворот
+    { x: 360, y: 940, width: 254, elevation: 6 },    // 8: южная прямая (шахматная пара: левый)
+    { x: -260, y: 940, width: 254, elevation: 14 },  // 9: продолжение южной прямой (правый)
+    { x: -820, y: 840, width: 258, elevation: 20 },  // 10: юго-западный вираж
+    { x: -1100, y: 460, width: 250, elevation: 16 }, // 11: западный подъём (2-я S-перекладка)
+    { x: -960, y: 40, width: 226, elevation: 10 },   // 12: левый перегиб на западе
+    { x: -1020, y: -390, width: 246, elevation: 4 }, // 13: северо-западный вираж
+    { x: -640, y: -740, width: 248, elevation: 0 },  // 14: подход к старту сзади
   ];
 
   return buildCircuitTrack({
@@ -75,6 +76,10 @@ function createChemViRefineryLoop(): Track {
       { id: 'chem3-ramp-1', nodeIndex: 64, lateralOffset: 38, length: 120, width: 92, height: 26, launchBoost: 235 },
       { id: 'chem3-ramp-2', nodeIndex: 82, lateralOffset: -46, length: 118, width: 88, height: 25, launchBoost: 230 },
       { id: 'chem3-ramp-3', nodeIndex: 94, lateralOffset: 46, length: 118, width: 88, height: 28, launchBoost: 250 },
+    ],
+    bumps: [
+      { id: 'chem3-bump-1', kind: 'bump', nodeIndex: 18, length: 76, width: 156, amplitude: 7.5 },
+      { id: 'chem3-wash-1', kind: 'washboard', nodeIndex: 114, length: 165, width: 150, amplitude: 4.5, cycles: 5 },
     ],
     pickups: [
       { id: 'chem3-money-1', kind: 'money', nodeIndex: 22, lateralOffset: -30 },
@@ -98,20 +103,20 @@ function createChemViSmelterGauntlet(): Track {
   const planet = getPlanetById('chem_vi');
   // 14 узлов -> 140 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: 460, y: 400, width: 248, elevation: 0 },   // 0: старт/финиш (~145° вниз-влево)
-    { x: 100, y: 650, width: 248, elevation: 0 },   // 1: юго-восточная прямая
-    { x: -360, y: 880, width: 274, elevation: 0 },  // 2: 1-я широкая южная шпилька
-    { x: -860, y: 740, width: 276, elevation: 0 },  // 3: выход из южной шпильки
-    { x: -1060, y: 300, width: 254, elevation: 0 }, // 4: западный подъём (трамплин 1 влево)
-    { x: -1120, y: -240, width: 254, elevation: 0 },// 5: продолжение западного подъёма
-    { x: -940, y: -760, width: 278, elevation: 0 }, // 6: 2-я широкая северо-западная шпилька
-    { x: -460, y: -860, width: 262, elevation: 0 }, // 7: выход на северную ступеньку
-    { x: -80, y: -540, width: 220, elevation: 0 },  // 8: внутренняя ступенька (левый поворот)
-    { x: 360, y: -560, width: 222, elevation: 0 },  // 9: выход со ступеньки
-    { x: 860, y: -580, width: 276, elevation: 0 },  // 10: 3-я широкая восточная шпилька
-    { x: 1160, y: -340, width: 264, elevation: 0 }, // 11: восточный спуск (трамплин 2 центр, высокий)
-    { x: 1140, y: -80, width: 254, elevation: 0 },  // 12: подход к финишу (трамплин 3 вправо)
-    { x: 800, y: 160, width: 248, elevation: 0 },   // 13: ровный выход на стартовую прямую (~145°)
+    { x: 460, y: 400, width: 248, elevation: 0 },    // 0: старт/финиш (~145° вниз-влево)
+    { x: 100, y: 650, width: 248, elevation: 0 },    // 1: юго-восточная прямая
+    { x: -360, y: 880, width: 274, elevation: 8 },   // 2: 1-я широкая южная шпилька
+    { x: -860, y: 740, width: 276, elevation: 18 },  // 3: выход из южной шпильки
+    { x: -1060, y: 300, width: 254, elevation: 24 }, // 4: западный подъём (трамплин 1 влево)
+    { x: -1120, y: -240, width: 254, elevation: 18 },// 5: продолжение западного подъёма
+    { x: -940, y: -760, width: 278, elevation: 8 },  // 6: 2-я широкая северо-западная шпилька
+    { x: -460, y: -860, width: 262, elevation: 0 },  // 7: выход на северную ступеньку
+    { x: -80, y: -540, width: 220, elevation: 10 },  // 8: внутренняя ступенька (левый поворот)
+    { x: 360, y: -560, width: 222, elevation: 20 },  // 9: выход со ступеньки
+    { x: 860, y: -580, width: 276, elevation: 22 },  // 10: 3-я широкая восточная шпилька
+    { x: 1160, y: -340, width: 264, elevation: 12 }, // 11: восточный спуск (трамплин 2 центр, высокий)
+    { x: 1140, y: -80, width: 254, elevation: 4 },   // 12: подход к финишу (трамплин 3 вправо)
+    { x: 800, y: 160, width: 248, elevation: 0 },    // 13: ровный выход на стартовую прямую (~145°)
   ];
 
   return buildCircuitTrack({
@@ -126,6 +131,10 @@ function createChemViSmelterGauntlet(): Track {
       { id: 'chem4-ramp-1', nodeIndex: 44, lateralOffset: -48, length: 124, width: 98, height: 27, launchBoost: 245 },
       { id: 'chem4-ramp-2', nodeIndex: 112, lateralOffset: 0, length: 138, width: 148, height: 33, launchBoost: 280 },
       { id: 'chem4-ramp-3', nodeIndex: 124, lateralOffset: 44, length: 120, width: 94, height: 26, launchBoost: 235 },
+    ],
+    bumps: [
+      { id: 'chem4-dip-1', kind: 'dip', nodeIndex: 22, length: 78, width: 160, amplitude: 7 },
+      { id: 'chem4-wash-1', kind: 'washboard', nodeIndex: 88, length: 160, width: 144, amplitude: 4.5, cycles: 5 },
     ],
     pickups: [
       { id: 'chem4-money-1', kind: 'money', nodeIndex: 20, lateralOffset: 34 },
@@ -153,20 +162,20 @@ function createDraconisMagmaGorge(): Track {
   const planet = getPlanetById('draconis');
   // 14 узлов -> 140 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: -1060, y: 120, width: 244, elevation: 0 }, // 0: старт/финиш (вверх, -90°)
-    { x: -1060, y: -340, width: 244, elevation: 0 },// 1: западная стартовая прямая
-    { x: -880, y: -780, width: 252, elevation: 0 }, // 2: северо-западный вираж
-    { x: -380, y: -880, width: 244, elevation: 0 }, // 3: верхняя полка (трамплин 1 вправо)
-    { x: 180, y: -840, width: 240, elevation: 0 },  // 4: 1-я ступень лестницы
-    { x: 560, y: -540, width: 228, elevation: 0 },  // 5: переход ко 2-й ступени
-    { x: 960, y: -420, width: 246, elevation: 0 },  // 6: левый перегиб 2-й ступени
-    { x: 1150, y: -10, width: 244, elevation: 0 },  // 7: восточный спуск
-    { x: 880, y: 300, width: 212, elevation: 0 },   // 8: вход в узкое ущелье (трамплин 2 центр)
-    { x: 420, y: 440, width: 202, elevation: 0 },   // 9: узкое диагональное ущелье (левый перегиб)
-    { x: 100, y: 740, width: 212, elevation: 0 },   // 10: выход из ущелья (трамплин 3 влево)
-    { x: -380, y: 860, width: 242, elevation: 0 },  // 11: нижняя ступень
-    { x: -840, y: 760, width: 250, elevation: 0 },  // 12: юго-западный вираж
-    { x: -1060, y: 480, width: 244, elevation: 0 }, // 13: подход к старту снизу
+    { x: -1060, y: 120, width: 244, elevation: 0 },  // 0: старт/финиш (вверх, -90°)
+    { x: -1060, y: -340, width: 244, elevation: 0 }, // 1: западная стартовая прямая
+    { x: -880, y: -780, width: 252, elevation: 14 }, // 2: северо-западный вираж
+    { x: -380, y: -880, width: 244, elevation: 28 }, // 3: верхняя полка (трамплин 1 вправо)
+    { x: 180, y: -840, width: 240, elevation: 34 },  // 4: 1-я ступень лестницы (вершина)
+    { x: 560, y: -540, width: 228, elevation: 20 },  // 5: переход ко 2-й ступени
+    { x: 960, y: -420, width: 246, elevation: 8 },   // 6: левый перегиб 2-й ступени
+    { x: 1150, y: -10, width: 244, elevation: 18 },  // 7: восточный спуск
+    { x: 880, y: 300, width: 212, elevation: 30 },   // 8: вход в узкое ущелье (трамплин 2 центр)
+    { x: 420, y: 440, width: 202, elevation: 18 },   // 9: узкое диагональное ущелье (левый перегиб)
+    { x: 100, y: 740, width: 212, elevation: 6 },    // 10: выход из ущелья (трамплин 3 влево)
+    { x: -380, y: 860, width: 242, elevation: 16 },  // 11: нижняя ступень
+    { x: -840, y: 760, width: 250, elevation: 10 },  // 12: юго-западный вираж
+    { x: -1060, y: 480, width: 244, elevation: 0 },  // 13: подход к старту снизу
   ];
 
   return buildCircuitTrack({
@@ -181,6 +190,11 @@ function createDraconisMagmaGorge(): Track {
       { id: 'drak3-ramp-1', nodeIndex: 34, lateralOffset: 38, length: 120, width: 90, height: 27, launchBoost: 245 },
       { id: 'drak3-ramp-2', nodeIndex: 82, lateralOffset: 0, length: 122, width: 112, height: 28, launchBoost: 250 },
       { id: 'drak3-ramp-3', nodeIndex: 106, lateralOffset: -36, length: 118, width: 90, height: 27, launchBoost: 240 },
+    ],
+    bumps: [
+      { id: 'drak3-bump-1', kind: 'bump', nodeIndex: 16, length: 76, width: 150, amplitude: 9 },
+      { id: 'drak3-wash-1', kind: 'washboard', nodeIndex: 56, length: 170, width: 144, amplitude: 5.5, cycles: 6 },
+      { id: 'drak3-dip-1', kind: 'dip', nodeIndex: 120, length: 76, width: 150, amplitude: 8.5 },
     ],
     pickups: [
       { id: 'drak3-money-1', kind: 'money', nodeIndex: 34, lateralOffset: -48 },
@@ -204,21 +218,21 @@ function createDraconisCalderaSprint(): Track {
   const planet = getPlanetById('draconis');
   // 15 узлов -> 150 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: 140, y: -880, width: 256, elevation: 0 },  // 0: старт/финиш (вправо, 0°)
-    { x: 660, y: -840, width: 272, elevation: 0 },  // 1: выход на мега-дугу
-    { x: 1160, y: -520, width: 282, elevation: 0 }, // 2: широченная дрифт-дуга
-    { x: 1320, y: 20, width: 284, elevation: 0 },   // 3: восточная дуга (трамплин 1 влево)
-    { x: 1140, y: 560, width: 278, elevation: 0 },  // 4: юго-восточная дуга
-    { x: 680, y: 920, width: 266, elevation: 0 },   // 5: нижний прогон (трамплин 2 вправо)
-    { x: 60, y: 980, width: 258, elevation: 0 },    // 6: южная прямая
-    { x: -500, y: 940, width: 262, elevation: 0 },  // 7: вход в нижний кончик бумеранга
-    { x: -780, y: 680, width: 264, elevation: 0 },  // 8: нижний кончик бумеранга
-    { x: -730, y: 360, width: 252, elevation: 0 },  // 9: выход к внутреннему апексу
-    { x: -500, y: 140, width: 234, elevation: 0 },  // 10: вход в левый апекс
-    { x: -480, y: -160, width: 232, elevation: 0 }, // 11: глубокий внутренний левый апекс
-    { x: -640, y: -410, width: 242, elevation: 0 }, // 12: выход от апекса (трамплин 3 влево)
-    { x: -650, y: -700, width: 258, elevation: 0 }, // 13: верхний кончик бумеранга
-    { x: -420, y: -880, width: 256, elevation: 0 }, // 14: финишный спурт (трамплин 4 центр, высокий)
+    { x: 140, y: -880, width: 256, elevation: 0 },   // 0: старт/финиш (вправо, 0°)
+    { x: 660, y: -840, width: 272, elevation: 0 },   // 1: выход на мега-дугу
+    { x: 1160, y: -520, width: 282, elevation: 14 }, // 2: широченная дрифт-дуга
+    { x: 1320, y: 20, width: 284, elevation: 28 },   // 3: восточная дуга (трамплин 1 влево)
+    { x: 1140, y: 560, width: 278, elevation: 34 },  // 4: юго-восточная дуга (гребень)
+    { x: 680, y: 920, width: 266, elevation: 24 },   // 5: нижний прогон (трамплин 2 вправо)
+    { x: 60, y: 980, width: 258, elevation: 12 },    // 6: южная прямая
+    { x: -500, y: 940, width: 262, elevation: 22 },  // 7: вход в нижний кончик бумеранга
+    { x: -780, y: 680, width: 264, elevation: 32 },  // 8: нижний кончик бумеранга (пик)
+    { x: -730, y: 360, width: 252, elevation: 18 },  // 9: выход к внутреннему апексу
+    { x: -500, y: 140, width: 234, elevation: 6 },   // 10: вход в левый апекс
+    { x: -480, y: -160, width: 232, elevation: 16 }, // 11: глубокий внутренний левый апекс
+    { x: -640, y: -410, width: 242, elevation: 28 }, // 12: выход от апекса (трамплин 3 влево)
+    { x: -650, y: -700, width: 258, elevation: 14 }, // 13: верхний кончик бумеранга
+    { x: -420, y: -880, width: 256, elevation: 0 },  // 14: финишный спурт (трамплин 4 центр, высокий)
   ];
 
   return buildCircuitTrack({
@@ -234,6 +248,11 @@ function createDraconisCalderaSprint(): Track {
       { id: 'drak4-ramp-2', nodeIndex: 58, lateralOffset: 46, length: 124, width: 96, height: 28, launchBoost: 250 },
       { id: 'drak4-ramp-3', nodeIndex: 122, lateralOffset: -44, length: 122, width: 94, height: 27, launchBoost: 245 },
       { id: 'drak4-ramp-4', nodeIndex: 141, lateralOffset: 0, length: 140, width: 146, height: 34, launchBoost: 285 },
+    ],
+    bumps: [
+      { id: 'drak4-dip-1', kind: 'dip', nodeIndex: 16, length: 78, width: 166, amplitude: 8.5 },
+      { id: 'drak4-wash-1', kind: 'washboard', nodeIndex: 74, length: 185, width: 160, amplitude: 5.5, cycles: 6 },
+      { id: 'drak4-bump-1', kind: 'bump', nodeIndex: 104, length: 76, width: 146, amplitude: 9 },
     ],
     pickups: [
       { id: 'drak4-money-1', kind: 'money', nodeIndex: 31, lateralOffset: 60 },
@@ -263,18 +282,18 @@ function createNhoGlacierOval(): Track {
   const planet = getPlanetById('nho');
   // 12 узлов -> 120 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: -160, y: -680, width: 264, elevation: 0 }, // 0: старт/финиш (вправо, 0°)
-    { x: 380, y: -680, width: 268, elevation: 0 },  // 1: северная прямая
-    { x: 940, y: -520, width: 288, elevation: 0 },  // 2: широкая восточная дуга
-    { x: 1220, y: -20, width: 292, elevation: 0 },  // 3: максимальная ширина 292
-    { x: 1040, y: 500, width: 284, elevation: 0 },  // 4: восточный выход (трамплин 1 вправо)
-    { x: 560, y: 740, width: 270, elevation: 0 },   // 5: подход к левому излому фасоли
-    { x: 80, y: 460, width: 254, elevation: 0 },    // 6: левый излом на юге (фасоль)
-    { x: -420, y: 680, width: 266, elevation: 0 },  // 7: выход из фасоли
-    { x: -920, y: 580, width: 276, elevation: 0 },  // 8: юго-западный вираж
-    { x: -1080, y: 120, width: 274, elevation: 0 }, // 9: западный подъём (трамплин 2 влево)
-    { x: -960, y: -420, width: 270, elevation: 0 }, // 10: северо-западная дуга
-    { x: -580, y: -680, width: 264, elevation: 0 }, // 11: подход к старту сзади
+    { x: -160, y: -680, width: 264, elevation: 0 },  // 0: старт/финиш (вправо, 0°)
+    { x: 380, y: -680, width: 268, elevation: 0 },   // 1: северная прямая
+    { x: 940, y: -520, width: 288, elevation: 14 },  // 2: широкая восточная дуга
+    { x: 1220, y: -20, width: 292, elevation: 28 },  // 3: максимальная ширина 292
+    { x: 1040, y: 500, width: 284, elevation: 32 },  // 4: восточный выход (трамплин 1 вправо)
+    { x: 560, y: 740, width: 270, elevation: 20 },   // 5: подход к левому излому фасоли
+    { x: 80, y: 460, width: 254, elevation: 8 },     // 6: левый излом на юге (фасоль)
+    { x: -420, y: 680, width: 266, elevation: 18 },  // 7: выход из фасоли
+    { x: -920, y: 580, width: 276, elevation: 28 },  // 8: юго-западный вираж
+    { x: -1080, y: 120, width: 274, elevation: 18 }, // 9: западный подъём (трамплин 2 влево)
+    { x: -960, y: -420, width: 270, elevation: 8 },  // 10: северо-западная дуга
+    { x: -580, y: -680, width: 264, elevation: 0 },  // 11: подход к старту сзади
   ];
 
   return buildCircuitTrack({
@@ -288,6 +307,11 @@ function createNhoGlacierOval(): Track {
     ramps: [
       { id: 'nho1-ramp-1', nodeIndex: 42, lateralOffset: 54, length: 128, width: 104, height: 28, launchBoost: 245 },
       { id: 'nho1-ramp-2', nodeIndex: 92, lateralOffset: -52, length: 128, width: 104, height: 28, launchBoost: 245 },
+    ],
+    bumps: [
+      { id: 'nho1-wash-1', kind: 'washboard', nodeIndex: 18, length: 185, width: 172, amplitude: 5.5, cycles: 6 },
+      { id: 'nho1-dip-1', kind: 'dip', nodeIndex: 62, length: 78, width: 160, amplitude: 8.5 },
+      { id: 'nho1-bump-1', kind: 'bump', nodeIndex: 108, length: 78, width: 168, amplitude: 9 },
     ],
     pickups: [
       { id: 'nho1-money-1', kind: 'money', nodeIndex: 18, lateralOffset: -36 },
@@ -310,22 +334,22 @@ function createNhoCryoChicane(): Track {
   const planet = getPlanetById('nho');
   // 16 узлов -> 160 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: 460, y: 380, width: 248, elevation: 0 },   // 0: старт/финиш (вниз, +90°)
-    { x: 460, y: 800, width: 254, elevation: 0 },   // 1: спуск по рукоятке Т-молота
-    { x: 240, y: 1140, width: 266, elevation: 0 },  // 2: южная дуга рукоятки
-    { x: -240, y: 1140, width: 266, elevation: 0 }, // 3: южный пролёт (трамплин 1 центр)
-    { x: -460, y: 780, width: 252, elevation: 0 },  // 4: западный подъём (трамплин 2 вправо)
-    { x: -460, y: 240, width: 234, elevation: 0 },  // 5: подход к 1-му левому переходу
-    { x: -680, y: -120, width: 228, elevation: 0 }, // 6: 1-й левый поворот в голову молота
-    { x: -1070, y: -330, width: 254, elevation: 0 },// 7: западный торец головы
-    { x: -1130, y: -700, width: 268, elevation: 0 },// 8: северо-западный вираж
-    { x: -720, y: -980, width: 256, elevation: 0 }, // 9: верхняя перекладина (трамплин 3 влево)
-    { x: 0, y: -980, width: 252, elevation: 0 },    // 10: центр перекладины
-    { x: 720, y: -960, width: 256, elevation: 0 },  // 11: восточное крыло головы
-    { x: 1130, y: -670, width: 268, elevation: 0 }, // 12: северо-восточный торец
-    { x: 1060, y: -290, width: 250, elevation: 0 }, // 13: возврат к оси молота
-    { x: 660, y: -100, width: 228, elevation: 0 },  // 14: 2-й левый переход вниз в рукоятку
-    { x: 460, y: 100, width: 248, elevation: 0 },   // 15: ровный подход к старту сверху
+    { x: 460, y: 380, width: 248, elevation: 0 },    // 0: старт/финиш (вниз, +90°)
+    { x: 460, y: 800, width: 254, elevation: 0 },    // 1: спуск по рукоятке Т-молота
+    { x: 240, y: 1140, width: 266, elevation: 12 },  // 2: южная дуга рукоятки
+    { x: -240, y: 1140, width: 266, elevation: 26 }, // 3: южный пролёт (трамплин 1 центр)
+    { x: -460, y: 780, width: 252, elevation: 32 },  // 4: западный подъём (трамплин 2 вправо)
+    { x: -460, y: 240, width: 234, elevation: 18 },  // 5: подход к 1-му левому переходу
+    { x: -680, y: -120, width: 228, elevation: 6 },  // 6: 1-й левый поворот в голову молота
+    { x: -1070, y: -330, width: 254, elevation: 14 },// 7: западный торец головы
+    { x: -1130, y: -700, width: 268, elevation: 28 },// 8: северо-западный вираж
+    { x: -720, y: -980, width: 256, elevation: 30 }, // 9: верхняя перекладина (трамплин 3 влево)
+    { x: 0, y: -980, width: 252, elevation: 18 },    // 10: центр перекладины
+    { x: 720, y: -960, width: 256, elevation: 10 },  // 11: восточное крыло головы
+    { x: 1130, y: -670, width: 268, elevation: 22 }, // 12: северо-восточный торец
+    { x: 1060, y: -290, width: 250, elevation: 26 }, // 13: возврат к оси молота
+    { x: 660, y: -100, width: 228, elevation: 12 },  // 14: 2-й левый переход вниз в рукоятку
+    { x: 460, y: 100, width: 248, elevation: 0 },    // 15: ровный подход к старту сверху
   ];
 
   return buildCircuitTrack({
@@ -340,6 +364,11 @@ function createNhoCryoChicane(): Track {
       { id: 'nho2-ramp-1', nodeIndex: 25, lateralOffset: 0, length: 130, width: 130, height: 28, launchBoost: 248 },
       { id: 'nho2-ramp-2', nodeIndex: 44, lateralOffset: 42, length: 122, width: 96, height: 27, launchBoost: 240 },
       { id: 'nho2-ramp-3', nodeIndex: 96, lateralOffset: -42, length: 124, width: 96, height: 28, launchBoost: 248 },
+    ],
+    bumps: [
+      { id: 'nho2-wash-1', kind: 'washboard', nodeIndex: 64, length: 175, width: 144, amplitude: 5.5, cycles: 6 },
+      { id: 'nho2-dip-1', kind: 'dip', nodeIndex: 112, length: 78, width: 160, amplitude: 8.5 },
+      { id: 'nho2-bump-1', kind: 'bump', nodeIndex: 140, length: 76, width: 144, amplitude: 9 },
     ],
     pickups: [
       { id: 'nho2-money-1', kind: 'money', nodeIndex: 31, lateralOffset: 0 },
@@ -363,19 +392,19 @@ function createNhoFrostbiteRidge(): Track {
   const planet = getPlanetById('nho');
   // 13 узлов -> 130 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: -300, y: -160, width: 252, elevation: 0 }, // 0: старт/финиш (~-40° вверх-вправо)
-    { x: 100, y: -496, width: 252, elevation: 0 },  // 1: 1-я диагональ (трамплин 1 влево)
-    { x: 560, y: -860, width: 264, elevation: 0 },  // 2: подход к NE-шпильке
-    { x: 1060, y: -870, width: 278, elevation: 0 }, // 3: северо-восточная шпилька
-    { x: 1280, y: -400, width: 274, elevation: 0 }, // 4: выход на обратную диагональ
-    { x: 920, y: 20, width: 252, elevation: 0 },    // 5: верхняя часть обратной диагонали
-    { x: 520, y: 200, width: 238, elevation: 0 },   // 6: левый перегиб в середине обратной диагонали
-    { x: 360, y: 600, width: 248, elevation: 0 },   // 7: нижняя обратная диагональ (трамплин 2 вправо)
-    { x: -60, y: 920, width: 260, elevation: 0 },   // 8: спуск к SW-шпильке
-    { x: -640, y: 1080, width: 276, elevation: 0 }, // 9: юго-западная шпилька
-    { x: -1110, y: 790, width: 274, elevation: 0 }, // 10: выход из нижней шпильки (трамплин 3 центр)
-    { x: -1060, y: 380, width: 256, elevation: 0 }, // 11: подъём к стартовой диагонали
-    { x: -680, y: 160, width: 252, elevation: 0 },  // 12: подход к старту сзади (~-40°)
+    { x: -300, y: -160, width: 252, elevation: 0 },  // 0: старт/финиш (~-40° вверх-вправо)
+    { x: 100, y: -496, width: 252, elevation: 0 },   // 1: 1-я диагональ (трамплин 1 влево)
+    { x: 560, y: -860, width: 264, elevation: 16 },  // 2: подход к NE-шпильке
+    { x: 1060, y: -870, width: 278, elevation: 30 }, // 3: северо-восточная шпилька (хребет)
+    { x: 1280, y: -400, width: 274, elevation: 22 }, // 4: выход на обратную диагональ
+    { x: 920, y: 20, width: 252, elevation: 8 },     // 5: верхняя часть обратной диагонали
+    { x: 520, y: 200, width: 238, elevation: 16 },   // 6: левый перегиб в середине обратной диагонали
+    { x: 360, y: 600, width: 248, elevation: 32 },   // 7: нижняя обратная диагональ (трамплин 2 вправо)
+    { x: -60, y: 920, width: 260, elevation: 20 },   // 8: спуск к SW-шпильке
+    { x: -640, y: 1080, width: 276, elevation: 10 }, // 9: юго-западная шпилька
+    { x: -1110, y: 790, width: 274, elevation: 22 }, // 10: выход из нижней шпильки (трамплин 3 центр)
+    { x: -1060, y: 380, width: 256, elevation: 12 }, // 11: подъём к стартовой диагонали
+    { x: -680, y: 160, width: 252, elevation: 0 },   // 12: подход к старту сзади (~-40°)
   ];
 
   return buildCircuitTrack({
@@ -390,6 +419,11 @@ function createNhoFrostbiteRidge(): Track {
       { id: 'nho3-ramp-1', nodeIndex: 15, lateralOffset: -46, length: 124, width: 98, height: 28, launchBoost: 248 },
       { id: 'nho3-ramp-2', nodeIndex: 74, lateralOffset: 46, length: 124, width: 98, height: 28, launchBoost: 248 },
       { id: 'nho3-ramp-3', nodeIndex: 112, lateralOffset: 0, length: 138, width: 146, height: 31, launchBoost: 265 },
+    ],
+    bumps: [
+      { id: 'nho3-bump-1', kind: 'bump', nodeIndex: 32, length: 78, width: 166, amplitude: 9 },
+      { id: 'nho3-wash-1', kind: 'washboard', nodeIndex: 52, length: 180, width: 158, amplitude: 5.5, cycles: 6 },
+      { id: 'nho3-dip-1', kind: 'dip', nodeIndex: 92, length: 78, width: 166, amplitude: 8.5 },
     ],
     pickups: [
       { id: 'nho3-money-1', kind: 'money', nodeIndex: 15, lateralOffset: 54 },
@@ -412,20 +446,20 @@ function createNhoPolarVortex(): Track {
   const planet = getPlanetById('nho');
   // 14 узлов -> 140 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: 160, y: 740, width: 248, elevation: 0 },   // 0: старт/финиш (влево, 180°)
-    { x: -360, y: 740, width: 246, elevation: 0 },  // 1: южная прямая
-    { x: -940, y: 660, width: 264, elevation: 0 },  // 2: вход в западную лопасть
-    { x: -1280, y: 200, width: 270, elevation: 0 }, // 3: западная секция (трамплин 1 вправо)
-    { x: -1100, y: -300, width: 256, elevation: 0 },// 4: выход из западной лопасти
-    { x: -730, y: -470, width: 220, elevation: 0 }, // 5: 1-я внутренняя левая перекладка
-    { x: -580, y: -840, width: 250, elevation: 0 }, // 6: подъём в северную лопасть
-    { x: -120, y: -1100, width: 268, elevation: 0 },// 7: вершина северной лопасти
-    { x: 410, y: -960, width: 258, elevation: 0 },  // 8: северная секция (трамплин 2 влево)
-    { x: 600, y: -540, width: 218, elevation: 0 },  // 9: 2-я внутренняя левая перекладка
-    { x: 1060, y: -340, width: 248, elevation: 0 }, // 10: вход в восточную лопасть
-    { x: 1300, y: 80, width: 268, elevation: 0 },   // 11: восточная секция (трамплин 3 центр)
-    { x: 1120, y: 560, width: 258, elevation: 0 },  // 12: выход на финиш (трамплин 4 вправо)
-    { x: 660, y: 740, width: 248, elevation: 0 },   // 13: подход к старту сзади
+    { x: 160, y: 740, width: 248, elevation: 0 },    // 0: старт/финиш (влево, 180°)
+    { x: -360, y: 740, width: 246, elevation: 0 },   // 1: южная прямая
+    { x: -940, y: 660, width: 264, elevation: 14 },  // 2: вход в западную лопасть
+    { x: -1280, y: 200, width: 270, elevation: 30 }, // 3: западная секция (трамплин 1 вправо)
+    { x: -1100, y: -300, width: 256, elevation: 24 },// 4: выход из западной лопасти
+    { x: -730, y: -470, width: 220, elevation: 10 }, // 5: 1-я внутренняя левая перекладка
+    { x: -580, y: -840, width: 250, elevation: 22 }, // 6: подъём в северную лопасть
+    { x: -120, y: -1100, width: 268, elevation: 32 },// 7: вершина северной лопасти
+    { x: 410, y: -960, width: 258, elevation: 18 },  // 8: северная секция (трамплин 2 влево)
+    { x: 600, y: -540, width: 218, elevation: 6 },   // 9: 2-я внутренняя левая перекладка
+    { x: 1060, y: -340, width: 248, elevation: 20 }, // 10: вход в восточную лопасть
+    { x: 1300, y: 80, width: 268, elevation: 30 },   // 11: восточная секция (трамплин 3 центр)
+    { x: 1120, y: 560, width: 258, elevation: 14 },  // 12: выход на финиш (трамплин 4 вправо)
+    { x: 660, y: 740, width: 248, elevation: 0 },    // 13: подход к старту сзади
   ];
 
   return buildCircuitTrack({
@@ -441,6 +475,11 @@ function createNhoPolarVortex(): Track {
       { id: 'nho4-ramp-2', nodeIndex: 76, lateralOffset: -42, length: 122, width: 94, height: 27, launchBoost: 245 },
       { id: 'nho4-ramp-3', nodeIndex: 109, lateralOffset: 0, length: 130, width: 124, height: 29, launchBoost: 255 },
       { id: 'nho4-ramp-4', nodeIndex: 126, lateralOffset: 40, length: 120, width: 92, height: 27, launchBoost: 242 },
+    ],
+    bumps: [
+      { id: 'nho4-wash-1', kind: 'washboard', nodeIndex: 14, length: 180, width: 156, amplitude: 5.5, cycles: 6 },
+      { id: 'nho4-dip-1', kind: 'dip', nodeIndex: 54, length: 74, width: 140, amplitude: 8.5 },
+      { id: 'nho4-bump-1', kind: 'bump', nodeIndex: 92, length: 74, width: 140, amplitude: 9 },
     ],
     pickups: [
       { id: 'nho4-money-1', kind: 'money', nodeIndex: 31, lateralOffset: -54 },
@@ -469,20 +508,20 @@ function createInfernoStarportAlpha(): Track {
   const planet = getPlanetById('inferno');
   // 14 узлов -> 140 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: -1160, y: 140, width: 248, elevation: 0 }, // 0: старт/финиш (вверх, -90°)
-    { x: -1160, y: -360, width: 248, elevation: 0 },// 1: разгон вверх
-    { x: -940, y: -800, width: 266, elevation: 0 }, // 2: выход на взлётную полосу
-    { x: -380, y: -860, width: 262, elevation: 0 }, // 3: взлётная полоса (шахматный левый)
-    { x: 260, y: -860, width: 262, elevation: 0 },  // 4: взлётная полоса (шахматный правый)
-    { x: 880, y: -820, width: 268, elevation: 0 },  // 5: конец взлётной полосы
-    { x: 1280, y: -420, width: 272, elevation: 0 }, // 6: широкий ангарный вираж
-    { x: 1150, y: 60, width: 256, elevation: 0 },   // 7: вход в ангарный крюк
-    { x: 720, y: 220, width: 238, elevation: 0 },   // 8: левый поворот крюка
-    { x: 520, y: 560, width: 244, elevation: 0 },   // 9: выход из крюка
-    { x: 160, y: 900, width: 260, elevation: 0 },   // 10: южный разворот
-    { x: -380, y: 940, width: 262, elevation: 0 },  // 11: южный возврат (трамплин 3 центр)
-    { x: -900, y: 820, width: 258, elevation: 0 },  // 12: подход к западной прямой
-    { x: -1160, y: 520, width: 248, elevation: 0 }, // 13: выход на старт снизу
+    { x: -1160, y: 140, width: 248, elevation: 0 },  // 0: старт/финиш (вверх, -90°)
+    { x: -1160, y: -360, width: 248, elevation: 0 }, // 1: разгон вверх
+    { x: -940, y: -800, width: 266, elevation: 4 },  // 2: выход на взлётную полосу
+    { x: -380, y: -860, width: 262, elevation: 42 }, // 3: взлётная полоса (крутой гребень для отрыва)
+    { x: 260, y: -860, width: 262, elevation: 8 },   // 4: спуск по взлётке (шахматный правый)
+    { x: 880, y: -820, width: 268, elevation: 4 },   // 5: конец взлётной полосы
+    { x: 1280, y: -420, width: 272, elevation: 12 }, // 6: широкий ангарный вираж
+    { x: 1150, y: 60, width: 256, elevation: 42 },   // 7: вход в ангарный крюк (вершина для отрыва)
+    { x: 720, y: 220, width: 238, elevation: 10 },   // 8: левый поворот крюка
+    { x: 520, y: 560, width: 244, elevation: 4 },    // 9: выход из крюка
+    { x: 160, y: 900, width: 260, elevation: 38 },   // 10: южный разворот (гребень)
+    { x: -380, y: 940, width: 262, elevation: 14 },  // 11: южный возврат (трамплин 3 центр)
+    { x: -900, y: 820, width: 258, elevation: 6 },   // 12: подход к западной прямой
+    { x: -1160, y: 520, width: 248, elevation: 0 },  // 13: выход на старт снизу
   ];
 
   return buildCircuitTrack({
@@ -497,6 +536,12 @@ function createInfernoStarportAlpha(): Track {
       { id: 'inf1-ramp-1', nodeIndex: 32, lateralOffset: -48, length: 124, width: 96, height: 24, launchBoost: 225 },
       { id: 'inf1-ramp-2', nodeIndex: 44, lateralOffset: 48, length: 132, width: 96, height: 34, launchBoost: 285 },
       { id: 'inf1-ramp-3', nodeIndex: 109, lateralOffset: 0, length: 140, width: 150, height: 32, launchBoost: 275 },
+    ],
+    bumps: [
+      { id: 'inf1-bump-1', kind: 'bump', nodeIndex: 16, length: 80, width: 160, amplitude: 10.5 },
+      { id: 'inf1-wash-1', kind: 'washboard', nodeIndex: 62, length: 205, width: 168, amplitude: 6.5, cycles: 7 },
+      { id: 'inf1-dip-1', kind: 'dip', nodeIndex: 84, length: 78, width: 150, amplitude: 10 },
+      { id: 'inf1-wash-2', kind: 'washboard', nodeIndex: 126, length: 195, width: 160, amplitude: 6.5, cycles: 7 },
     ],
     pickups: [
       { id: 'inf1-money-1', kind: 'money', nodeIndex: 32, lateralOffset: 56 },
@@ -520,22 +565,22 @@ function createInfernoNeonOverdrive(): Track {
   const planet = getPlanetById('inferno');
   // 16 узлов -> 160 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: -140, y: -780, width: 246, elevation: 0 }, // 0: старт/финиш (вправо, 0°)
-    { x: 420, y: -780, width: 246, elevation: 0 },  // 1: северная стартовая прямая
-    { x: 940, y: -680, width: 254, elevation: 0 },  // 2: северо-восточный вираж (правый)
-    { x: 1050, y: -350, width: 242, elevation: 0 }, // 3: вход в 1-й зуб пилы
-    { x: 900, y: -40, width: 210, elevation: 0 },   // 4: 1-й левый перегиб
-    { x: 850, y: 300, width: 206, elevation: 0 },   // 5: между перекладками (трамплин 1 вправо)
-    { x: 920, y: 600, width: 240, elevation: 0 },   // 6: 2-й правый зуб пилы
-    { x: 790, y: 850, width: 252, elevation: 0 },   // 7: юго-восточный вираж
-    { x: 360, y: 880, width: 234, elevation: 0 },   // 8: вход во 2-й левый перегиб
-    { x: -60, y: 650, width: 210, elevation: 0 },   // 9: 2-й левый перегиб на юге
-    { x: -500, y: 860, width: 236, elevation: 0 },  // 10: выход из пилы (трамплин 2 влево)
-    { x: -980, y: 760, width: 252, elevation: 0 },  // 11: юго-западный вираж
-    { x: -1180, y: 260, width: 248, elevation: 0 }, // 12: западная скоростная прямая (трамплин 3 центр)
-    { x: -1140, y: -320, width: 248, elevation: 0 },// 13: продолжение скоростной прямой
-    { x: -880, y: -740, width: 252, elevation: 0 }, // 14: выход на северную прямую
-    { x: -560, y: -780, width: 246, elevation: 0 }, // 15: подход к старту сзади
+    { x: -140, y: -780, width: 246, elevation: 0 },  // 0: старт/финиш (вправо, 0°)
+    { x: 420, y: -780, width: 246, elevation: 0 },   // 1: северная стартовая прямая
+    { x: 940, y: -680, width: 254, elevation: 6 },   // 2: северо-восточный вираж (правый)
+    { x: 1050, y: -350, width: 242, elevation: 42 }, // 3: вход в 1-й зуб пилы (крутой гребень)
+    { x: 900, y: -40, width: 210, elevation: 8 },    // 4: 1-й левый перегиб
+    { x: 850, y: 300, width: 206, elevation: 6 },    // 5: между перекладками (трамплин 1 вправо)
+    { x: 920, y: 600, width: 240, elevation: 42 },   // 6: 2-й правый зуб пилы (пик для отрыва)
+    { x: 790, y: 850, width: 252, elevation: 14 },   // 7: юго-восточный вираж
+    { x: 360, y: 880, width: 234, elevation: 4 },    // 8: вход во 2-й левый перегиб
+    { x: -60, y: 650, width: 210, elevation: 38 },   // 9: 2-й левый перегиб на юге (гребень)
+    { x: -500, y: 860, width: 236, elevation: 10 },  // 10: выход из пилы (трамплин 2 влево)
+    { x: -980, y: 760, width: 252, elevation: 40 },  // 11: юго-западный вираж (пик)
+    { x: -1180, y: 260, width: 248, elevation: 10 }, // 12: западная скоростная прямая (трамплин 3 центр)
+    { x: -1140, y: -320, width: 248, elevation: 4 }, // 13: продолжение скоростной прямой
+    { x: -880, y: -740, width: 252, elevation: 18 }, // 14: выход на северную прямую
+    { x: -560, y: -780, width: 246, elevation: 0 },  // 15: подход к старту сзади
   ];
 
   return buildCircuitTrack({
@@ -550,6 +595,12 @@ function createInfernoNeonOverdrive(): Track {
       { id: 'inf2-ramp-1', nodeIndex: 52, lateralOffset: 36, length: 118, width: 86, height: 27, launchBoost: 245 },
       { id: 'inf2-ramp-2', nodeIndex: 104, lateralOffset: -36, length: 118, width: 86, height: 27, launchBoost: 245 },
       { id: 'inf2-ramp-3', nodeIndex: 126, lateralOffset: 0, length: 136, width: 126, height: 33, launchBoost: 280 },
+    ],
+    bumps: [
+      { id: 'inf2-wash-1', kind: 'washboard', nodeIndex: 18, length: 195, width: 156, amplitude: 6.5, cycles: 7 },
+      { id: 'inf2-bump-1', kind: 'bump', nodeIndex: 38, length: 76, width: 140, amplitude: 10.5 },
+      { id: 'inf2-dip-1', kind: 'dip', nodeIndex: 78, length: 76, width: 148, amplitude: 10 },
+      { id: 'inf2-wash-2', kind: 'washboard', nodeIndex: 142, length: 190, width: 156, amplitude: 6.5, cycles: 7 },
     ],
     pickups: [
       { id: 'inf2-money-1', kind: 'money', nodeIndex: 22, lateralOffset: -28 },
@@ -573,23 +624,23 @@ function createInfernoOrbitalReactor(): Track {
   const planet = getPlanetById('inferno');
   // 17 узлов -> 170 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: 1020, y: 80, width: 248, elevation: 0 },   // 0: старт/финиш (вниз, +90°)
-    { x: 1020, y: 500, width: 252, elevation: 0 },  // 1: восточный старт вниз
-    { x: 740, y: 880, width: 266, elevation: 0 },   // 2: юго-восточная дуга
-    { x: 160, y: 920, width: 256, elevation: 0 },   // 3: южное крыло (трамплин 1 влево)
-    { x: -460, y: 880, width: 256, elevation: 0 },  // 4: продолжение южного крыла
-    { x: -770, y: 790, width: 266, elevation: 0 },  // 5: вход в юго-западный разворот
-    { x: -890, y: 500, width: 258, elevation: 0 },  // 6: подход к ядру (трамплин 2 вправо)
-    { x: -730, y: 250, width: 238, elevation: 0 },  // 7: вход к ядру реактора
-    { x: -450, y: 140, width: 226, elevation: 0 },  // 8: обход ядра (затяжной левый разворот)
-    { x: -250, y: -100, width: 228, elevation: 0 }, // 9: продолжение левого разворота
-    { x: -310, y: -390, width: 236, elevation: 0 }, // 10: выход от ядра
-    { x: -470, y: -640, width: 248, elevation: 0 }, // 11: западный выезд
-    { x: -440, y: -940, width: 264, elevation: 0 }, // 12: северо-западный наконечник
-    { x: -180, y: -1090, width: 256, elevation: 0 },// 13: северное крыло (трамплин 3 центр, высокий)
-    { x: 260, y: -940, width: 256, elevation: 0 },  // 14: продолжение северного крыла
-    { x: 860, y: -760, width: 262, elevation: 0 },  // 15: северо-восточный вираж
-    { x: 1020, y: -340, width: 248, elevation: 0 }, // 16: финишный спуск (трамплин 4 влево)
+    { x: 1020, y: 80, width: 248, elevation: 0 },    // 0: старт/финиш (вниз, +90°)
+    { x: 1020, y: 500, width: 252, elevation: 0 },   // 1: восточный старт вниз
+    { x: 740, y: 880, width: 266, elevation: 6 },    // 2: юго-восточная дуга
+    { x: 160, y: 920, width: 256, elevation: 42 },   // 3: южное крыло (крутой гребень)
+    { x: -460, y: 880, width: 256, elevation: 10 },  // 4: продолжение южного крыла
+    { x: -770, y: 790, width: 266, elevation: 4 },   // 5: вход в юго-западный разворот
+    { x: -890, y: 500, width: 258, elevation: 38 },  // 6: подход к ядру (пик для отрыва)
+    { x: -730, y: 250, width: 238, elevation: 8 },   // 7: вход к ядру реактора
+    { x: -450, y: 140, width: 226, elevation: 4 },   // 8: обход ядра (затяжной левый разворот)
+    { x: -250, y: -100, width: 228, elevation: 36 }, // 9: продолжение левого разворота (гребень)
+    { x: -310, y: -390, width: 236, elevation: 10 }, // 10: выход от ядра
+    { x: -470, y: -640, width: 248, elevation: 42 }, // 11: западный выезд (пик)
+    { x: -440, y: -940, width: 264, elevation: 14 }, // 12: северо-западный наконечник
+    { x: -180, y: -1090, width: 256, elevation: 6 }, // 13: северное крыло (трамплин 3 центр, высокий)
+    { x: 260, y: -940, width: 256, elevation: 34 },  // 14: продолжение северного крыла
+    { x: 860, y: -760, width: 262, elevation: 10 },  // 15: северо-восточный вираж
+    { x: 1020, y: -340, width: 248, elevation: 0 },  // 16: финишный спуск (трамплин 4 влево)
   ];
 
   return buildCircuitTrack({
@@ -605,6 +656,12 @@ function createInfernoOrbitalReactor(): Track {
       { id: 'inf3-ramp-2', nodeIndex: 72, lateralOffset: 44, length: 122, width: 94, height: 28, launchBoost: 250 },
       { id: 'inf3-ramp-3', nodeIndex: 136, lateralOffset: 0, length: 138, width: 138, height: 34, launchBoost: 285 },
       { id: 'inf3-ramp-4', nodeIndex: 158, lateralOffset: -44, length: 122, width: 94, height: 28, launchBoost: 255 },
+    ],
+    bumps: [
+      { id: 'inf3-bump-1', kind: 'bump', nodeIndex: 16, length: 80, width: 160, amplitude: 10.5 },
+      { id: 'inf3-wash-1', kind: 'washboard', nodeIndex: 52, length: 205, width: 164, amplitude: 6.5, cycles: 7 },
+      { id: 'inf3-dip-1', kind: 'dip', nodeIndex: 94, length: 76, width: 144, amplitude: 10 },
+      { id: 'inf3-wash-2', kind: 'washboard', nodeIndex: 118, length: 200, width: 156, amplitude: 6.5, cycles: 7 },
     ],
     pickups: [
       { id: 'inf3-money-1', kind: 'money', nodeIndex: 34, lateralOffset: 56 },
@@ -629,22 +686,22 @@ function createInfernoFinalHorizon(): Track {
   const planet = getPlanetById('inferno');
   // 16 узлов -> 160 сегментов сплайна. Обход CW.
   const waypoints: ControlWaypoint[] = [
-    { x: -560, y: 440, width: 250, elevation: 0 },  // 0: старт/финиш (~-145° вверх-влево)
-    { x: -920, y: 188, width: 254, elevation: 0 },  // 1: западный разгон (трамплин 1 вправо)
-    { x: -1240, y: -220, width: 268, elevation: 0 },// 2: западный вираж
-    { x: -1060, y: -740, width: 264, elevation: 0 },// 3: северо-западная дуга
-    { x: -500, y: -960, width: 254, elevation: 0 }, // 4: северная прямая (трамплин 2 влево)
-    { x: 260, y: -960, width: 254, elevation: 0 },  // 5: продолжение скоростной прямой
-    { x: 960, y: -840, width: 268, elevation: 0 },  // 6: северо-восточный вираж
-    { x: 1320, y: -380, width: 266, elevation: 0 }, // 7: восточный спуск (катапультный центр)
-    { x: 1330, y: 20, width: 254, elevation: 0 },   // 8: вход во внутреннюю петлю
-    { x: 1080, y: 200, width: 232, elevation: 0 },  // 9: плавный вход в узкую секцию
-    { x: 780, y: 190, width: 208, elevation: 0 },   // 10: узкий коридор 208 (глубокий левый поворот)
-    { x: 560, y: 370, width: 224, elevation: 0 },   // 11: поворот в нижнее крыло петли
-    { x: 510, y: 650, width: 256, elevation: 0 },   // 12: расширение полотна
-    { x: 310, y: 870, width: 272, elevation: 0 },   // 13: широкий юго-восточный вираж (272)
-    { x: 20, y: 880, width: 262, elevation: 0 },    // 14: перед финишем (трамплин 4 вправо)
-    { x: -200, y: 690, width: 250, elevation: 0 },  // 15: подход к старту сзади (~-145°)
+    { x: -560, y: 440, width: 250, elevation: 0 },   // 0: старт/финиш (~-145° вверх-влево)
+    { x: -920, y: 188, width: 254, elevation: 0 },   // 1: западный разгон (трамплин 1 вправо)
+    { x: -1240, y: -220, width: 268, elevation: 8 }, // 2: западный вираж
+    { x: -1060, y: -740, width: 264, elevation: 42 },// 3: северо-западная дуга (крутой гребень)
+    { x: -500, y: -960, width: 254, elevation: 10 }, // 4: северная прямая (трамплин 2 влево)
+    { x: 260, y: -960, width: 254, elevation: 6 },   // 5: продолжение скоростной прямой
+    { x: 960, y: -840, width: 268, elevation: 42 },  // 6: северо-восточный вираж (пик для отрыва)
+    { x: 1320, y: -380, width: 266, elevation: 12 }, // 7: восточный спуск (катапультный центр)
+    { x: 1330, y: 20, width: 254, elevation: 4 },    // 8: вход во внутреннюю петлю
+    { x: 1080, y: 200, width: 232, elevation: 38 },  // 9: плавный вход в узкую секцию (гребень)
+    { x: 780, y: 190, width: 208, elevation: 8 },    // 10: узкий коридор 208 (глубокий левый поворот)
+    { x: 560, y: 370, width: 224, elevation: 36 },   // 11: поворот в нижнее крыло петли (гребень)
+    { x: 510, y: 650, width: 256, elevation: 8 },    // 12: расширение полотна
+    { x: 310, y: 870, width: 272, elevation: 26 },   // 13: широкий юго-восточный вираж (272)
+    { x: 20, y: 880, width: 262, elevation: 8 },     // 14: перед финишем (трамплин 4 вправо)
+    { x: -200, y: 690, width: 250, elevation: 0 },   // 15: подход к старту сзади (~-145°)
   ];
 
   return buildCircuitTrack({
@@ -660,6 +717,12 @@ function createInfernoFinalHorizon(): Track {
       { id: 'inf4-ramp-2', nodeIndex: 45, lateralOffset: -48, length: 126, width: 96, height: 29, launchBoost: 260 },
       { id: 'inf4-ramp-3', nodeIndex: 74, lateralOffset: 0, length: 144, width: 154, height: 36, launchBoost: 295 },
       { id: 'inf4-ramp-4', nodeIndex: 144, lateralOffset: 44, length: 122, width: 94, height: 28, launchBoost: 255 },
+    ],
+    bumps: [
+      { id: 'inf4-wash-1', kind: 'washboard', nodeIndex: 30, length: 205, width: 168, amplitude: 6.5, cycles: 7 },
+      { id: 'inf4-bump-1', kind: 'bump', nodeIndex: 60, length: 80, width: 162, amplitude: 11 },
+      { id: 'inf4-dip-1', kind: 'dip', nodeIndex: 96, length: 74, width: 136, amplitude: 10 },
+      { id: 'inf4-wash-2', kind: 'washboard', nodeIndex: 126, length: 205, width: 166, amplitude: 6.5, cycles: 7 },
     ],
     pickups: [
       { id: 'inf4-money-1', kind: 'money', nodeIndex: 14, lateralOffset: -54 },
@@ -871,6 +934,9 @@ interface PlanetDiversityAccumulator {
   rampZones: Set<RampLateralZone>;
   leftTurnTracksCount: number;
   startAnglesDeg: number[];
+  bumpCountTotal: number;
+  trackCount: number;
+  washboardCount: number;
 }
 
 /**
@@ -893,6 +959,9 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       rampZones: new Set<RampLateralZone>(),
       leftTurnTracksCount: 0,
       startAnglesDeg: [],
+      bumpCountTotal: 0,
+      trackCount: 0,
+      washboardCount: 0,
     });
   }
 
@@ -1100,6 +1169,97 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       });
     }
 
+    // Проверка рельефа elevation (перепад >= 14, макс. |groundSlope| <= 0.25) и зон bumps
+    let minElev = Number.POSITIVE_INFINITY;
+    let maxElev = Number.NEGATIVE_INFINITY;
+    let maxAbsSlope = 0;
+    let maxSlopeNode = 0;
+    for (let i = 0; i < n; i += 1) {
+      const pt = track.centerline[i];
+      if (pt.elevation < minElev) minElev = pt.elevation;
+      if (pt.elevation > maxElev) maxElev = pt.elevation;
+      const projNode = projectPointOnTrack({ x: pt.x, y: pt.y }, track);
+      const absSlope = Math.abs(projNode.groundSlope);
+      if (absSlope > maxAbsSlope) {
+        maxAbsSlope = absSlope;
+        maxSlopeNode = i;
+      }
+    }
+    const elevRange = maxElev - minElev;
+    if (elevRange < 14) {
+      issues.push({
+        trackId: track.id,
+        reason: `Слишком плоский рельеф: maxElevation-minElevation=${elevRange.toFixed(1)} (< 14)`,
+      });
+    }
+    if (maxAbsSlope > 0.25) {
+      issues.push({
+        trackId: track.id,
+        reason: `Слишком крутой уклон полотна в узле ${maxSlopeNode}: |groundSlope|=${maxAbsSlope.toFixed(3)} (> 0.25)`,
+      });
+    }
+
+    if (track.bumps.length < 1) {
+      issues.push({
+        trackId: track.id,
+        reason: `Отсутствуют зоны неровностей bumps (${track.bumps.length} < 1)`,
+      });
+    }
+
+    for (const bump of track.bumps) {
+      const proj = projectPointOnTrack(bump.pos, track);
+      if (proj.segmentIndex < 6 || proj.segmentIndex > n - 8) {
+        issues.push({
+          trackId: track.id,
+          reason: `Зона неровности ${bump.id} слишком близко к старту (segment=${proj.segmentIndex}/${n})`,
+        });
+      }
+
+      // Проверка 4 углов зоны bumps внутри полотна (distanceToEdge >= 10)
+      const cosA = Math.cos(bump.angle);
+      const sinA = Math.sin(bump.angle);
+      const rightX = -sinA;
+      const rightY = cosA;
+      const halfL = bump.length * 0.5;
+      const halfW = bump.width * 0.5;
+      for (const sL of [-1, 1]) {
+        for (const sW of [-1, 1]) {
+          const corner = {
+            x: bump.pos.x + cosA * (sL * halfL) + rightX * (sW * halfW),
+            y: bump.pos.y + sinA * (sL * halfL) + rightY * (sW * halfW),
+          };
+          const cornerMargin = projectPointOnTrack(corner, track).distanceToEdge;
+          if (cornerMargin < 10) {
+            issues.push({
+              trackId: track.id,
+              reason: `Угол зоны неровности ${bump.id} выходит к краю полотна (margin=${cornerMargin.toFixed(1)} < 10)`,
+            });
+          }
+        }
+      }
+
+      // Проверка отсутствия перекрытия зоны bumps с любым трамплином
+      for (const ramp of track.ramps) {
+        if (
+          orientedBoxesOverlap2D(
+            bump.pos,
+            bump.angle,
+            halfL + 8,
+            halfW + 8,
+            ramp.pos,
+            ramp.angle,
+            ramp.length * 0.5 + 8,
+            ramp.width * 0.5 + 8,
+          )
+        ) {
+          issues.push({
+            trackId: track.id,
+            reason: `Зона неровности ${bump.id} перекрывается с трамплином ${ramp.id}`,
+          });
+        }
+      }
+    }
+
     // Накопление статистики разнообразия по планете
     const planetAcc = planetStats.get(track.planetId);
     if (planetAcc) {
@@ -1110,6 +1270,9 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
         planetAcc.leftTurnTracksCount += 1;
       }
       planetAcc.startAnglesDeg.push(diversity.startAngleDeg);
+      planetAcc.bumpCountTotal += track.bumps.length;
+      planetAcc.trackCount += 1;
+      planetAcc.washboardCount += track.bumps.filter((b) => b.kind === 'washboard').length;
     }
 
     // Проверка пикапов (оба типа + строго внутри полотна с запасом >= 40)
@@ -1160,6 +1323,22 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
         trackId: `planet:${planet.id}`,
         reason: `На планете ${planet.name} меньше 3 существенно разных стартовых направлений (>= 35°): [${acc.startAnglesDeg.map((a) => Math.round(a)).join(', ')}]`,
       });
+    }
+
+    if (planet.id === 'inferno') {
+      const avgBumps = acc.trackCount > 0 ? acc.bumpCountTotal / acc.trackCount : 0;
+      if (avgBumps < 3) {
+        issues.push({
+          trackId: `planet:${planet.id}`,
+          reason: `На планете INFERNO среднее число зон bumps=${avgBumps.toFixed(2)} (< 3)`,
+        });
+      }
+      if (acc.washboardCount < 4) {
+        issues.push({
+          trackId: `planet:${planet.id}`,
+          reason: `На планете INFERNO недостаточно секций washboard (${acc.washboardCount} < 4)`,
+        });
+      }
     }
   }
 

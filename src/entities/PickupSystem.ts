@@ -107,8 +107,9 @@ export function renderPickup(
 
   const phase = timeSec * 4.5 + pickup.pos.x * 0.02 + pickup.pos.y * 0.02;
   const hoverZ = 10 + Math.sin(phase) * 4;
+  const groundZ = Number.isFinite(pickup.groundZ) ? pickup.groundZ : 0;
 
-  const shadow = world2DToIso(pickup.pos, camera, viewportCenter, 0);
+  const shadow = world2DToIso(pickup.pos, camera, viewportCenter, groundZ);
   if (
     shadow.x < -PICKUP_CULL_MARGIN ||
     shadow.x > ctx.canvas.width + PICKUP_CULL_MARGIN ||
@@ -118,7 +119,7 @@ export function renderPickup(
     return;
   }
   const center = worldToIso(
-    { x: pickup.pos.x, y: pickup.pos.y, z: hoverZ },
+    { x: pickup.pos.x, y: pickup.pos.y, z: groundZ + hoverZ },
     camera,
     viewportCenter,
   );

@@ -39,7 +39,10 @@
 │   ├── task-17-online-lobby-garage-access-done.md  # DONE (доступ в Гараж прямо из OnlineLobby и внутри комнаты без выхода)
 │   ├── task-18-render-stability-and-optimization-done.md # DONE (фикс «чёрного экрана» после contextlost, self-healing Canvas, батчинг/culling и аудио-оптимизация)
 │   ├── task-19-track-corner-smoothing-and-bot-navigation-done.md # DONE (центрипетальный сплайн, сглаживание поворотов без заломов бортов, строгий валидатор кривизны и навигация ботов по centerline)
-│   └── task-20-track-variety-and-offset-ramps.md   # TODO (16 уникальных архетипов трасс с разными поворотами/стартами, смещённые трамплины влево/центр/вправо, arc-length чекпоинты и валидатор разнообразия)
+│   ├── task-20-track-variety-and-offset-ramps-done.md # DONE (16 уникальных архетипов трасс с разными поворотами/стартами, смещённые трамплины влево/центр/вправо, arc-length чекпоинты и валидатор разнообразия)
+│   ├── task-21-road-relief-and-bumps.md            # TODO (рельеф elevation, уклоны slope, отрыв на горках, бугры/ямы/гребёнка bumps, объёмные стенки/оттенки асфальта)
+│   ├── task-22-planet-car-progression-and-traits.md # TODO (привязка 4 планет к 4 классам машин, iceGrip/rampBoost/hoverSmoothness, бейджи в гараже и перебаланс цен)
+│   └── task-23-difficulty-levels-and-smart-bots.md # TODO (меню сложности EASY/NORMAL/HARD, умные боты с объездом мин, мягкий rubberbanding, +25% наград на HARD)
 ├── public/
 │   └── audio/
 │       ├── music/          # 6 MP3-треков гоночного саундтрека
@@ -207,6 +210,7 @@ export interface ControlState {
 export type CarClassId = 'dirt_devil' | 'marauder' | 'battle_trak' | 'air_blade';
 export type CarColorId = 'red' | 'blue' | 'yellow' | 'green' | 'dark';
 export type HeroId = 'jake' | 'tarquin' | 'katarina' | 'cyberhawk';
+export type DifficultyLevel = 'easy' | 'normal' | 'hard';
 
 export interface CarStats {
   maxSpeed: number;        // макс. скорость (ед/с)
@@ -216,6 +220,11 @@ export interface CarStats {
   jumpImpulse: number;     // вертикальный импульс активного прыжка (ед/с)
   maxHp: number;           // максимальный запас прочности
   mass: number;            // масса для расчёта тарана
+  bumpDamping?: number;        // гашение ударов кочек и гребёнки от подвески SPRINGS (0..0.65, task-21)
+  iceGripBonus?: number;       // компенсация потери сцепления на льду NHO (0..1; Battle Trak = 0.75, task-22)
+  rampBoostMultiplier?: number;// множитель вылета с трамплинов (по умолчанию 1.0; Marauder = 1.15, task-22)
+  hoverSmoothness?: number;    // гашение неровностей воздушной подушкой (0..1; Air Blade = 1.0, task-22)
+  turnSpeedRetention?: number; // сохранение скорости при дрифте/поворотах (0..1; Air Blade выше, task-22)
 }
 
 export interface CarAmmo {
@@ -287,6 +296,26 @@ export interface TrackRamp {
   width: number;
   height: number;          // максимальная высота края трамплина
   launchBoost: number;     // добавочный вертикальный импульс на вылете
+}
+
+export type TrackBumpKind = 'bump' | 'dip' | 'washboard';
+
+export interface TrackBumpZone {
+  id: string;
+  kind: TrackBumpKind;     // 'bump' — бугор, 'dip' — яма/ухаб, 'washboard' — гребёнка
+  pos: Vec2;               // центр зоны в мировых координатах
+  angle: number;           // направление вдоль трассы (рад)
+  length: number;          // длина зоны вдоль трассы
+  width: number;           // ширина зоны поперёк трассы
+  amplitude: number;       // высота бугра / глубина ямы / амплитуда гребёнки (в ед. Z)
+  cycles: number;          // число полуволн (1 для bump/dip, 4..8 для washboard)
+}
+
+export interface BumpSample {
+  zone: TrackBumpZone;
+  progress: number;        // 0..1 вдоль зоны
+  heightOffset: number;    // локальное смещение высоты полотна (+/- Z)
+  slopeOffset: number;     // локальная добавка к продольному уклону dZ/dS
 }
 
 export interface TrackCheckpoint {
@@ -363,6 +392,7 @@ export interface Track {
   totalLaps: number;
   centerline: TrackPoint[];    // замкнутый полигон центральной линии трассы
   ramps: TrackRamp[];
+  bumps: TrackBumpZone[];      // локальные зоны неровностей (бугры, ямы, гребёнка; task-21)
   checkpoints: TrackCheckpoint[];
   pickupSpawns: PickupSpawn[];
   props: TrackProp[];
@@ -376,7 +406,8 @@ export interface TrackProjection {
   distanceFromCenter: number;
   halfWidth: number;
   distanceToEdge: number;   // > 0 внутри полотна, <= 0 на границе или за ней
-  groundZ: number;
+  groundZ: number;          // плавно интерполированная высота полотна (elevation)
+  groundSlope: number;      // продольный уклон трассы dZ / dS (>0 подъём, <0 спуск; task-21)
   segmentIndex: number;
   segmentT: number;
   normalizedProgress: number; // 0..1 вдоль круга
@@ -390,14 +421,22 @@ export interface RampSample {
   aligned: boolean;  // true, если объект заезжает с правильной стороны
 }
 
+export interface CarPhysicsStepOptions {
+  /** Мягкий динамический множитель темпа (rubberbanding в одиночном режиме, clamp 0.92..1.08; по умолчанию 1.0). */
+  paceMultiplier?: number;
+}
+
 export interface CarPhysicsEvents {
   wallHit: boolean;
   wallHitSpeed: number;
   wallHitPos?: Vec3;
   wallHitNormal?: Vec2;
   rampLaunch: boolean;
+  crestLaunch?: boolean;       // отрыв от земли на вершине горки (task-21)
   landed: boolean;
-  driftIntensity: number; // 0..1
+  driftIntensity: number;      // 0..1
+  bumpImpact?: number;         // 0..1 сила удара о кочку/яму (task-21)
+  washboardIntensity?: number; // 0..1 интенсивность тряски на гребёнке для screenShake (task-21)
   jumped?: boolean;
   nitroActivated?: boolean;
   outOfJumpCharges?: boolean;
@@ -429,6 +468,7 @@ export interface Pickup {
   spawnId: string;
   kind: PickupKind;
   pos: Vec2;
+  groundZ: number;         // высота полотна в точке спавна пикапа (task-21)
   radius: number;
   value: number;           // $500 для money или доля/очки HP для repair
   active: boolean;
@@ -502,6 +542,7 @@ export interface PlayerProfile {
   ammoStock: CarAmmo;
   progress: DivisionProgress;
   careerStats: CareerStats;
+  difficulty: DifficultyLevel; // 'easy' | 'normal' | 'hard' (по умолчанию 'normal', task-23)
   soundMuted: boolean;
 }
 ```
@@ -585,14 +626,14 @@ export interface GameState {
 - **`src/entities/botAI.ts`** (`DONE`, `task-03` + `task-19`) — `BotAIController` с настройкой `BotAIConfig.difficulty` вычисляет `ControlState` для ИИ-бота: следование вдоль `track.centerline` с динамическим упреждением (`3.5..7.0` узлов) и безопасным боковым смещением, упреждающая оценка кривизны на `1..12` узлов вперёд с учётом `track.gripMultiplier`, progress-based детектор застревания (отъезд при `> 0.75 с`, гарантированный возврат на осевую линию при `> 1.85 с`) и боевое поведение (ракеты, мины, нитро, прыжок перед миной); переиспользуется сервером для автозаполнения слотов в онлайн-комнатах.
 - **`src/core/RaceProgress.ts`, `src/core/Announcer.ts`** (`DONE`, `task-03` + `task-06` + `task-10`) — геометрически точная детекция пересечения створа чекпоинтов и стартово-финишной линии (`didCrossCheckpointGate` по отрезку `prevPos → currPos` строго в прямом направлении `d0 < 0 && d1 >= 0` в пределах ширины полотна), последовательный подсчёт кругов (`1..totalLaps`), монотонный `raceProgress`, ранжирование `1ST–4TH`, фаза финишного замедления `finishDelayTimer` (`1.0 сек`, `simDt = dt * 0.35`) с репликой `announceRaceFinish`, формирование `RaceResultEntry[]` (`PRIZE_BY_RANK`, `SCORE_BY_RANK`, `kills`) и приоритетная очередь фраз комментатора `Announcer`.
 - **`src/ui/RaceHudRenderer.ts`** (`DONE`, `task-03` + `task-09` + `task-16`) — гоночный HUD (`960×540`): изометрическая миникарта, 4 иконки спецсредств с зарядами, `LAPS X/4` и полоски HP/ARMOR, строка комментатора, золотые бейджи `1ST–4TH` (с никнеймами игроков в онлайн-режиме), отсчёт `3-2-1-GO!`, тост названия трека `♪ TRACK: <TITLE>`, кнопка `AUDIO: ON/OFF [M]`, а также онлайн-расширения (`ONLINE | XXms`, баннер ожидания финиша `FINISHED — WAITING FOR RACERS...`, оверлей выхода `LEAVE ONLINE RACE?`).
-- **`src/tracks/trackGeometry.ts`** (`DONE`, `task-01` + `task-02b` + `task-19`) — предоставляет быстрые геометрические запросы к трассе:
+- **`src/tracks/trackGeometry.ts`** (`DONE`, `task-01` + `task-02b` + `task-19` + `task-20`) — предоставляет быстрые геометрические запросы к трассе:
   - `computeTrackSignedArea(centerline): number` и `isTrackClockwise(centerline): boolean` — проверка ориентации замкнутого контура по формуле шнурков (инвариант всех трасс: строго **по часовой стрелке на экране**, `signedArea > 0` при `det(J) > 0` и оси `Y` вниз).
   - `projectPointOnTrack(pos, track): TrackProjection` — ближайшая точка на осевой линии, расстояние до края, нормаль возврата внутрь трассы, высота полотна `groundZ`, индекс сегмента и `normalizedProgress` (`0..1`).
   - `sampleRampAt(pos, track, headingAngle?): RampSample | null` — определяет нахождение на трамплине, его высоту, уклон и совпадение направления заезда.
   - `buildTrackRibbon(centerline): TrackRibbonNode[]` — строит замкнутую ленту полотна (левую/правую кромки и сглаженные нормали) без разрывов на стыке сегментов.
   - `segmentsIntersect2D(a1, a2, b1, b2): boolean` и `analyzeTrackRibbonGeometry(centerline, barrierOffset = TRACK_BARRIER_OFFSET): TrackRibbonMetrics` — чистый геометрический анализ сжатия/заломов кромок, локального радиуса кривизны (`R / halfWidth`) и самопересечений внешнего контура левого/правого отбойников (`TRACK_BARRIER_OFFSET = 12`).
-  - `analyzeTrackDiversityMetrics(track): TrackDiversityMetrics` *(планируется в `task-20`)* — чистый расчёт длины круга, стартового угла, суммарных правых/левых поворотов, зон поперечного смещения трамплинов (`left` / `center` / `right`), запаса 4 углов рампы и зоны приземления до борта.
-- **`src/tracks/planets.ts`, `trackCatalog.ts`, `chemViTracks.ts`, `draconisTracks.ts`, `TrackRenderer.ts`** (`DONE`, `task-01` + `task-02b` + `task-05` + `task-10` + `task-12` + `task-18` + `task-19`; расширение в `task-20`) — конфигурации 4 планет (`CHEM VI`, `DRAKONIS`, `NHO`, `INFERNO` с палитрами `PlanetVisualTheme`, пропсами, `gripMultiplier` и `botSkill`), общий генератор `buildCircuitTrack` на центрипетальном Catmull-Rom сплайне (`alpha = 0.5`, Barry-Goldman) с поддержкой `RampBlueprint.lateralOffset` (смещение трамплинов влево/по центру/вправо вдоль `rightNormal`), arc-length расстановкой 8 чекпоинтов и стартовой решётки, обязательной проверкой `isTrackClockwise`, каталог из 16 разноплановых кольцевых трасс с расширенным валидатором целостности и разнообразия `validateAllCatalogTracks` (`edgeProj >= 0.20`, `R / halfWidth >= 1.35`, `0` заломов и самопересечений кромок отбойника, проверка 4 углов и зоны приземления каждого трамплина, инварианты разнообразия) и оптимизированный тематический рендер полотна/фона (батчинг боковин/асфальта/кромок/разметки, viewport culling стартовой линии и сущностей, переиспользуемые массивы `depthQueue` и `visibleSegmentIndices` без замыканий на кадр, кэш фонового градиента, offscreen-спрайты `64×64` для свечения факелов и кристаллов + `invalidateTrackGlowCache()`, двухслойные конусы прожекторов, `invalidateCache()` при `contextrestored`) в `TrackRenderer`.
+  - `RampLateralZone`, `TrackDiversityMetrics` и `analyzeTrackDiversityMetrics(track): TrackDiversityMetrics` — чистый расчёт длины круга, стартового угла, суммарных правых/левых поворотов, соотношения сторон, зон поперечного смещения трамплинов (`left` / `center` / `right`), запаса 4 углов и 3 точек зоны приземления до борта, а также проверка непересечения расширенных прямоугольников трамплинов через 2D SAT.
+- **`src/tracks/planets.ts`, `trackCatalog.ts`, `chemViTracks.ts`, `draconisTracks.ts`, `TrackRenderer.ts`** (`DONE`, `task-01` + `task-02b` + `task-05` + `task-10` + `task-12` + `task-18` + `task-19` + `task-20`) — конфигурации 4 планет (`CHEM VI`, `DRAKONIS`, `NHO`, `INFERNO` с палитрами `PlanetVisualTheme`, пропсами, `gripMultiplier` и `botSkill`), общий генератор `buildCircuitTrack` на центрипетальном Catmull-Rom сплайне (`alpha = 0.5`, Barry-Goldman) с поддержкой `RampBlueprint.lateralOffset` (смещение трамплинов влево/по центру/вправо вдоль `rightNormal`), arc-length расстановкой 8 чекпоинтов и стартовой решётки (`START_GRID_BACK_DISTANCE = 96`), обязательной проверкой `isTrackClockwise`, каталог из 16 уникальных по силуэту и поворотам кольцевых трасс с расширенным валидатором целостности и разнообразия `validateAllCatalogTracks` (`edgeProj >= 0.20`, `R / halfWidth >= 1.35`, `0` заломов и самопересечений отбойника, длина `4600..9600`, стартовая решётка позади линии с запасом `>= 28`, 4 угла рампы `>= 14`, зона приземления `>= 22`, `0` перекрытий рамп, разнообразие по каждой планете и лимит ранних стартовых трамплинов `<= 4`) и оптимизированный тематический рендер полотна/фона (батчинг боковин/асфальта/кромок/разметки, viewport culling стартовой линии и сущностей, переиспользуемые массивы `depthQueue` и `visibleSegmentIndices` без замыканий на кадр, кэш фонового градиента, offscreen-спрайты `64×64` для свечения факелов и кристаллов + `invalidateTrackGlowCache()`, двухслойные конусы прожекторов, `invalidateCache()` при `contextrestored`) в `TrackRenderer`.
 - **`src/audio/AudioEngine.ts`, `SfxSynth.ts`, `RockMusicSequencer.ts`, `MusicPlayer.ts`, `VoicePlayer.ts`** (`DONE`, `task-05` + `task-09` + `task-18`) — фасад гибридной аудиосистемы с ленивой разблокировкой по первому жесту (фильтрация `event.repeat` и ранний выход в `unlock()` при активном `AudioContext` и отсутствии `pendingPlay`), `DynamicsCompressorNode`, `masterGain <= 0.35`, паузой/Mute/`visibilitychange` и безопасным no-op режимом:
   - `SfxSynth.ts` — процедурный синтез мотора (с троттлингом `updateEngine` до ~20 Гц и `cancelScheduledValues`), оружия, взрывов, прыжков, нитро, пикапов и UI;
   - `RockMusicSequencer.ts` — 16-битный процедурный рок-секвенсор (136 BPM) с постоянной переиспользуемой гитарной шиной (`WaveShaperNode` + `BiquadFilterNode`) и автоотключением отработавших узлов (`onended` `.disconnect()`) для экранов `Garage` / `RaceResults` / `Victory` и fallback для `Race`, если MP3 недоступны;

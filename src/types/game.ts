@@ -47,6 +47,7 @@ export interface CarStats {
   jumpImpulse: number;  // вертикальный импульс активного прыжка (ед/с)
   maxHp: number;        // максимальный запас прочности
   mass: number;         // масса для расчёта тарана
+  bumpDamping?: number; // гашение ударов кочек и гребёнки от подвески SPRINGS (0..0.72)
 }
 
 export interface CarAmmo {
@@ -118,6 +119,26 @@ export interface TrackRamp {
   width: number;
   height: number;      // максимальная высота края трамплина
   launchBoost: number; // добавочный вертикальный импульс на вылете
+}
+
+export type TrackBumpKind = 'bump' | 'dip' | 'washboard';
+
+export interface TrackBumpZone {
+  id: string;
+  kind: TrackBumpKind; // 'bump' — бугор, 'dip' — яма/ухаб, 'washboard' — гребёнка
+  pos: Vec2;           // центр зоны в мировых координатах
+  angle: number;       // направление вдоль трассы (рад)
+  length: number;      // длина зоны вдоль трассы
+  width: number;       // ширина зоны поперёк трассы
+  amplitude: number;   // высота бугра / глубина ямы / амплитуда волны гребёнки (в ед. Z)
+  cycles: number;      // 1 для одиночного bump/dip, 4..8 для washboard
+}
+
+export interface BumpSample {
+  zone: TrackBumpZone;
+  progress: number;     // 0..1 вдоль зоны
+  heightOffset: number; // смещение высоты полотна (+/- Z)
+  slopeOffset: number;  // локальный продольный уклон dZ / dS
 }
 
 export interface TrackCheckpoint {
@@ -194,6 +215,7 @@ export interface Track {
   totalLaps: number;
   centerline: TrackPoint[];
   ramps: TrackRamp[];
+  bumps: TrackBumpZone[]; // локальные зоны неровностей (бугры, ямы, гребёнка)
   checkpoints: TrackCheckpoint[];
   pickupSpawns: PickupSpawn[];
   props: TrackProp[];
@@ -207,7 +229,8 @@ export interface TrackProjection {
   distanceFromCenter: number;
   halfWidth: number;
   distanceToEdge: number;   // > 0 внутри полотна, <= 0 на границе или за ней
-  groundZ: number;
+  groundZ: number;          // плавно интерполированная высота полотна (elevation)
+  groundSlope: number;      // продольный уклон трассы dZ / dS (>0 подъём, <0 спуск)
   segmentIndex: number;
   segmentT: number;
   normalizedProgress: number; // 0..1 вдоль круга
@@ -227,8 +250,11 @@ export interface CarPhysicsEvents {
   wallHitPos?: Vec3;
   wallHitNormal?: Vec2;
   rampLaunch: boolean;
+  crestLaunch?: boolean;       // естественный отрыв на вершине горки
   landed: boolean;
-  driftIntensity: number; // 0..1
+  driftIntensity: number;      // 0..1
+  bumpImpact?: number;         // 0..1 сила удара о кочку/яму
+  washboardIntensity?: number; // 0..1 интенсивность тряски на гребёнке
   jumped?: boolean;
   nitroActivated?: boolean;
   outOfJumpCharges?: boolean;
@@ -260,6 +286,7 @@ export interface Pickup {
   spawnId: string;
   kind: PickupKind;
   pos: Vec2;
+  groundZ: number;      // высота полотна в точке спавна пикапа
   radius: number;
   value: number;        // $500 для money или очки HP для repair
   active: boolean;

@@ -77,6 +77,13 @@ export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
       hero.bonuses.jumping * HERO_BONUS_DELTAS.jumping,
   );
 
+  // Гашение ударов кочек и гребёнки (0.00 на 1-м ур. SPRINGS -> 0.64 на 5-м + 0.08 бонус героя jumping, clamp 0..0.65)
+  const rawBumpDamping =
+    (base.bumpDamping ?? 0) +
+    suspensionSteps * (UPGRADE_CONFIG.suspension.bonusesPerLevel.bumpDamping ?? 0) +
+    hero.bonuses.jumping * HERO_BONUS_DELTAS.jumpingBumpDamping;
+  const bumpDamping = Number(Math.max(0, Math.min(0.65, rawBumpDamping)).toFixed(3));
+
   const maxHp = Math.round(
     base.maxHp +
       armorSteps * (UPGRADE_CONFIG.armor.bonusesPerLevel.maxHp ?? 0) +
@@ -91,6 +98,7 @@ export function calculatePlayerCarStats(profile: PlayerProfile): CarStats {
     jumpImpulse,
     maxHp,
     mass: base.mass,
+    bumpDamping,
   };
 }
 

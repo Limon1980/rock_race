@@ -81,6 +81,10 @@ function buildBotStats(classId: CarClassId, botSkill: number): CarStats {
   const clampedSkill = Math.max(0.65, Math.min(1.15, botSkill));
   // Плавное масштабирование характеристик ИИ-бота под сложность планеты
   const paceScale = 0.88 + (clampedSkill - 0.7) * 0.34;
+  // Мягкая настройка подвески ботов в зависимости от планеты (от 0.08 на CHEM VI до 0.44 на INFERNO)
+  const bumpDamping = Number(
+    Math.max(0, Math.min(0.65, (base.bumpDamping ?? 0) + 0.08 + (clampedSkill - 0.7) * 1.0)).toFixed(3),
+  );
   return {
     maxSpeed: Math.round(base.maxSpeed * paceScale),
     acceleration: Math.round(base.acceleration * paceScale),
@@ -89,6 +93,7 @@ function buildBotStats(classId: CarClassId, botSkill: number): CarStats {
     jumpImpulse: base.jumpImpulse,
     maxHp: base.maxHp,
     mass: base.mass,
+    bumpDamping,
   };
 }
 

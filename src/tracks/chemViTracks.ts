@@ -3,6 +3,8 @@ import type {
   PickupSpawn,
   PlanetId,
   Track,
+  TrackBumpKind,
+  TrackBumpZone,
   TrackCheckpoint,
   TrackPoint,
   TrackProp,
@@ -31,6 +33,17 @@ export interface RampBlueprint {
   launchBoost: number;
 }
 
+export interface BumpBlueprint {
+  id: string;
+  kind: TrackBumpKind;
+  nodeIndex: number;
+  lateralOffset?: number;
+  length: number;
+  width: number;
+  amplitude: number;
+  cycles?: number;
+}
+
 export interface PickupBlueprint {
   id: string;
   kind: PickupKind;
@@ -47,6 +60,7 @@ export interface CircuitTrackSpec {
   totalLaps: number;
   waypoints: readonly ControlWaypoint[];
   ramps: readonly RampBlueprint[];
+  bumps?: readonly BumpBlueprint[];
   pickups: readonly PickupBlueprint[];
   propPattern?: readonly TrackPropKind[];
 }
@@ -135,21 +149,25 @@ function sampleClosedSpline(
       );
       const safeWidth = Math.max(160, Math.min(maxW, Math.max(minW, rawWidth)));
 
+      const rawElevation = evalCentripetalCatmullRom(
+        p0.elevation,
+        p1.elevation,
+        p2.elevation,
+        p3.elevation,
+        t0,
+        t1,
+        t2,
+        t3,
+        t,
+      );
+      const minE = Math.min(p0.elevation, p1.elevation, p2.elevation, p3.elevation);
+      const safeElevation = Math.max(minE, rawElevation);
+
       points.push({
         x: evalCentripetalCatmullRom(p0.x, p1.x, p2.x, p3.x, t0, t1, t2, t3, t),
         y: evalCentripetalCatmullRom(p0.y, p1.y, p2.y, p3.y, t0, t1, t2, t3, t),
         width: safeWidth,
-        elevation: evalCentripetalCatmullRom(
-          p0.elevation,
-          p1.elevation,
-          p2.elevation,
-          p3.elevation,
-          t0,
-          t1,
-          t2,
-          t3,
-          t,
-        ),
+        elevation: safeElevation,
       });
     }
   }
@@ -194,6 +212,33 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
       width: cfg.width,
       height: cfg.height,
       launchBoost: cfg.launchBoost,
+    };
+  });
+
+  const bumps: TrackBumpZone[] = (spec.bumps ?? []).map((cfg) => {
+    const idx = ((cfg.nodeIndex % totalNodes) + totalNodes) % totalNodes;
+    const node = ribbon[idx];
+    const rawOffset =
+      typeof cfg.lateralOffset === 'number' && Number.isFinite(cfg.lateralOffset)
+        ? cfg.lateralOffset
+        : 0;
+    const defaultCycles = cfg.kind === 'washboard' ? 6 : 1;
+    const cycles =
+      typeof cfg.cycles === 'number' && Number.isFinite(cfg.cycles) && cfg.cycles >= 1
+        ? Math.round(cfg.cycles)
+        : defaultCycles;
+    return {
+      id: cfg.id,
+      kind: cfg.kind,
+      pos: {
+        x: node.center.x + node.rightNormal.x * rawOffset,
+        y: node.center.y + node.rightNormal.y * rawOffset,
+      },
+      angle: getNodeAngle(idx),
+      length: cfg.length,
+      width: cfg.width,
+      amplitude: cfg.amplitude,
+      cycles,
     };
   });
 
@@ -304,6 +349,7 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
     totalLaps: spec.totalLaps,
     centerline,
     ramps,
+    bumps,
     checkpoints,
     pickupSpawns,
     props: [],
@@ -367,20 +413,20 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
 export function createChemViCircuit1(): Track {
   // 14 контрольных точек -> 140 сегментов сплайна. Обход строго по часовой стрелке (CW).
   const waypoints: ControlWaypoint[] = [
-    { x: 140, y: 660, width: 248, elevation: 0 },   // 0: старт/финиш (влево, 180°)
-    { x: -380, y: 660, width: 244, elevation: 0 },  // 1: южная стартовая прямая
-    { x: -880, y: 600, width: 256, elevation: 0 },  // 2: юго-западный вираж
-    { x: -1120, y: 200, width: 260, elevation: 0 }, // 3: западный подъём
-    { x: -1100, y: -300, width: 252, elevation: 0 },// 4: вертикальный прогон L
-    { x: -900, y: -760, width: 264, elevation: 0 }, // 5: северо-западный пик L
-    { x: -420, y: -840, width: 248, elevation: 0 }, // 6: северная прямая (трамплин 1 центр)
-    { x: -20, y: -650, width: 244, elevation: 0 },  // 7: вход в северо-восточный карман
-    { x: 70, y: -250, width: 236, elevation: 0 },   // 8: выраженный левый поворот внутри L
-    { x: 380, y: -40, width: 240, elevation: 0 },   // 9: выход из кармана вправо
-    { x: 820, y: 20, width: 252, elevation: 0 },    // 10: восточный выступ
-    { x: 1020, y: 280, width: 258, elevation: 0 },  // 11: восточный спуск (трамплин 2 вправо)
-    { x: 930, y: 560, width: 254, elevation: 0 },   // 12: юго-восточная дуга
-    { x: 600, y: 660, width: 248, elevation: 0 },   // 13: подход к финишной прямой
+    { x: 140, y: 660, width: 248, elevation: 0 },    // 0: старт/финиш (влево, 180°)
+    { x: -380, y: 660, width: 244, elevation: 0 },   // 1: южная стартовая прямая
+    { x: -880, y: 600, width: 256, elevation: 8 },   // 2: юго-западный вираж
+    { x: -1120, y: 200, width: 260, elevation: 18 }, // 3: западный подъём
+    { x: -1100, y: -300, width: 252, elevation: 22 },// 4: вертикальный прогон L (вершина)
+    { x: -900, y: -760, width: 264, elevation: 16 }, // 5: северо-западный пик L
+    { x: -420, y: -840, width: 248, elevation: 6 },  // 6: северная прямая (трамплин 1 центр)
+    { x: -20, y: -650, width: 244, elevation: 0 },   // 7: вход в северо-восточный карман
+    { x: 70, y: -250, width: 236, elevation: 8 },    // 8: выраженный левый поворот внутри L
+    { x: 380, y: -40, width: 240, elevation: 18 },   // 9: выход из кармана вправо
+    { x: 820, y: 20, width: 252, elevation: 24 },    // 10: восточный выступ (пологий холм)
+    { x: 1020, y: 280, width: 258, elevation: 16 },  // 11: восточный спуск (трамплин 2 вправо)
+    { x: 930, y: 560, width: 254, elevation: 6 },    // 12: юго-восточная дуга
+    { x: 600, y: 660, width: 248, elevation: 0 },    // 13: подход к финишной прямой
   ];
 
   return buildCircuitTrack({
@@ -394,6 +440,10 @@ export function createChemViCircuit1(): Track {
     ramps: [
       { id: 'chem1-ramp-1', nodeIndex: 62, lateralOffset: 0, length: 130, width: 132, height: 28, launchBoost: 245 },
       { id: 'chem1-ramp-2', nodeIndex: 112, lateralOffset: 42, length: 122, width: 96, height: 26, launchBoost: 230 },
+    ],
+    bumps: [
+      { id: 'chem1-bump-1', kind: 'bump', nodeIndex: 36, length: 76, width: 156, amplitude: 7 },
+      { id: 'chem1-wash-1', kind: 'washboard', nodeIndex: 94, length: 165, width: 152, amplitude: 4.5, cycles: 5 },
     ],
     pickups: [
       { id: 'chem1-money-1', kind: 'money', nodeIndex: 16, lateralOffset: -36 },
@@ -414,25 +464,25 @@ export function createChemViCircuit1(): Track {
 export function createChemViCircuit2(): Track {
   // 19 контрольных точек -> 190 сегментов сплайна. Обход строго по часовой стрелке (CW).
   const waypoints: ControlWaypoint[] = [
-    { x: -1020, y: -40, width: 248, elevation: 0 }, // 0: старт/финиш (вверх, -90°)
-    { x: -1020, y: -480, width: 246, elevation: 0 },// 1: западная стартовая прямая
-    { x: -740, y: -860, width: 262, elevation: 0 }, // 2: северо-западная дуга
-    { x: -260, y: -900, width: 256, elevation: 0 }, // 3: выход из 1-й дуги (трамплин 1 влево)
-    { x: 40, y: -1030, width: 254, elevation: 0 },  // 4: верхнее крыло подковы
-    { x: 350, y: -970, width: 264, elevation: 0 }, // 5: вход в верхний наконечник C
-    { x: 470, y: -690, width: 260, elevation: 0 }, // 6: верхний наконечник C
-    { x: 330, y: -430, width: 242, elevation: 0 }, // 7: разворот во внутренний залив
-    { x: 40, y: -330, width: 234, elevation: 0 },  // 8: прогон в залив
-    { x: -200, y: -130, width: 228, elevation: 0 },// 9: дно залива (левый поворот)
-    { x: -180, y: 190, width: 232, elevation: 0 }, // 10: апекс левого разворота
-    { x: 20, y: 440, width: 240, elevation: 0 },   // 11: выход из залива
-    { x: 320, y: 530, width: 252, elevation: 0 },  // 12: обратная прямая (трамплин 2 центр, высокий)
-    { x: 510, y: 770, width: 262, elevation: 0 },  // 13: вход в нижний наконечник C
-    { x: 430, y: 1070, width: 264, elevation: 0 }, // 14: нижний наконечник C
-    { x: 120, y: 1170, width: 254, elevation: 0 }, // 15: нижний прогон (трамплин 3 вправо)
-    { x: -260, y: 940, width: 252, elevation: 0 }, // 16: перед финальным виражом
-    { x: -820, y: 760, width: 258, elevation: 0 }, // 17: юго-западный вираж
-    { x: -1020, y: 360, width: 248, elevation: 0 },// 18: подход к старту снизу
+    { x: -1020, y: -40, width: 248, elevation: 0 },  // 0: старт/финиш (вверх, -90°)
+    { x: -1020, y: -480, width: 246, elevation: 0 }, // 1: западная стартовая прямая
+    { x: -740, y: -860, width: 262, elevation: 10 }, // 2: северо-западная дуга
+    { x: -260, y: -900, width: 256, elevation: 20 }, // 3: выход из 1-й дуги (трамплин 1 влево)
+    { x: 40, y: -1030, width: 254, elevation: 24 },  // 4: верхнее крыло подковы (холм)
+    { x: 350, y: -970, width: 264, elevation: 18 },  // 5: вход в верхний наконечник C
+    { x: 470, y: -690, width: 260, elevation: 8 },   // 6: верхний наконечник C
+    { x: 330, y: -430, width: 242, elevation: 0 },   // 7: разворот во внутренний залив
+    { x: 40, y: -330, width: 234, elevation: 6 },    // 8: прогон в залив
+    { x: -200, y: -130, width: 228, elevation: 14 }, // 9: дно залива (левый поворот)
+    { x: -180, y: 190, width: 232, elevation: 18 },  // 10: апекс левого разворота
+    { x: 20, y: 440, width: 240, elevation: 12 },    // 11: выход из залива
+    { x: 320, y: 530, width: 252, elevation: 4 },    // 12: обратная прямая (трамплин 2 центр, высокий)
+    { x: 510, y: 770, width: 262, elevation: 14 },   // 13: вход в нижний наконечник C
+    { x: 430, y: 1070, width: 264, elevation: 22 },  // 14: нижний наконечник C
+    { x: 120, y: 1170, width: 254, elevation: 16 },  // 15: нижний прогон (трамплин 3 вправо)
+    { x: -260, y: 940, width: 252, elevation: 8 },   // 16: перед финальным виражом
+    { x: -820, y: 760, width: 258, elevation: 2 },   // 17: юго-западный вираж
+    { x: -1020, y: 360, width: 248, elevation: 0 },  // 18: подход к старту снизу
   ];
 
   return buildCircuitTrack({
@@ -447,6 +497,10 @@ export function createChemViCircuit2(): Track {
       { id: 'chem2-ramp-1', nodeIndex: 34, lateralOffset: -44, length: 122, width: 94, height: 26, launchBoost: 235 },
       { id: 'chem2-ramp-2', nodeIndex: 120, lateralOffset: 0, length: 136, width: 136, height: 32, launchBoost: 270 },
       { id: 'chem2-ramp-3', nodeIndex: 156, lateralOffset: 40, length: 122, width: 96, height: 27, launchBoost: 240 },
+    ],
+    bumps: [
+      { id: 'chem2-bump-1', kind: 'bump', nodeIndex: 82, length: 74, width: 148, amplitude: 7 },
+      { id: 'chem2-wash-1', kind: 'washboard', nodeIndex: 172, length: 170, width: 160, amplitude: 4.5, cycles: 5 },
     ],
     pickups: [
       { id: 'chem2-money-1', kind: 'money', nodeIndex: 34, lateralOffset: 54 },

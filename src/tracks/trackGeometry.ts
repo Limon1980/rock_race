@@ -1,4 +1,5 @@
 import type {
+  BumpSample,
   RampSample,
   Track,
   TrackPoint,
@@ -82,6 +83,7 @@ export function projectPointOnTrack(pos: Vec2, track: Track): TrackProjection {
       halfWidth: 100,
       distanceToEdge: 100,
       groundZ: 0,
+      groundSlope: 0,
       segmentIndex: 0,
       segmentT: 0,
       normalizedProgress: 0,
@@ -126,11 +128,47 @@ export function projectPointOnTrack(pos: Vec2, track: Track): TrackProjection {
     }
   }
 
+  const pPrev = points[(bestSegmentIndex - 1 + count) % count];
   const p0 = points[bestSegmentIndex];
   const p1 = points[(bestSegmentIndex + 1) % count];
+  const pNext = points[(bestSegmentIndex + 2) % count];
 
   const halfWidth = (p0.width + (p1.width - p0.width) * bestT) * 0.5;
-  const groundZ = p0.elevation + (p1.elevation - p0.elevation) * bestT;
+
+  // C1-гладкая кубическая интерполяция Эрмита высоты полотна groundZ и продольного уклона groundSlope = dZ/dS
+  const lenPrev = Math.hypot(p0.x - pPrev.x, p0.y - pPrev.y);
+  const lenCurr = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  const lenNext = Math.hypot(pNext.x - p1.x, pNext.y - p1.y);
+
+  const span0 = lenPrev + lenCurr;
+  const span1 = lenCurr + lenNext;
+  const slope0 = span0 > EPSILON ? (p1.elevation - pPrev.elevation) / span0 : 0;
+  const slope1 = span1 > EPSILON ? (pNext.elevation - p0.elevation) / span1 : 0;
+
+  const z0 = p0.elevation;
+  const z1 = p1.elevation;
+  const m0 = slope0 * lenCurr;
+  const m1 = slope1 * lenCurr;
+
+  const t2 = bestT * bestT;
+  const t3 = t2 * bestT;
+  const rawGroundZ =
+    (2 * t3 - 3 * t2 + 1) * z0 +
+    (t3 - 2 * t2 + bestT) * m0 +
+    (-2 * t3 + 3 * t2) * z1 +
+    (t3 - t2) * m1;
+  const groundZ = Number.isFinite(rawGroundZ)
+    ? clamp(rawGroundZ, Math.min(z0, z1) - 2, Math.max(z0, z1) + 2)
+    : z0;
+
+  const dZdt =
+    (6 * t2 - 6 * bestT) * z0 +
+    (3 * t2 - 4 * bestT + 1) * m0 +
+    (-6 * t2 + 6 * bestT) * z1 +
+    (3 * t2 - 2 * bestT) * m1;
+  const rawSlope = lenCurr > EPSILON ? dZdt / lenCurr : 0;
+  const groundSlope = Number.isFinite(rawSlope) ? clamp(rawSlope, -0.35, 0.35) : 0;
+
   const distanceFromCenter = Math.sqrt(bestDistSq);
 
   // Нормаль возврата направлена от текущей позиции к ближайшей точке на осевой линии
@@ -152,6 +190,7 @@ export function projectPointOnTrack(pos: Vec2, track: Track): TrackProjection {
     halfWidth,
     distanceToEdge: halfWidth - distanceFromCenter,
     groundZ,
+    groundSlope,
     segmentIndex: bestSegmentIndex,
     segmentT: bestT,
     normalizedProgress: (bestSegmentIndex + bestT) / count,
@@ -198,6 +237,77 @@ export function sampleRampAt(
         height,
         slope,
         aligned,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Определяет, находится ли точка в одной из зон неровностей полотна (бугор, яма, гребёнка),
+ * и возвращает локальное смещение высоты heightOffset и локальный уклон slopeOffset.
+ */
+export function sampleBumpAt(pos: Vec2, track: Track): BumpSample | null {
+  const bumps = track.bumps;
+  if (!bumps || bumps.length === 0) {
+    return null;
+  }
+
+  for (let i = 0; i < bumps.length; i += 1) {
+    const zone = bumps[i];
+    const dx = pos.x - zone.pos.x;
+    const dy = pos.y - zone.pos.y;
+
+    const cosA = Math.cos(zone.angle);
+    const sinA = Math.sin(zone.angle);
+
+    // Локальные координаты зоны: localX — вдоль полотна, localY — поперёк
+    const localX = dx * cosA + dy * sinA;
+    const localY = -dx * sinA + dy * cosA;
+
+    const halfLength = zone.length * 0.5;
+    const halfWidth = zone.width * 0.5;
+
+    if (Math.abs(localX) <= halfLength && Math.abs(localY) <= halfWidth) {
+      const safeLen = Math.max(EPSILON, zone.length);
+      const progress = clamp((localX + halfLength) / safeLen, 0, 1);
+
+      // Поперечное сглаживание по краям зоны исключает резкий рывок при заезде сбоку
+      const normY = Math.abs(localY) / Math.max(1, halfWidth);
+      const edgeFade = Math.max(0, 1 - normY * normY * normY * normY);
+
+      let heightOffset = 0;
+      let slopeOffset = 0;
+
+      if (zone.kind === 'bump') {
+        const phase = Math.PI * progress;
+        heightOffset = zone.amplitude * Math.sin(phase) * edgeFade;
+        slopeOffset = ((zone.amplitude * Math.PI) / safeLen) * Math.cos(phase) * edgeFade;
+      } else if (zone.kind === 'dip') {
+        const phase = Math.PI * progress;
+        heightOffset = -zone.amplitude * Math.sin(phase) * edgeFade;
+        slopeOffset = -((zone.amplitude * Math.PI) / safeLen) * Math.cos(phase) * edgeFade;
+      } else {
+        // Гребёнка (washboard): серия поперечных полуволн с гладкой синусоидальной огибающей
+        const cycles = Math.max(1, zone.cycles);
+        const envPhase = Math.PI * progress;
+        const wavePhase = Math.PI * cycles * progress;
+        const env = Math.sin(envPhase);
+        const wave = Math.sin(wavePhase);
+
+        heightOffset = zone.amplitude * env * wave * edgeFade;
+        const dProfileDp =
+          Math.PI * Math.cos(envPhase) * wave +
+          Math.PI * cycles * env * Math.cos(wavePhase);
+        slopeOffset = (zone.amplitude / safeLen) * dProfileDp * edgeFade;
+      }
+
+      return {
+        zone,
+        progress,
+        heightOffset: Number.isFinite(heightOffset) ? heightOffset : 0,
+        slopeOffset: Number.isFinite(slopeOffset) ? clamp(slopeOffset, -0.45, 0.45) : 0,
       };
     }
   }
@@ -502,7 +612,7 @@ const RAMP_OVERLAP_PADDING = 16;
  * Проверяет пересечение двух ориентированных прямоугольников (OBB) в 2D
  * методом разделяющих осей (SAT).
  */
-function orientedBoxesOverlap2D(
+export function orientedBoxesOverlap2D(
   centerA: Vec2,
   angleA: number,
   halfLengthA: number,
