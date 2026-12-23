@@ -4,6 +4,7 @@ import type {
   CarClassId,
   CarColorId,
   ControlState,
+  DifficultyLevel,
   GameState,
   HeroId,
   OnlineRaceInit,
@@ -25,6 +26,7 @@ import { WsClient } from './net/WsClient.ts';
 import { OnlineRaceController } from './net/OnlineRaceController.ts';
 import {
   AMMO_SHOP_CONFIG,
+  DIFFICULTY_CONFIG,
   getCarCatalogEntry,
   getUpgradeCost,
   UPGRADE_CONFIG,
@@ -143,7 +145,14 @@ function createRaceSession(
 ): RaceSessionState {
   const playerStats = calculatePlayerCarStats(profile);
   const playerAmmo = calculateStartingAmmo(profile.ammoStock);
-  const cars = createRaceCars(track, profile, playerStats, playerAmmo, botSkill);
+  const cars = createRaceCars(
+    track,
+    profile,
+    playerStats,
+    playerAmmo,
+    botSkill,
+    profile.difficulty,
+  );
   initRaceProgress(cars, track);
 
   const playerCar = cars[0];
@@ -548,6 +557,16 @@ function bootstrap(): void {
         input.clearAll();
         nicknameModal.show();
       },
+      onChangeDifficulty: (difficulty: DifficultyLevel) => {
+        audio.unlock();
+        audio.playUiClick();
+        state.profile.difficulty = difficulty;
+        if (hasSavedProfile()) {
+          saveProfile(state.profile);
+          profileSync.scheduleProfileSync(state.profile);
+          titleScreen.refreshSavedProfile();
+        }
+      },
       getSyncStatus: () => profileSync.getStatus(),
       isModalOpen: () => nicknameModal.isOpen(),
     },
@@ -592,12 +611,12 @@ function bootstrap(): void {
   const heroSelectScreen = new HeroSelectScreen(
     input,
     {
-      onConfirmHero: (heroId: HeroId) => {
+      onConfirmHero: (heroId: HeroId, difficulty: DifficultyLevel) => {
         audio.unlock();
         audio.playPurchase();
         // При старте новой карьеры сохраняем накопительный рейтинг (careerStats)
         const preservedStats = { ...state.profile.careerStats };
-        const freshProfile = createDefaultProfile(heroId);
+        const freshProfile = createDefaultProfile(heroId, difficulty);
         freshProfile.careerStats = preservedStats;
         freshProfile.soundMuted = audio.isMuted();
         championship.syncProfileStageMetadata(freshProfile);
@@ -673,10 +692,11 @@ function bootstrap(): void {
 
   const startFreshCareer = (): void => {
     const muted = audio.isMuted();
-    // Сохраняем учётную запись и накопительные careerStats, сбрасывая только прогресс текущей кампании
+    const preservedDifficulty = state.profile.difficulty;
+    // Сохраняем учётную запись, выбранную сложность и накопительные careerStats, сбрасывая прогресс кампании
     const preservedStats = { ...state.profile.careerStats };
     resetProfile();
-    const freshProfile = createDefaultProfile();
+    const freshProfile = createDefaultProfile('jake', preservedDifficulty);
     freshProfile.careerStats = preservedStats;
     freshProfile.soundMuted = muted;
     championship.syncProfileStageMetadata(freshProfile);
@@ -842,6 +862,8 @@ function bootstrap(): void {
       hudRenderer = new RaceHudRenderer(race.track);
       botAI = new BotAIController({
         difficulty: planet.botSkill,
+        preset: gameState.profile.difficulty,
+        enableRubberbanding: true,
       });
       announcer.reset();
       goBannerTimer = 0;
@@ -1004,7 +1026,10 @@ function bootstrap(): void {
           ? (isFinishSlowmo || car.finished ? FINISHED_COAST_CONTROLS : input.getControlState())
           : botAI.computeControls(car, race, simDt);
 
-        const physicsEvents = stepCarPhysics(car, controls, race.track, simDt);
+        const paceMultiplier = car.isPlayer ? 1.0 : botAI.computeRubberbandScale(car, race);
+        const physicsEvents = stepCarPhysics(car, controls, race.track, simDt, {
+          paceMultiplier,
+        });
 
         if (car.isPlayer && !isFinishSlowmo) {
           if (physicsEvents.jumped || physicsEvents.rampLaunch) {
@@ -1203,7 +1228,8 @@ function bootstrap(): void {
         race.finishDelayTimer = Math.max(0, race.finishDelayTimer - dt);
         if (race.finishDelayTimer <= 0 && race.results === null) {
           audio.stopEngine();
-          const results = buildRaceResults(race);
+          const rewardMultiplier = DIFFICULTY_CONFIG[gameState.profile.difficulty].rewardMultiplier;
+          const results = buildRaceResults(race, { rewardMultiplier });
           race.results = results;
 
           const playerResult = results.find((entry) => entry.isPlayer) ?? results[0];
@@ -1230,6 +1256,7 @@ function bootstrap(): void {
             results,
             carClassesByCarId,
             summary,
+            difficulty: gameState.profile.difficulty,
           });
 
           stateMachine.transitionTo('RaceResults');

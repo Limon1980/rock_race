@@ -1,5 +1,6 @@
 import type {
   CarClassId,
+  DifficultyLevel,
   GameState,
   RaceResultEntry,
   Vec2,
@@ -21,6 +22,7 @@ export interface RaceResultsViewData {
   summary: RaceOutcomeSummary;
   isOnline?: boolean;
   roomCode?: string;
+  difficulty?: DifficultyLevel;
 }
 
 export interface RaceResultsCallbacks {
@@ -214,9 +216,10 @@ export class RaceResultsScreen {
       return;
     }
 
-    const { results, carClassesByCarId, summary, isOnline, roomCode } = this.data;
+    const { results, carClassesByCarId, summary, isOnline, roomCode, difficulty } = this.data;
     const snap = summary.stageProgressSnapshot;
     const playerResult = results.find((r) => r.isPlayer) ?? results[0];
+    const showHardBonus = !isOnline && difficulty === 'hard';
 
     // 1. Заголовок экрана
     ctx.textAlign = 'center';
@@ -229,7 +232,7 @@ export class RaceResultsScreen {
     ctx.fillStyle = '#cbd5e1';
     const subtitle = isOnline
       ? `${summary.completedTrackName.toUpperCase()}  |  ROOM ${roomCode ?? 'ONLINE'}`
-      : `${summary.completedTrackName.toUpperCase()}  |  ${snap.planetName} — DIVISION ${snap.division}`;
+      : `${summary.completedTrackName.toUpperCase()}  |  ${snap.planetName} — DIVISION ${snap.division}${showHardBonus ? '  |  HARD BONUS: +25% $ & SCORE' : ''}`;
     ctx.fillText(subtitle, w * 0.5, 64);
 
     // 2. Таблица финиша 1–4 мест
@@ -313,6 +316,23 @@ export class RaceResultsScreen {
     ctx.font = 'bold 14px "Courier New", monospace';
     ctx.fillStyle = '#ffd13b';
     ctx.fillText('PLAYER PAYOUT BREAKDOWN', payX + 16, payY + 22);
+
+    if (showHardBonus) {
+      const badgeW = 94;
+      const badgeH = 18;
+      const bx = payX + payW - badgeW - 12;
+      const by = payY + 13;
+      ctx.fillStyle = 'rgba(153, 27, 27, 0.9)';
+      ctx.fillRect(bx, by, badgeW, badgeH);
+      ctx.strokeStyle = '#f87171';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(bx, by, badgeW, badgeH);
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 11px "Courier New", monospace';
+      ctx.fillStyle = '#fecaca';
+      ctx.fillText('HARD +25%', bx + badgeW * 0.5, by + badgeH * 0.5);
+    }
 
     ctx.strokeStyle = 'rgba(217, 119, 6, 0.35)';
     ctx.beginPath();

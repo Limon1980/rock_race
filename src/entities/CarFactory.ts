@@ -4,11 +4,12 @@ import type {
   CarClassId,
   CarColorId,
   CarStats,
+  DifficultyLevel,
   HeroId,
   PlayerProfile,
   Track,
 } from '../types/index.ts';
-import { getCarCatalogEntry } from '../core/GameData.ts';
+import { getCarCatalogEntry, getDifficultyPreset } from '../core/GameData.ts';
 import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
 
 export interface CarColorPalette {
@@ -127,6 +128,7 @@ export interface CreateCarOptions {
   gridIndex?: number;
   ammo?: Partial<CarAmmo>;
   statScale?: number;
+  gripScale?: number;
   statsOverride?: CarStats;
 }
 
@@ -144,6 +146,7 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
   const classId: CarClassId = options.classId ?? 'dirt_devil';
   const color: CarColorId = options.color ?? 'red';
   const scale = options.statScale ?? 1;
+  const gripScale = options.gripScale ?? 1;
 
   const baseStats = options.statsOverride ?? CAR_CLASS_STATS[classId];
   const stats: CarStats = options.statsOverride
@@ -151,8 +154,8 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
     : {
         maxSpeed: Math.round(baseStats.maxSpeed * scale),
         acceleration: Math.round(baseStats.acceleration * scale),
-        turnRate: baseStats.turnRate,
-        lateralGrip: baseStats.lateralGrip,
+        turnRate: baseStats.turnRate * gripScale,
+        lateralGrip: baseStats.lateralGrip * gripScale,
         jumpImpulse: baseStats.jumpImpulse,
         maxHp: baseStats.maxHp,
         mass: baseStats.mass,
@@ -231,6 +234,7 @@ export function createRaceCars(
   playerStatsOverride?: CarStats,
   playerAmmoOverride?: CarAmmo,
   botSkill?: number,
+  difficulty?: DifficultyLevel,
 ): Car[] {
   const playerClass = profile.activeCar;
   const playerColor = profile.carColor;
@@ -261,14 +265,16 @@ export function createRaceCars(
     statsOverride: playerStatsOverride,
   });
 
-  // Плавное масштабирование темпа ботов по сложности планеты (CHEM VI 0.70 -> INFERNO 1.05)
+  // Плавное масштабирование темпа и сцепления ботов по сложности планеты и выбранному пресету сложности
+  const preset = getDifficultyPreset(difficulty ?? profile.difficulty);
   const effectiveSkill =
     typeof botSkill === 'number' && Number.isFinite(botSkill)
       ? botSkill
       : profile.progress.division === 'A'
         ? 0.95
         : 0.7;
-  const baseBotSpeedScale = Math.max(0.84, Math.min(1.06, 0.86 + (effectiveSkill - 0.7) * 0.48));
+  const planetFactor = 0.9 + (effectiveSkill - 0.7) * 0.34;
+  const baseBotSpeedScale = Math.max(0.76, Math.min(1.14, preset.botSpeedScale * planetFactor));
   const botScales = [baseBotSpeedScale + 0.02, baseBotSpeedScale, baseBotSpeedScale - 0.02];
 
   const bots: Car[] = [0, 1, 2].map((idx) =>
@@ -280,6 +286,7 @@ export function createRaceCars(
       color: botColors[idx % botColors.length],
       gridIndex: shuffledGridIndices[idx + 1],
       statScale: botScales[idx],
+      gripScale: preset.botGripScale,
     }),
   );
 

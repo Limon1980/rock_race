@@ -1,4 +1,10 @@
-import type { Car, CarPhysicsEvents, ControlState, Track } from '../types/index.ts';
+import type {
+  Car,
+  CarPhysicsEvents,
+  CarPhysicsStepOptions,
+  ControlState,
+  Track,
+} from '../types/index.ts';
 import { projectPointOnTrack, sampleBumpAt, sampleRampAt } from '../tracks/trackGeometry.ts';
 
 /**
@@ -104,6 +110,7 @@ export function stepCarPhysics(
   controls: ControlState,
   track: Track,
   dt: number,
+  stepOptions?: CarPhysicsStepOptions,
 ): CarPhysicsEvents {
   const events: CarPhysicsEvents = {
     wallHit: false,
@@ -189,8 +196,14 @@ export function stepCarPhysics(
   let forwardSpeed = car.vel.x * forwardX + car.vel.y * forwardY;
   let lateralSpeed = car.vel.x * rightX + car.vel.y * rightY;
 
-  const effectiveAccel = car.stats.acceleration * (isNitroActive ? NITRO_ACCEL_MULTIPLIER : 1);
-  const effectiveMaxSpeed = car.stats.maxSpeed * (isNitroActive ? NITRO_MAX_SPEED_MULTIPLIER : 1);
+  const rawPace = stepOptions?.paceMultiplier;
+  const paceScale =
+    typeof rawPace === 'number' && Number.isFinite(rawPace) ? clamp(rawPace, 0.92, 1.08) : 1.0;
+
+  const effectiveAccel =
+    car.stats.acceleration * (isNitroActive ? NITRO_ACCEL_MULTIPLIER : 1) * paceScale;
+  const effectiveMaxSpeed =
+    car.stats.maxSpeed * (isNitroActive ? NITRO_MAX_SPEED_MULTIPLIER : 1) * paceScale;
   const maxReverseSpeed = car.stats.maxSpeed * REVERSE_SPEED_RATIO;
 
   // Снимаем уклон и неровность под машиной ДО шага по XY для расчёта тяги, сцепления и рельефа

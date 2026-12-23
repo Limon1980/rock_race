@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS players (
   total_wins         INT UNSIGNED NOT NULL DEFAULT 0,
   total_kills        INT UNSIGNED NOT NULL DEFAULT 0,
   sound_muted        TINYINT(1) NOT NULL DEFAULT 0,
+  difficulty         VARCHAR(12) NOT NULL DEFAULT 'normal',
   created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_players_nickname (nickname),

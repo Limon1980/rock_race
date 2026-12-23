@@ -1,10 +1,12 @@
 import type {
   Car,
   ControlState,
+  DifficultyLevel,
   RaceSessionState,
   Track,
   Vec2,
 } from '../types/index.ts';
+import { getDifficultyPreset, type DifficultyPreset } from '../core/GameData.ts';
 import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
 
 const EMPTY_CONTROLS: ControlState = {
@@ -22,6 +24,8 @@ interface BotRuntimeState {
   laneOffset: number;
   targetLaneOffset: number;
   laneChangeTimer: number;
+  evadeLaneOffset: number;
+  evadeTimer: number;
   stuckTimer: number;
   reverseTimer: number;
   reverseTurnDir: -1 | 1;
@@ -31,13 +35,25 @@ interface BotRuntimeState {
   nitroCooldown: number;
 }
 
+interface MineAheadInfo {
+  id: string;
+  forwardDist: number;
+  signedLateral: number;
+}
+
 export interface BotAIConfig {
-  /** Коэффициент сложности (0.75..1.25; 0.92 — базовый для Division B, >1.0 — Division A). */
+  /** Коэффициент сложности планеты (0.70..1.05; 0.92 — базовый для Division B, >1.0 — Division A). */
   difficulty: number;
+  /** Пресет уровня сложности ('easy' | 'normal' | 'hard'; по умолчанию 'normal'). */
+  preset?: DifficultyLevel;
+  /** Включает мягкий rubberbanding (true в одиночке, false в онлайне; по умолчанию false). */
+  enableRubberbanding?: boolean;
 }
 
 const DEFAULT_BOT_CONFIG: BotAIConfig = {
   difficulty: 0.94,
+  preset: 'normal',
+  enableRubberbanding: false,
 };
 
 /**
@@ -59,6 +75,14 @@ function normalizeAngle(angle: number): number {
  */
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Плавная S-кривая smoothstep для мягкого rubberbanding без рывков.
+ */
+function smoothstep(x: number): number {
+  const t = clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 /**
@@ -115,41 +139,53 @@ function sampleCenterlineAt(
 }
 
 /**
- * Оценивает суммарную и пиковую кривизну трассы на горизонте [startOffset..endOffset] узлов вперёд.
+ * Оценивает суммарную (по модулю) и знаковую кривизну трассы на горизонте [startOffset..endOffset] узлов.
+ * Знак signedCurvature совпадает с направлением rightNormal: >0 — поворот вправо, <0 — поворот влево.
  */
 function computeUpcomingCurvature(
   track: Track,
   baseIndex: number,
   startOffset: number,
   endOffset: number,
-): number {
-  let cumulativeTurn = 0;
-  let prevTangent = getCenterlineTangent(track, baseIndex + startOffset - 1);
+): { absCurvature: number; signedCurvature: number } {
+  let cumulativeAbs = 0;
+  let cumulativeSigned = 0;
+  const prevTangent = getCenterlineTangent(track, baseIndex + startOffset - 1);
   let prevAngle = Math.atan2(prevTangent.y, prevTangent.x);
 
   for (let offset = startOffset; offset <= endOffset; offset += 1) {
     const currTangent = getCenterlineTangent(track, baseIndex + offset);
     const currAngle = Math.atan2(currTangent.y, currTangent.x);
-    cumulativeTurn += Math.abs(normalizeAngle(currAngle - prevAngle));
+    const delta = normalizeAngle(currAngle - prevAngle);
+    cumulativeAbs += Math.abs(delta);
+    cumulativeSigned += delta;
     prevAngle = currAngle;
   }
 
-  return cumulativeTurn;
+  return {
+    absCurvature: cumulativeAbs,
+    signedCurvature: cumulativeSigned,
+  };
 }
 
 /**
  * ИИ-контроллер соперников: управляет движением по осевой линии трассы с динамическим упреждением,
- * оценкой кривизны впереди, прогресс-детектором застревания и боевым поведением.
+ * оценкой кривизны и апексов, прогресс-детектором застревания, объездом/перепрыгиванием мин,
+ * боевым поведением и мягким rubberbanding (в одиночной карьере).
  */
 export class BotAIController {
   private readonly states = new Map<string, BotRuntimeState>();
   private readonly difficulty: number;
+  private readonly preset: DifficultyPreset;
+  private readonly enableRubberbanding: boolean;
 
   constructor(config: Partial<BotAIConfig> = {}) {
     const rawDifficulty = config.difficulty ?? DEFAULT_BOT_CONFIG.difficulty;
     this.difficulty = Number.isFinite(rawDifficulty)
       ? Math.max(0.65, Math.min(1.35, rawDifficulty))
       : DEFAULT_BOT_CONFIG.difficulty;
+    this.preset = getDifficultyPreset(config.preset ?? DEFAULT_BOT_CONFIG.preset);
+    this.enableRubberbanding = Boolean(config.enableRubberbanding);
   }
 
   /**
@@ -157,6 +193,39 @@ export class BotAIController {
    */
   public reset(): void {
     this.states.clear();
+  }
+
+  /**
+   * Вычисляет мягкий динамический множитель темпа бота (rubberbanding) в диапазоне [0.92, 1.08].
+   * Всегда возвращает 1.0 при отключённом rubberbanding (в онлайне), для игрока или финишировавших машин.
+   */
+  public computeRubberbandScale(car: Car, race: RaceSessionState): number {
+    if (!this.enableRubberbanding || car.isPlayer || car.finished) {
+      return 1.0;
+    }
+
+    const playerCar = race.cars.find((c) => c.isPlayer);
+    if (!playerCar || playerCar.finished) {
+      return 1.0;
+    }
+
+    // Разница прогресса в чекпоинтах (>0 — игрок впереди, <0 — бот впереди)
+    const gap = playerCar.raceProgress - car.raceProgress;
+    if (!Number.isFinite(gap)) {
+      return 1.0;
+    }
+
+    if (gap > 1.8 && this.preset.rubberbandMaxBoost > 0) {
+      const t = smoothstep((gap - 1.8) / 2.7);
+      return clamp(1 + this.preset.rubberbandMaxBoost * t, 0.92, 1.08);
+    }
+
+    if (gap < -2.2 && this.preset.rubberbandMaxSlowdown > 0) {
+      const t = smoothstep((-gap - 2.2) / 2.8);
+      return clamp(1 - this.preset.rubberbandMaxSlowdown * t, 0.92, 1.08);
+    }
+
+    return 1.0;
   }
 
   /**
@@ -240,26 +309,129 @@ export class BotAIController {
     // 2. Плавная смена полосы движения (чтобы боты не ехали паровозиком)
     state.laneOffset += (state.targetLaneOffset - state.laneOffset) * Math.min(1, dt * 1.8);
 
-    // 3. Оценка кривизны впереди (4..12 узлов) и выбор точки упреждения вдоль centerline
-    const nearCurvature = computeUpcomingCurvature(track, projection.segmentIndex, 1, 8);
-    const farCurvature = computeUpcomingCurvature(track, projection.segmentIndex, 4, 12);
-    const upcomingCurvature = Math.max(nearCurvature, farCurvature);
+    // 3. Оценка кривизны впереди и выбор точки упреждения вдоль centerline
+    const precision = this.preset.corneringPrecision;
+    const isHard = this.preset.id === 'hard';
+    const isEasy = this.preset.id === 'easy';
+    const nearCurve = computeUpcomingCurvature(
+      track,
+      projection.segmentIndex,
+      1,
+      isHard ? 9 : 8,
+    );
+    const farCurve = computeUpcomingCurvature(
+      track,
+      projection.segmentIndex,
+      isHard ? 1 : 4,
+      isHard ? 15 : 12,
+    );
+    const upcomingCurvature = Math.max(nearCurve.absCurvature, farCurve.absCurvature);
+    const signedCurvature =
+      Math.abs(nearCurve.signedCurvature) >= Math.abs(farCurve.signedCurvature)
+        ? nearCurve.signedCurvature
+        : farCurve.signedCurvature;
+
+    // Заблаговременная проверка мин спереди (для объезда на HARD и прыжка на NORMAL/HARD/EASY)
+    const mineAhead = car.finished ? null : this.findMineAhead(car, race);
+    let jumpForMine = false;
+    if (mineAhead !== null) {
+      if (this.preset.mineReaction === 'evade_or_jump') {
+        const maxEvadeOffset = Math.max(0, projection.halfWidth - 36);
+        let canEvade = false;
+        if (mineAhead.forwardDist > 75 && Math.abs(mineAhead.signedLateral) <= 36) {
+          // Текущее боковое смещение бота относительно оси трассы
+          const rightNormalX = -projection.tangent.y;
+          const rightNormalY = projection.tangent.x;
+          const botTrackLat =
+            (car.pos.x - projection.closestPoint.x) * rightNormalX +
+            (car.pos.y - projection.closestPoint.y) * rightNormalY;
+          const mineTrackLat = botTrackLat + mineAhead.signedLateral;
+
+          // Выбираем сторону объезда от мины к центру полотна с безопасным запасом от борта
+          const preferredDir = mineTrackLat >= 0 ? -1 : 1;
+          const candidateA = clamp(mineTrackLat + preferredDir * 54, -maxEvadeOffset, maxEvadeOffset);
+          const candidateB = clamp(mineTrackLat - preferredDir * 54, -maxEvadeOffset, maxEvadeOffset);
+
+          if (Math.abs(candidateA - mineTrackLat) >= 42) {
+            state.evadeLaneOffset = candidateA;
+            state.evadeTimer = 0.55;
+            canEvade = true;
+          } else if (Math.abs(candidateB - mineTrackLat) >= 42) {
+            state.evadeLaneOffset = candidateB;
+            state.evadeTimer = 0.55;
+            canEvade = true;
+          }
+        }
+
+        if (
+          !canEvade &&
+          mineAhead.forwardDist <= 95 &&
+          Math.abs(mineAhead.signedLateral) <= 32 &&
+          car.ammo.jumps > 0 &&
+          !car.isAirborne
+        ) {
+          jumpForMine = true;
+        }
+      } else if (this.preset.mineReaction === 'jump') {
+        if (
+          mineAhead.forwardDist >= 26 &&
+          mineAhead.forwardDist <= 118 &&
+          Math.abs(mineAhead.signedLateral) <= 30 &&
+          car.ammo.jumps > 0 &&
+          !car.isAirborne
+        ) {
+          jumpForMine = true;
+        }
+      } else if (this.preset.mineReaction === 'low') {
+        // На EASY детерминированная ~25% реакция на конкретную мину, чтобы боты иногда подрывались
+        const shouldReact = this.hashId(`${car.id}:${mineAhead.id}`) % 4 === 0;
+        if (
+          shouldReact &&
+          mineAhead.forwardDist >= 26 &&
+          mineAhead.forwardDist <= 105 &&
+          Math.abs(mineAhead.signedLateral) <= 28 &&
+          car.ammo.jumps > 0 &&
+          !car.isAirborne
+        ) {
+          jumpForMine = true;
+        }
+      }
+    }
 
     const speedRatio = clamp(speed / Math.max(1, car.stats.maxSpeed), 0, 1.2);
-    const lookAheadNodes = clamp(4.0 + speedRatio * 3.0 - Math.min(1.8, upcomingCurvature * 1.2), 3.5, 7.0);
+    const lookAheadBase = isHard ? 3.8 : isEasy ? 4.3 : 4.0;
+    const lookAheadNodes = clamp(
+      lookAheadBase + speedRatio * 3.0 - Math.min(1.9, upcomingCurvature * 1.2),
+      3.4,
+      7.0,
+    );
     const targetSample = sampleCenterlineAt(
       track,
       projection.segmentIndex + projection.segmentT + lookAheadNodes,
     );
 
-    // Ограничиваем боковое смещение безопасным коридором и плавно сводим к центру в поворотах/у борта
+    // Ограничиваем боковое смещение безопасным коридором и плавно сводим к центру/апексу в поворотах
     const maxSafeLane = Math.max(16, targetSample.halfWidth * 0.45);
     const curvatureLaneScale = clamp(1 - (upcomingCurvature - 0.25) / 0.85, 0.12, 1);
-    const edgeLaneScale = projection.distanceToEdge < 55
-      ? clamp(projection.distanceToEdge / 55, 0, 1)
-      : 1;
-    const effectiveLane =
+    const edgeLaneScale =
+      projection.distanceToEdge < 55 ? clamp(projection.distanceToEdge / 55, 0, 1) : 1;
+    let effectiveLane =
       clamp(state.laneOffset, -maxSafeLane, maxSafeLane) * curvatureLaneScale * edgeLaneScale;
+
+    // На HARD при входе в крутой поворот плавно смещаемся к внутреннему апексу (с запасом >= 38 ед. от борта)
+    if (isHard && upcomingCurvature > 0.35 && Math.abs(signedCurvature) > 0.2) {
+      const apexDir = Math.sign(signedCurvature);
+      const maxApexOffset = Math.max(0, targetSample.halfWidth - 38);
+      const apexBlend = clamp((upcomingCurvature - 0.35) / 0.65, 0, 0.85);
+      const desiredApexLane = apexDir * maxApexOffset * 0.82;
+      effectiveLane = effectiveLane * (1 - apexBlend) + desiredApexLane * apexBlend;
+    }
+
+    // Приоритетное смещение полосы при активном объезде мины на HARD
+    if (state.evadeTimer > 0) {
+      const safeEvadeBound = Math.max(0, targetSample.halfWidth - 36);
+      effectiveLane = clamp(state.evadeLaneOffset, -safeEvadeBound, safeEvadeBound);
+    }
 
     let targetX = targetSample.pos.x + targetSample.rightNormal.x * effectiveLane;
     let targetY = targetSample.pos.y + targetSample.rightNormal.y * effectiveLane;
@@ -277,23 +449,30 @@ export class BotAIController {
     const angleError = normalizeAngle(desiredAngle - car.angle);
     const absAngleError = Math.abs(angleError);
 
-    const turnDeadzone = 0.075;
+    const turnDeadzone = isHard ? 0.06 : isEasy ? 0.11 : 0.075;
     const turnLeft = angleError < -turnDeadzone;
     const turnRight = angleError > turnDeadzone;
 
-    // Управление газом и упреждающее притормаживание с учётом кривизны и сцепления планеты
+    // Управление газом и упреждающее притормаживание с учётом кривизны, сцепления и точности пресета
     const gripMultiplier =
       Number.isFinite(track.gripMultiplier) && track.gripMultiplier > 0
         ? clamp(track.gripMultiplier, 0.65, 1.1)
         : 1.0;
     const gripSpeedFactor = 0.78 + 0.22 * gripMultiplier;
-    const baseCornerRatio = Math.min(0.95, (0.56 + this.difficulty * 0.24) * gripSpeedFactor);
-    const sharpTurnThreshold = 0.52 * gripMultiplier;
+    const baseCornerRatio = Math.min(
+      0.96,
+      (0.56 + this.difficulty * 0.24) * gripSpeedFactor * (0.94 + precision * 0.06),
+    );
+    const sharpTurnThreshold = (isHard ? 0.44 : isEasy ? 0.60 : 0.52) * gripMultiplier;
     const approachingSharpTurn = upcomingCurvature > sharpTurnThreshold;
     const cornerTargetSpeed =
       car.stats.maxSpeed *
-      clamp(baseCornerRatio - Math.max(0, upcomingCurvature - sharpTurnThreshold) * 0.22, 0.42, 0.95);
-    const hardMisaligned = absAngleError > 0.92;
+      clamp(
+        baseCornerRatio - Math.max(0, upcomingCurvature - sharpTurnThreshold) * (isHard ? 0.25 : 0.22),
+        0.40,
+        0.96,
+      );
+    const hardMisaligned = absAngleError > (isHard ? 0.84 : 0.92);
 
     let accelerate = true;
     let brake = false;
@@ -303,7 +482,9 @@ export class BotAIController {
       brake = true;
     } else if (approachingSharpTurn && speed > cornerTargetSpeed) {
       accelerate = false;
-      brake = upcomingCurvature > 0.85 * gripMultiplier && speed > cornerTargetSpeed * 1.12;
+      const brakeCurveThreshold = (isHard ? 0.72 : 0.85) * gripMultiplier;
+      const brakeSpeedMargin = isHard ? 1.05 : 1.12;
+      brake = upcomingCurvature > brakeCurveThreshold && speed > cornerTargetSpeed * brakeSpeedMargin;
     } else if (absAngleError > 0.48 && speed > car.stats.maxSpeed * (baseCornerRatio + 0.06)) {
       accelerate = false;
     }
@@ -326,25 +507,22 @@ export class BotAIController {
     let fireMissile = false;
     let dropMine = false;
     let useNitro = false;
-    let jump = false;
+    const jump = jumpForMine;
 
-    // Прыжок перед обнаруженной миной спереди (высший приоритет)
-    if (car.ammo.jumps > 0 && !car.isAirborne && this.hasMineAhead(car, race)) {
-      jump = true;
-    }
+    const aggression = this.preset.weaponAggression;
 
-    // Оружие (с небольшим кулдауном принятия решений)
+    // Оружие (с кулдауном принятия решений, масштабируемым по weaponAggression)
     if (state.combatCooldown <= 0) {
       if (car.ammo.missiles > 0 && car.fireCooldown <= 0 && this.hasTargetInFrontCone(car, race)) {
         fireMissile = true;
-        state.combatCooldown = Math.max(0.45, 1.15 / this.difficulty);
+        state.combatCooldown = Math.max(0.32, 1.15 / (this.difficulty * aggression));
       } else if (
         car.ammo.mines > 0 &&
         car.mineCooldown <= 0 &&
-        this.hasPursuerBehind(car, race)
+        this.hasPursuerBehind(car, race, upcomingCurvature)
       ) {
         dropMine = true;
-        state.combatCooldown = Math.max(0.65, 1.4 / this.difficulty);
+        state.combatCooldown = Math.max(0.45, 1.4 / (this.difficulty * aggression));
       }
     }
 
@@ -360,7 +538,7 @@ export class BotAIController {
       speed > car.stats.maxSpeed * 0.55
     ) {
       useNitro = true;
-      state.nitroCooldown = Math.max(2.2, 3.6 / this.difficulty);
+      state.nitroCooldown = Math.max(1.8, 3.6 / (this.difficulty * Math.max(0.75, aggression)));
     }
 
     return {
@@ -384,6 +562,8 @@ export class BotAIController {
         laneOffset: initialLane,
         targetLaneOffset: initialLane,
         laneChangeTimer: 1.5 + (hash % 5) * 0.6,
+        evadeLaneOffset: 0,
+        evadeTimer: 0,
         stuckTimer: 0,
         reverseTimer: 0,
         reverseTurnDir: hash % 2 === 0 ? 1 : -1,
@@ -400,6 +580,9 @@ export class BotAIController {
   private updateTimers(state: BotRuntimeState, dt: number): void {
     if (state.reverseTimer > 0) {
       state.reverseTimer = Math.max(0, state.reverseTimer - dt);
+    }
+    if (state.evadeTimer > 0) {
+      state.evadeTimer = Math.max(0, state.evadeTimer - dt);
     }
     if (state.combatCooldown > 0) {
       state.combatCooldown = Math.max(0, state.combatCooldown - dt);
@@ -438,10 +621,13 @@ export class BotAIController {
 
   /**
    * Проверяет наличие соперника в узком конусе спереди для выстрела ракетой.
+   * На HARD добавляет линейное упреждение по скорости цели и увеличивает дальность прицела.
    */
   private hasTargetInFrontCone(bot: Car, race: RaceSessionState): boolean {
-    const maxRange = 360 + this.difficulty * 80;
-    const coneHalfAngle = 0.16;
+    const isHard = this.preset.id === 'hard';
+    const isEasy = this.preset.id === 'easy';
+    const maxRange = (isHard ? 430 : isEasy ? 330 : 360) + this.difficulty * 80;
+    const coneHalfAngle = isHard ? 0.19 : isEasy ? 0.14 : 0.16;
 
     for (const other of race.cars) {
       if (other.id === bot.id || other.isDestroyed) {
@@ -450,14 +636,23 @@ export class BotAIController {
       if (Math.abs(other.pos.z - bot.pos.z) > 22) {
         continue;
       }
-      const dx = other.pos.x - bot.pos.x;
-      const dy = other.pos.y - bot.pos.y;
-      const dist = Math.hypot(dx, dy);
+      const rawDx = other.pos.x - bot.pos.x;
+      const rawDy = other.pos.y - bot.pos.y;
+      const dist = Math.hypot(rawDx, rawDy);
       if (dist < 58 || dist > maxRange) {
         continue;
       }
 
-      const angleToTarget = Math.atan2(dy, dx);
+      // На HARD учитываем линейное упреждение цели (0.12..0.20 с)
+      let aimDx = rawDx;
+      let aimDy = rawDy;
+      if (isHard) {
+        const leadTime = clamp(dist / 2200, 0.12, 0.2);
+        aimDx = rawDx + other.vel.x * leadTime;
+        aimDy = rawDy + other.vel.y * leadTime;
+      }
+
+      const angleToTarget = Math.atan2(aimDy, aimDx);
       const diff = Math.abs(normalizeAngle(angleToTarget - bot.angle));
       if (diff <= coneHalfAngle) {
         return true;
@@ -467,10 +662,15 @@ export class BotAIController {
   }
 
   /**
-   * Проверяет наличие преследователя вплотную сзади для сброса мины.
+   * Проверяет наличие преследователя сзади для сброса мины (или тактический сброс лидером на HARD).
    */
-  private hasPursuerBehind(bot: Car, race: RaceSessionState): boolean {
+  private hasPursuerBehind(bot: Car, race: RaceSessionState, upcomingCurvature: number): boolean {
+    const isHard = this.preset.id === 'hard';
+    const isEasy = this.preset.id === 'easy';
     const backAngle = normalizeAngle(bot.angle + Math.PI);
+    const maxRange = isHard ? 260 : isEasy ? 140 : 185;
+    const coneHalfAngle = isHard ? 0.65 : isEasy ? 0.45 : 0.52;
+
     for (const other of race.cars) {
       if (other.id === bot.id || other.isDestroyed) {
         continue;
@@ -478,13 +678,23 @@ export class BotAIController {
       const dx = other.pos.x - bot.pos.x;
       const dy = other.pos.y - bot.pos.y;
       const dist = Math.hypot(dx, dy);
-      if (dist < 42 || dist > 185) {
-        continue;
-      }
 
       const angleToOther = Math.atan2(dy, dx);
       const diff = Math.abs(normalizeAngle(angleToOther - backAngle));
-      if (diff <= 0.52) {
+
+      if (dist >= 42 && dist <= maxRange && diff <= coneHalfAngle) {
+        return true;
+      }
+
+      // Тактический сброс мины лидером на HARD перед входом в поворот, если сзади едет соперник
+      if (
+        isHard &&
+        bot.rank === 1 &&
+        upcomingCurvature > 0.42 &&
+        dist >= 45 &&
+        dist <= 320 &&
+        diff <= 0.85
+      ) {
         return true;
       }
     }
@@ -492,11 +702,15 @@ export class BotAIController {
   }
 
   /**
-   * Проверяет, лежит ли по курсу бота опасная мина, которую стоит перепрыгнуть.
+   * Находит ближайшую опасную мину по курсу бота с дистанцией и знаковым боковым смещением.
    */
-  private hasMineAhead(bot: Car, race: RaceSessionState): boolean {
+  private findMineAhead(bot: Car, race: RaceSessionState): MineAheadInfo | null {
     const cosA = Math.cos(bot.angle);
     const sinA = Math.sin(bot.angle);
+    const maxScanDist =
+      this.preset.id === 'hard' ? 165 : this.preset.id === 'normal' ? 120 : 105;
+
+    let closest: MineAheadInfo | null = null;
 
     for (const proj of race.projectiles) {
       if (!proj.active || proj.kind !== 'mine' || proj.armDelay > 0.15) {
@@ -505,15 +719,21 @@ export class BotAIController {
       const dx = proj.pos.x - bot.pos.x;
       const dy = proj.pos.y - bot.pos.y;
 
-      // Проекция положения мины в локальные оси машины (вперёд / вбок)
+      // Проекция положения мины в локальные оси машины (вперёд / вправо)
       const forwardDist = dx * cosA + dy * sinA;
-      const lateralDist = Math.abs(-dx * sinA + dy * cosA);
+      const signedLateral = -dx * sinA + dy * cosA;
 
-      if (forwardDist >= 26 && forwardDist <= 118 && lateralDist <= 30) {
-        return true;
+      if (forwardDist >= 22 && forwardDist <= maxScanDist && Math.abs(signedLateral) <= 38) {
+        if (closest === null || forwardDist < closest.forwardDist) {
+          closest = {
+            id: proj.id,
+            forwardDist,
+            signedLateral,
+          };
+        }
       }
     }
-    return false;
+    return closest;
   }
 
   private hashId(id: string): number {

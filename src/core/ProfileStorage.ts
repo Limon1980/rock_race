@@ -3,6 +3,7 @@ import type {
   CarClassId,
   CarColorId,
   CareerStats,
+  DifficultyLevel,
   DivisionProgress,
   GarageUpgrades,
   HeroId,
@@ -14,6 +15,7 @@ import {
   ALL_HERO_IDS,
   AMMO_MAX_LIMIT,
   BASE_RACE_AMMO,
+  DIFFICULTY_ORDER,
   UPGRADE_MAX_LEVEL,
   UPGRADE_MIN_LEVEL,
 } from './GameData.ts';
@@ -40,11 +42,19 @@ function createDefaultCareerStats(): CareerStats {
   };
 }
 
+export function isDifficultyLevel(value: unknown): value is DifficultyLevel {
+  return typeof value === 'string' && (DIFFICULTY_ORDER as readonly string[]).includes(value);
+}
+
 /**
  * Создаёт чистый стартовый профиль игрока для новой карьеры.
  */
-export function createDefaultProfile(heroId: HeroId = 'jake'): PlayerProfile {
+export function createDefaultProfile(
+  heroId: HeroId = 'jake',
+  difficulty: DifficultyLevel = 'normal',
+): PlayerProfile {
   const validHero: HeroId = ALL_HERO_IDS.includes(heroId) ? heroId : 'jake';
+  const validDifficulty: DifficultyLevel = isDifficultyLevel(difficulty) ? difficulty : 'normal';
   return {
     version: PROFILE_VERSION,
     heroId: validHero,
@@ -74,6 +84,7 @@ export function createDefaultProfile(heroId: HeroId = 'jake'): PlayerProfile {
       scoreNeeded: 800,
     },
     careerStats: createDefaultCareerStats(),
+    difficulty: validDifficulty,
     soundMuted: false,
   };
 }
@@ -213,6 +224,7 @@ export function validateProfileData(raw: unknown): PlayerProfile | null {
     ammoStock: sanitizeAmmo(raw.ammoStock),
     progress: sanitizeProgress(raw.progress),
     careerStats: sanitizeCareerStats(raw.careerStats),
+    difficulty: isDifficultyLevel(raw.difficulty) ? raw.difficulty : 'normal',
     soundMuted: typeof raw.soundMuted === 'boolean' ? raw.soundMuted : false,
   };
 }
@@ -246,7 +258,8 @@ export function hasSavedProfile(): boolean {
  */
 export function saveProfile(profile: PlayerProfile): boolean {
   try {
-    const sanitized = validateProfileData(profile) ?? createDefaultProfile(profile.heroId);
+    const sanitized =
+      validateProfileData(profile) ?? createDefaultProfile(profile.heroId, profile.difficulty);
     window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(sanitized));
     return true;
   } catch {

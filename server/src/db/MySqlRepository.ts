@@ -14,6 +14,7 @@ import {
   isCarColorId,
   isHeroId,
   sanitizeAmmo,
+  sanitizeDifficulty,
   sanitizeOwnedCars,
   sanitizeUpgradesByCar,
 } from '../validation/profileValidation.ts';
@@ -54,6 +55,7 @@ interface PlayerRow extends RowDataPacket {
   total_wins: number;
   total_kills: number;
   sound_muted: number;
+  difficulty?: string;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -99,6 +101,7 @@ CREATE TABLE IF NOT EXISTS players (
   total_wins         INT UNSIGNED NOT NULL DEFAULT 0,
   total_kills        INT UNSIGNED NOT NULL DEFAULT 0,
   sound_muted        TINYINT(1) NOT NULL DEFAULT 0,
+  difficulty         VARCHAR(12) NOT NULL DEFAULT 'normal',
   created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_players_nickname (nickname),
@@ -180,6 +183,7 @@ function rowToPlayerRecord(row: PlayerRow): PlayerRecord {
       totalRaces: Math.max(0, Math.round(Number(row.total_races) || 0)),
       totalWins: Math.max(0, Math.round(Number(row.total_wins) || 0)),
     },
+    difficulty: sanitizeDifficulty(row.difficulty),
     soundMuted: Boolean(row.sound_muted),
   };
 
@@ -242,6 +246,20 @@ export class MySqlRepository implements PlayerRepository {
     await this.pool.query('SELECT 1');
     await this.pool.query(CREATE_PLAYERS_TABLE_SQL);
     await this.pool.query(CREATE_RACE_HISTORY_TABLE_SQL);
+
+    // Идемпотентная миграция колонки difficulty для существующих таблиц players
+    const [colRows] = await this.pool.query<CountRow[]>(
+      `SELECT COUNT(*) AS cnt
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'players'
+         AND COLUMN_NAME = 'difficulty'`,
+    );
+    if (Number(colRows[0]?.cnt ?? 0) === 0) {
+      await this.pool.query(
+        `ALTER TABLE players ADD COLUMN difficulty VARCHAR(12) NOT NULL DEFAULT 'normal' AFTER sound_muted`,
+      );
+    }
   }
 
   public async ping(): Promise<boolean> {
@@ -268,8 +286,8 @@ export class MySqlRepository implements PlayerRepository {
           nickname, token, hero_id, money, active_car, car_color,
           owned_cars_json, upgrades_json, ammo_json,
           planet_index, division, races_run, score,
-          total_score, total_money_earned, total_races, total_wins, total_kills, sound_muted
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          total_score, total_money_earned, total_races, total_wins, total_kills, sound_muted, difficulty
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           nickname,
           token,
@@ -290,6 +308,7 @@ export class MySqlRepository implements PlayerRepository {
           initialProfile.careerStats.totalWins,
           initialProfile.careerStats.totalKills,
           initialProfile.soundMuted ? 1 : 0,
+          sanitizeDifficulty(initialProfile.difficulty),
         ],
       );
 
@@ -346,7 +365,8 @@ export class MySqlRepository implements PlayerRepository {
         total_races = ?,
         total_wins = ?,
         total_kills = ?,
-        sound_muted = ?
+        sound_muted = ?,
+        difficulty = ?
       WHERE id = ?`,
       [
         profile.heroId,
@@ -366,6 +386,7 @@ export class MySqlRepository implements PlayerRepository {
         profile.careerStats.totalWins,
         profile.careerStats.totalKills,
         profile.soundMuted ? 1 : 0,
+        sanitizeDifficulty(profile.difficulty),
         playerId,
       ],
     );

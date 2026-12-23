@@ -3,6 +3,7 @@ import type {
   CarClassId,
   CarColorId,
   CareerStats,
+  DifficultyLevel,
   DivisionProgress,
   GarageUpgrades,
   HeroId,
@@ -14,6 +15,7 @@ import {
   ALL_HERO_IDS,
   AMMO_MAX_LIMIT,
   BASE_RACE_AMMO,
+  DIFFICULTY_ORDER,
   UPGRADE_MAX_LEVEL,
   UPGRADE_MIN_LEVEL,
 } from '../../../src/core/GameData.ts';
@@ -91,6 +93,14 @@ export function isCarColorId(value: unknown): value is CarColorId {
   return typeof value === 'string' && (ALL_CAR_COLORS as readonly string[]).includes(value);
 }
 
+export function isDifficultyLevel(value: unknown): value is DifficultyLevel {
+  return typeof value === 'string' && (DIFFICULTY_ORDER as readonly string[]).includes(value);
+}
+
+export function sanitizeDifficulty(raw: unknown): DifficultyLevel {
+  return isDifficultyLevel(raw) ? raw : 'normal';
+}
+
 export function createDefaultUpgrades(): GarageUpgrades {
   return {
     engine: UPGRADE_MIN_LEVEL,
@@ -113,8 +123,12 @@ export function createDefaultCareerStats(): CareerStats {
 /**
  * Создаёт чистый стартовый профиль игрока на сервере (без обращений к window/DOM).
  */
-export function createDefaultServerProfile(heroId: HeroId = 'jake'): PlayerProfile {
+export function createDefaultServerProfile(
+  heroId: HeroId = 'jake',
+  difficulty: DifficultyLevel = 'normal',
+): PlayerProfile {
   const validHero: HeroId = isHeroId(heroId) ? heroId : 'jake';
+  const validDifficulty: DifficultyLevel = sanitizeDifficulty(difficulty);
   const startPlanet = getPlanetByIndex(0);
   return {
     version: PROFILE_VERSION,
@@ -145,6 +159,7 @@ export function createDefaultServerProfile(heroId: HeroId = 'jake'): PlayerProfi
       scoreNeeded: startPlanet.scoreNeeded,
     },
     careerStats: createDefaultCareerStats(),
+    difficulty: validDifficulty,
     soundMuted: false,
   };
 }
@@ -256,6 +271,7 @@ export function sanitizePlayerProfile(raw: unknown): PlayerProfile | null {
     ammoStock: sanitizeAmmo(raw.ammoStock),
     progress: sanitizeProgress(raw.progress),
     careerStats: sanitizeCareerStats(raw.careerStats),
+    difficulty: sanitizeDifficulty(raw.difficulty),
     soundMuted: typeof raw.soundMuted === 'boolean' ? raw.soundMuted : false,
   };
 }

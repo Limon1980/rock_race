@@ -240,11 +240,24 @@ export function updateRaceProgress(
   return events;
 }
 
+export interface BuildRaceResultsOptions {
+  /** Множитель призовых денег и очков дивизиона (по умолчанию 1.0; на HARD в одиночке = 1.25). */
+  rewardMultiplier?: number;
+}
+
 /**
  * Формирует итоговую таблицу результатов заезда (RaceResultEntry[]) по текущим позициям.
  */
-export function buildRaceResults(race: RaceSessionState): RaceResultEntry[] {
+export function buildRaceResults(
+  race: RaceSessionState,
+  options?: BuildRaceResultsOptions,
+): RaceResultEntry[] {
   const sorted = [...race.cars].sort((a, b) => a.rank - b.rank);
+  const rawMult = options?.rewardMultiplier;
+  const multiplier =
+    typeof rawMult === 'number' && Number.isFinite(rawMult)
+      ? Math.max(1, Math.min(2, rawMult))
+      : 1;
 
   return sorted.map((car) => {
     const rank = car.rank;
@@ -256,11 +269,11 @@ export function buildRaceResults(race: RaceSessionState): RaceResultEntry[] {
       name: car.name,
       isPlayer: car.isPlayer,
       rank,
-      prizeMoney: PRIZE_BY_RANK[rank],
+      prizeMoney: Math.round(PRIZE_BY_RANK[rank] * multiplier),
       pickupMoney,
       killBonus,
       kills: Math.max(0, car.kills),
-      scoreEarned: SCORE_BY_RANK[rank],
+      scoreEarned: Math.round(SCORE_BY_RANK[rank] * multiplier),
       finishTime: car.finishTime,
     };
   });

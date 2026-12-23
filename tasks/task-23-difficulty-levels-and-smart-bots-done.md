@@ -1,6 +1,6 @@
 # Task 23 — Уровни сложности (`EASY` / `NORMAL` / `HARD`), усиление ботов и мягкий rubberbanding
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-20-track-variety-and-offset-ramps-done.md` (рекомендуется выполнять после `task-21` и `task-22`, чтобы использовать актуальный `PlayerProfile` и `CarStats`)
 - **Цель:** добавить выбор уровня сложности (`EASY` / `NORMAL` / `HARD`) на экранах `Title` и `SelectHero` с сохранением в профиль, существенно оживить и усилить ИИ ботов (темп, прохождение шпилек, агрессия ракет/мин, объезд и перепрыгивание мин), ввести мягкий rubberbanding в одиночном режиме и начислять `+25%` к призовым деньгам и `SCORE` на `HARD`.
 
@@ -158,14 +158,14 @@
 
 ## 3. Критерии приёмки (Definition of Done)
 
-- [ ] На экранах `Title` и `SelectHero` работает переключатель `EASY / NORMAL / HARD` (клик мышью и клавиатура), без наложений на существующие кнопки и подсказки.
-- [ ] Выбранная сложность сохраняется в `PlayerProfile.difficulty` (`localStorage` + валидация и MySQL на сервере с безопасной миграцией); старые профили без поля `difficulty` корректно загружаются как `'normal'`.
-- [ ] Разница между `EASY`, `NORMAL` и `HARD` чётко ощущается в гонке:
+- [x] На экранах `Title` и `SelectHero` работает переключатель `EASY / NORMAL / HARD` (клик мышью и клавиатура), без наложений на существующие кнопки и подсказки.
+- [x] Выбранная сложность сохраняется в `PlayerProfile.difficulty` (`localStorage` + валидация и MySQL на сервере с безопасной миграцией); старые профили без поля `difficulty` корректно загружаются как `'normal'`.
+- [x] Разница между `EASY`, `NORMAL` и `HARD` чётко ощущается в гонке:
   - на `EASY` боты едут медленнее (`0.85×`) и реже атакуют;
   - на `HARD` боты быстрее (`1.05×`), заранее тормозят перед шпильками, режут апекс, активно стреляют ракетами, минируют трассу будучи лидером, а также объезжают или перепрыгивают мины игрока спереди.
-- [ ] Мягкий rubberbanding работает только в одиночном режиме (в пределах `+5%..+8%` / `-4%..-6%`), не вызывает резких телепортов/рывков и полностью отключён в онлайне.
-- [ ] На сложности `HARD` в одиночном заезде призовые `prizeMoney` и очки `scoreEarned` увеличены на `+25%`, и на экране `RaceResults` отображается пометка `HARD BONUS +25%`.
-- [ ] `npm run typecheck`, `npm run build` и серверные `npm run typecheck` + `npm run build` проходят без единой ошибки (без `any` и `@ts-ignore`).
+- [x] Мягкий rubberbanding работает только в одиночном режиме (в пределах `+5%..+8%` / `-4%..-6%`), не вызывает резких телепортов/рывков и полностью отключён в онлайне.
+- [x] На сложности `HARD` в одиночном заезде призовые `prizeMoney` и очки `scoreEarned` увеличены на `+25%`, и на экране `RaceResults` отображается пометка `HARD BONUS +25%`.
+- [x] `npm run typecheck`, `npm run build` и серверные `npm run typecheck` + `npm run build` проходят без единой ошибки (без `any` и `@ts-ignore`).
 
 ---
 
@@ -185,3 +185,27 @@
      - сбросить мину прямо перед ботом на широком участке — увидеть объезд смещением полосы или своевременный прыжок;
      - финишировать 1-м и проверить на экране `RaceResults`, что начислено `$5,000` призовых и `+500 SCORE` + отображён бейдж `HARD BONUS +25%`.
    - Проверить, что в онлайн-лобби/гонке (при наличии локального сервера) игра по-прежнему стартует и работает без ошибок валидации профиля.
+
+
+---
+
+## Отчёт о выполнении
+
+### Изменённые файлы
+- `src/types/game.ts` — добавлены тип `DifficultyLevel`, интерфейс `CarPhysicsStepOptions` (`paceMultiplier?`) и поле `difficulty` в `PlayerProfile`.
+- `src/core/GameData.ts` — добавлены `BotMineReactionMode`, `DifficultyPreset`, `DIFFICULTY_ORDER`, `DIFFICULTY_CONFIG` (`easy` / `normal` / `hard`) и хелпер `getDifficultyPreset`.
+- `src/core/ProfileStorage.ts` — добавлен хелпер `isDifficultyLevel`, дефолт `'normal'` в `createDefaultProfile(heroId, difficulty)` и безопасная санитизация в `validateProfileData`.
+- `src/physics/carPhysics.ts` — добавлен опциональный 5-й аргумент `stepOptions?: CarPhysicsStepOptions` в `stepCarPhysics` с clamp `paceMultiplier` в `[0.92, 1.08]` без мутации `car.stats`.
+- `src/entities/CarFactory.ts` — добавлена поддержка `gripScale` и учёт `DIFFICULTY_CONFIG[difficulty]` (`botSpeedScale` + `botGripScale` + `planetFactor`) в `createRaceCars`.
+- `src/entities/botAI.ts` — расширен `BotAIConfig` (`preset`, `enableRubberbanding`), реализованы знаковая кривизна и вход по внутреннему апексу на `HARD`, раннее торможение перед шпильками, масштабирование агрессии ракет (с упреждением цели) и тактического минирования лидером, метод `findMineAhead` с реакциями `'low' | 'jump' | 'evade_or_jump'` (объезд смещением полосы или прыжок), а также плавный `computeRubberbandScale`.
+- `src/core/RaceProgress.ts` — добавлена опция `BuildRaceResultsOptions.rewardMultiplier` в `buildRaceResults` для `+25%` к `prizeMoney` и `scoreEarned` (без изменения `pickupMoney` и `killBonus`).
+- `src/ui/TitleScreen.ts` — добавлен компактный переключатель `DIFFICULTY: EASY | NORMAL | HARD` (клик мышью + `Left/Right` / `A/D`) с описанием и подсветкой `+25% $ & SCORE` для `HARD`.
+- `src/ui/HeroSelectScreen.ts` — добавлен выбор сложности (`Up/Down` / `Q/E` / мышь) с передачей `(heroId, difficulty)` в `onConfirmHero`.
+- `src/ui/RaceResultsScreen.ts` — добавлен бейдж `HARD +25%` и пометка `HARD BONUS: +25% $ & SCORE` в одиночном заезде на `HARD`.
+- `src/main.ts` — интеграция выбора сложности с `state.profile`, сохранением и синхронизацией, передача `preset` + `enableRubberbanding: true` в `BotAIController`, `paceMultiplier` в `stepCarPhysics` и `rewardMultiplier` в `buildRaceResults` (инвариант онлайна в `RoomRaceEngine` сохранён).
+- `server/src/validation/profileValidation.ts`, `server/sql/schema.sql`, `server/src/db/MySqlRepository.ts` — валидация `sanitizeDifficulty`, колонка `difficulty VARCHAR(12) NOT NULL DEFAULT 'normal'`, идемпотентная миграция через `INFORMATION_SCHEMA.COLUMNS` в `MySqlRepository.init()` и чтение/запись поля.
+
+### Результаты верификации
+- `npm run typecheck` — `0` ошибок.
+- `npm run build` — успешная сборка Vite (`dist/assets/index-CybazUFu.js`).
+- `cd server; npm run typecheck; npm run build` — `0` ошибок, успешная сборка `server/dist/index.js`.

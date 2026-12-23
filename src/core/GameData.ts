@@ -3,6 +3,7 @@ import type {
   CarClassId,
   CarColorId,
   CarStats,
+  DifficultyLevel,
   GarageUpgrades,
   HeroDefinition,
   HeroId,
@@ -415,3 +416,77 @@ export const HERO_BONUS_DELTAS = {
   jumpingBumpDamping: 0.08,
   armorHp: 20,
 } as const;
+
+export type BotMineReactionMode = 'low' | 'jump' | 'evade_or_jump';
+
+export interface DifficultyPreset {
+  id: DifficultyLevel;
+  label: string;
+  description: string;
+  accentColor: string;
+  botSpeedScale: number;         // множитель скорости и разгона ботов
+  botGripScale: number;          // множитель сцепления/поворачиваемости ботов
+  corneringPrecision: number;    // точность оценки кривизны и раннего торможения
+  weaponAggression: number;      // частота стрельбы ракетами и сброса мин
+  mineReaction: BotMineReactionMode;
+  rubberbandMaxBoost: number;    // макс. доп. ускорение отстающих ботов (0..0.08)
+  rubberbandMaxSlowdown: number; // макс. притормаживание уехавших лидеров (0..0.06)
+  rewardMultiplier: number;      // множитель prizeMoney и scoreEarned
+}
+
+export const DIFFICULTY_ORDER: readonly DifficultyLevel[] = ['easy', 'normal', 'hard'];
+
+/**
+ * Единая таблица пресетов сложности (EASY / NORMAL / HARD) для одиночной карьеры.
+ */
+export const DIFFICULTY_CONFIG: Record<DifficultyLevel, DifficultyPreset> = {
+  easy: {
+    id: 'easy',
+    label: 'EASY',
+    description: 'RELAXED BOTS • STANDARD REWARDS',
+    accentColor: '#4ade80',
+    botSpeedScale: 0.85,
+    botGripScale: 0.92,
+    corneringPrecision: 0.78,
+    weaponAggression: 0.60,
+    mineReaction: 'low',
+    rubberbandMaxBoost: 0.00,
+    rubberbandMaxSlowdown: 0.06,
+    rewardMultiplier: 1.00,
+  },
+  normal: {
+    id: 'normal',
+    label: 'NORMAL',
+    description: 'BALANCED CHALLENGE • STANDARD REWARDS',
+    accentColor: '#fbbf24',
+    botSpeedScale: 0.96,
+    botGripScale: 1.00,
+    corneringPrecision: 0.96,
+    weaponAggression: 1.00,
+    mineReaction: 'jump',
+    rubberbandMaxBoost: 0.05,
+    rubberbandMaxSlowdown: 0.04,
+    rewardMultiplier: 1.00,
+  },
+  hard: {
+    id: 'hard',
+    label: 'HARD',
+    description: 'SMART AGGRESSIVE BOTS • +25% $ & SCORE',
+    accentColor: '#f87171',
+    botSpeedScale: 1.05,
+    botGripScale: 1.08,
+    corneringPrecision: 1.15,
+    weaponAggression: 1.45,
+    mineReaction: 'evade_or_jump',
+    rubberbandMaxBoost: 0.08,
+    rubberbandMaxSlowdown: 0.00,
+    rewardMultiplier: 1.25,
+  },
+};
+
+export function getDifficultyPreset(level?: DifficultyLevel): DifficultyPreset {
+  if (level && level in DIFFICULTY_CONFIG) {
+    return DIFFICULTY_CONFIG[level];
+  }
+  return DIFFICULTY_CONFIG.normal;
+}

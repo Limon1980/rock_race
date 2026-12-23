@@ -1,6 +1,12 @@
-import type { GameState, HeroDefinition, HeroId, Vec2 } from '../types/index.ts';
+import type {
+  DifficultyLevel,
+  GameState,
+  HeroDefinition,
+  HeroId,
+  Vec2,
+} from '../types/index.ts';
 import type { InputManager } from '../core/InputManager.ts';
-import { HEROES } from '../core/GameData.ts';
+import { DIFFICULTY_CONFIG, DIFFICULTY_ORDER, HEROES } from '../core/GameData.ts';
 import { renderHeroPortrait } from './HeroPortraitRenderer.ts';
 
 interface Rect {
@@ -11,7 +17,7 @@ interface Rect {
 }
 
 export interface HeroSelectCallbacks {
-  onConfirmHero: (heroId: HeroId) => void;
+  onConfirmHero: (heroId: HeroId, difficulty: DifficultyLevel) => void;
   onBack: () => void;
 }
 
@@ -43,13 +49,14 @@ export class HeroSelectScreen {
   private readonly canvasHeight: number;
 
   private selectedIndex = 0;
+  private selectedDifficulty: DifficultyLevel = 'normal';
   private elapsedTime = 0;
   private hoveredControl: string | null = null;
 
-  private readonly leftArrowRect: Rect = { x: 180, y: 152, w: 66, h: 120 };
-  private readonly rightArrowRect: Rect = { x: 714, y: 152, w: 66, h: 120 };
-  private readonly confirmBtnRect: Rect = { x: 350, y: 454, w: 260, h: 52 };
-  private readonly backBtnRect: Rect = { x: 36, y: 462, w: 130, h: 40 };
+  private readonly leftArrowRect: Rect = { x: 180, y: 140, w: 66, h: 112 };
+  private readonly rightArrowRect: Rect = { x: 714, y: 140, w: 66, h: 112 };
+  private readonly confirmBtnRect: Rect = { x: 350, y: 454, w: 260, h: 48 };
+  private readonly backBtnRect: Rect = { x: 36, y: 460, w: 130, h: 40 };
 
   constructor(
     input: InputManager,
@@ -66,6 +73,7 @@ export class HeroSelectScreen {
   public onEnter(state: GameState): void {
     const idx = HEROES.findIndex((h) => h.id === state.profile.heroId);
     this.selectedIndex = idx >= 0 ? idx : 0;
+    this.selectedDifficulty = state.profile.difficulty ?? 'normal';
     this.elapsedTime = 0;
     this.hoveredControl = null;
   }
@@ -76,26 +84,51 @@ export class HeroSelectScreen {
 
   private getRosterCardRects(): Rect[] {
     const cardW = 148;
-    const cardH = 38;
+    const cardH = 34;
     const gap = 14;
     const totalW = HEROES.length * cardW + (HEROES.length - 1) * gap;
     const startX = Math.round((this.canvasWidth - totalW) * 0.5);
     return HEROES.map((_, idx) => ({
       x: startX + idx * (cardW + gap),
-      y: 78,
+      y: 66,
       w: cardW,
       h: cardH,
+    }));
+  }
+
+  private getDifficultyRects(): Array<{ level: DifficultyLevel; rect: Rect }> {
+    const btnW = 92;
+    const btnH = 26;
+    const gap = 8;
+    const startX = 368;
+    const y = 408;
+    return DIFFICULTY_ORDER.map((level, idx) => ({
+      level,
+      rect: {
+        x: startX + idx * (btnW + gap),
+        y,
+        w: btnW,
+        h: btnH,
+      },
     }));
   }
 
   public update(_state: GameState, dt: number): void {
     this.elapsedTime += dt;
 
-    // Клавиатурная навигация
+    // Клавиатурная навигация: Left/Right — пилот, Up/Down (или Q/E) — сложность
     if (this.input.wasAnyJustPressed(['ArrowLeft', 'KeyA'])) {
       this.selectedIndex = (this.selectedIndex - 1 + HEROES.length) % HEROES.length;
     } else if (this.input.wasAnyJustPressed(['ArrowRight', 'KeyD'])) {
       this.selectedIndex = (this.selectedIndex + 1) % HEROES.length;
+    }
+
+    const diffIdx = Math.max(0, DIFFICULTY_ORDER.indexOf(this.selectedDifficulty));
+    if (this.input.wasAnyJustPressed(['ArrowUp', 'KeyW', 'KeyQ'])) {
+      this.selectedDifficulty =
+        DIFFICULTY_ORDER[(diffIdx - 1 + DIFFICULTY_ORDER.length) % DIFFICULTY_ORDER.length];
+    } else if (this.input.wasAnyJustPressed(['ArrowDown', 'KeyS', 'KeyE'])) {
+      this.selectedDifficulty = DIFFICULTY_ORDER[(diffIdx + 1) % DIFFICULTY_ORDER.length];
     }
 
     if (this.input.wasJustPressed('Escape')) {
@@ -104,13 +137,14 @@ export class HeroSelectScreen {
     }
 
     if (this.input.wasAnyJustPressed(['Enter', 'Space'])) {
-      this.callbacks.onConfirmHero(HEROES[this.selectedIndex].id);
+      this.callbacks.onConfirmHero(HEROES[this.selectedIndex].id, this.selectedDifficulty);
       return;
     }
 
     // Hover и клики мышью
     const pointer = this.input.getPointerPosition();
     const rosterRects = this.getRosterCardRects();
+    const diffRects = this.getDifficultyRects();
     this.hoveredControl = null;
 
     if (hitTest(pointer, this.leftArrowRect)) {
@@ -122,10 +156,18 @@ export class HeroSelectScreen {
     } else if (hitTest(pointer, this.backBtnRect)) {
       this.hoveredControl = 'back';
     } else {
-      for (let i = 0; i < rosterRects.length; i += 1) {
-        if (hitTest(pointer, rosterRects[i])) {
-          this.hoveredControl = `hero-${i}`;
+      for (const item of diffRects) {
+        if (hitTest(pointer, item.rect)) {
+          this.hoveredControl = `diff-${item.level}`;
           break;
+        }
+      }
+      if (this.hoveredControl === null) {
+        for (let i = 0; i < rosterRects.length; i += 1) {
+          if (hitTest(pointer, rosterRects[i])) {
+            this.hoveredControl = `hero-${i}`;
+            break;
+          }
         }
       }
     }
@@ -142,10 +184,16 @@ export class HeroSelectScreen {
     } else if (hitTest(click, this.rightArrowRect)) {
       this.selectedIndex = (this.selectedIndex + 1) % HEROES.length;
     } else if (hitTest(click, this.confirmBtnRect)) {
-      this.callbacks.onConfirmHero(HEROES[this.selectedIndex].id);
+      this.callbacks.onConfirmHero(HEROES[this.selectedIndex].id, this.selectedDifficulty);
     } else if (hitTest(click, this.backBtnRect)) {
       this.callbacks.onBack();
     } else {
+      for (const item of diffRects) {
+        if (hitTest(click, item.rect)) {
+          this.selectedDifficulty = item.level;
+          return;
+        }
+      }
       for (let i = 0; i < rosterRects.length; i += 1) {
         if (hitTest(click, rosterRects[i])) {
           this.selectedIndex = i;
@@ -175,12 +223,12 @@ export class HeroSelectScreen {
     // Заголовок экрана
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '900 32px "Courier New", monospace';
+    ctx.font = '900 30px "Courier New", monospace';
     ctx.lineWidth = 6;
     ctx.strokeStyle = '#09070c';
-    ctx.strokeText('SELECT YOUR DRIVER', w * 0.5, 44);
+    ctx.strokeText('SELECT YOUR DRIVER', w * 0.5, 38);
     ctx.fillStyle = '#ffd13b';
-    ctx.fillText('SELECT YOUR DRIVER', w * 0.5, 44);
+    ctx.fillText('SELECT YOUR DRIVER', w * 0.5, 38);
 
     // Верхняя полоса быстрого выбора из 4 пилотов
     const rosterRects = this.getRosterCardRects();
@@ -206,10 +254,10 @@ export class HeroSelectScreen {
     this.renderArrowButton(ctx, this.rightArrowRect, '>', this.hoveredControl === 'right');
 
     // Центральная рама портрета
-    const portraitW = 186;
-    const portraitH = 186;
+    const portraitW = 166;
+    const portraitH = 166;
     const px = Math.round((w - portraitW) * 0.5);
-    const py = 132;
+    const py = 116;
 
     // Каменный/стальной барельеф вокруг портрета
     ctx.fillStyle = '#2d262b';
@@ -226,9 +274,9 @@ export class HeroSelectScreen {
 
     // Каменная/металлическая табличка с именем, планетой и бонусами
     const plaqueW = 540;
-    const plaqueH = 104;
+    const plaqueH = 92;
     const plaqueX = Math.round((w - plaqueW) * 0.5);
-    const plaqueY = 336;
+    const plaqueY = 302;
 
     const plaqueGrad = ctx.createLinearGradient(plaqueX, plaqueY, plaqueX, plaqueY + plaqueH);
     plaqueGrad.addColorStop(0, '#36323b');
@@ -255,34 +303,66 @@ export class HeroSelectScreen {
     // Имя пилота и родная планета
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 26px "Courier New", monospace';
+    ctx.font = 'bold 24px "Courier New", monospace';
     ctx.fillStyle = '#fff3a1';
-    ctx.fillText(hero.name, w * 0.5, plaqueY + 26);
+    ctx.fillText(hero.name, w * 0.5, plaqueY + 22);
 
-    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.font = 'bold 12px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText(`HOMEWORLD: ${hero.homeworld}`, w * 0.5, plaqueY + 50);
+    ctx.fillText(`HOMEWORLD: ${hero.homeworld}`, w * 0.5, plaqueY + 43);
 
     // Бейджи пассивных бонусов
     const bonuses = formatHeroBonuses(hero);
     const badgeW = 216;
-    const badgeH = 26;
+    const badgeH = 24;
     const badgeGap = 18;
     const totalBadgeW = bonuses.length * badgeW + Math.max(0, bonuses.length - 1) * badgeGap;
     const badgeStartX = Math.round((w - totalBadgeW) * 0.5);
 
     for (let i = 0; i < bonuses.length; i += 1) {
       const bx = badgeStartX + i * (badgeW + badgeGap);
-      const by = plaqueY + 68;
+      const by = plaqueY + 58;
       ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
       ctx.fillRect(bx, by, badgeW, badgeH);
       ctx.strokeStyle = hero.accentColor;
       ctx.lineWidth = 1.8;
       ctx.strokeRect(bx, by, badgeW, badgeH);
 
-      ctx.font = 'bold 14px "Courier New", monospace';
+      ctx.font = 'bold 13px "Courier New", monospace';
       ctx.fillStyle = '#4ade80';
       ctx.fillText(bonuses[i], bx + badgeW * 0.5, by + badgeH * 0.5);
+    }
+
+    // Переключатель сложности между табличкой бонусов и кнопкой подтверждения
+    const diffRects = this.getDifficultyRects();
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText('DIFFICULTY:', 356, 421);
+
+    for (const item of diffRects) {
+      const preset = DIFFICULTY_CONFIG[item.level];
+      const active = item.level === this.selectedDifficulty;
+      const hovered = this.hoveredControl === `diff-${item.level}`;
+
+      ctx.fillStyle = active ? '#2b1822' : hovered ? '#27202b' : '#14121b';
+      ctx.fillRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
+      ctx.strokeStyle = active ? preset.accentColor : hovered ? '#94a3b8' : '#475569';
+      ctx.lineWidth = active ? 2.2 : 1.3;
+      ctx.strokeRect(item.rect.x, item.rect.y, item.rect.w, item.rect.h);
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 12px "Courier New", monospace';
+      ctx.fillStyle = active ? preset.accentColor : hovered ? '#f8fafc' : '#94a3b8';
+      ctx.fillText(preset.label, item.rect.x + item.rect.w * 0.5, item.rect.y + item.rect.h * 0.5);
+    }
+
+    if (this.selectedDifficulty === 'hard') {
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 12px "Courier New", monospace';
+      ctx.fillStyle = '#f87171';
+      ctx.fillText('+25% $ & SCORE', 672, 421);
     }
 
     // Кнопка подтверждения SELECT PILOT
@@ -293,6 +373,7 @@ export class HeroSelectScreen {
     ctx.lineWidth = 3;
     ctx.strokeRect(this.confirmBtnRect.x, this.confirmBtnRect.y, this.confirmBtnRect.w, this.confirmBtnRect.h);
 
+    ctx.textAlign = 'center';
     ctx.font = 'bold 20px "Courier New", monospace';
     ctx.fillStyle = '#fff3a1';
     ctx.fillText(
@@ -319,9 +400,9 @@ export class HeroSelectScreen {
 
     // Подсказка внизу справа
     ctx.textAlign = 'right';
-    ctx.font = 'bold 12px "Courier New", monospace';
+    ctx.font = 'bold 11px "Courier New", monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('ARROWS / CLICK TO BROWSE   |   ENTER TO CONFIRM', w - 34, 482);
+    ctx.fillText('LEFT/RIGHT: PILOT  |  UP/DOWN: DIFFICULTY  |  ENTER', w - 34, 480);
   }
 
   private renderArrowButton(

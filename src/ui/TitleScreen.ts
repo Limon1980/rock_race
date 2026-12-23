@@ -1,7 +1,11 @@
-import type { GameState, PlayerProfile, Vec2 } from '../types/index.ts';
+import type { DifficultyLevel, GameState, PlayerProfile, Vec2 } from '../types/index.ts';
 import type { InputManager } from '../core/InputManager.ts';
 import type { SyncStatus } from '../core/ProfileSync.ts';
-import { getHeroDefinition } from '../core/GameData.ts';
+import {
+  DIFFICULTY_CONFIG,
+  DIFFICULTY_ORDER,
+  getHeroDefinition,
+} from '../core/GameData.ts';
 import { loadProfile } from '../core/ProfileStorage.ts';
 
 interface ButtonRect {
@@ -14,12 +18,22 @@ interface ButtonRect {
   enabled: boolean;
 }
 
+interface DifficultyButtonRect {
+  level: DifficultyLevel;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: string;
+}
+
 export interface TitleScreenCallbacks {
   onNewCareer: () => void;
   onContinue: (savedProfile: PlayerProfile) => void;
   onOpenOnlineLobby: () => void;
   onOpenLeaderboard: () => void;
   onOpenSignIn: () => void;
+  onChangeDifficulty: (difficulty: DifficultyLevel) => void;
   getSyncStatus: () => SyncStatus;
   isModalOpen?: () => boolean;
 }
@@ -44,7 +58,7 @@ export class TitleScreen {
 
   private savedProfile: PlayerProfile | null = null;
   private selectedIndex = 0;
-  private hoveredId: ButtonRect['id'] | 'sign_in' | null = null;
+  private hoveredId: ButtonRect['id'] | 'sign_in' | `diff_${DifficultyLevel}` | null = null;
   private elapsedTime = 0;
 
   private readonly signInBtnRect = { x: 830, y: 24, w: 98, h: 28 };
@@ -79,9 +93,25 @@ export class TitleScreen {
     this.input.setPointerCursor(false);
   }
 
+  private getDifficultyButtons(): DifficultyButtonRect[] {
+    const btnW = 92;
+    const btnH = 26;
+    const gap = 8;
+    const startX = 434;
+    const y = 216;
+    return DIFFICULTY_ORDER.map((level, idx) => ({
+      level,
+      x: startX + idx * (btnW + gap),
+      y,
+      w: btnW,
+      h: btnH,
+      label: DIFFICULTY_CONFIG[level].label,
+    }));
+  }
+
   private getButtons(): ButtonRect[] {
     const btnW = 300;
-    const btnH = 40;
+    const btnH = 38;
     const cx = Math.round((this.canvasWidth - btnW) * 0.5);
     const hasSave = this.savedProfile !== null;
 
@@ -89,7 +119,7 @@ export class TitleScreen {
       {
         id: 'continue',
         x: cx,
-        y: 258,
+        y: 272,
         w: btnW,
         h: btnH,
         label: 'CONTINUE CAREER',
@@ -98,7 +128,7 @@ export class TitleScreen {
       {
         id: 'new_career',
         x: cx,
-        y: 306,
+        y: 316,
         w: btnW,
         h: btnH,
         label: 'NEW CAREER',
@@ -107,7 +137,7 @@ export class TitleScreen {
       {
         id: 'online_race',
         x: cx,
-        y: 354,
+        y: 360,
         w: btnW,
         h: btnH,
         label: 'ONLINE RACE',
@@ -116,7 +146,7 @@ export class TitleScreen {
       {
         id: 'leaderboard',
         x: cx,
-        y: 402,
+        y: 404,
         w: btnW,
         h: btnH,
         label: 'TOP RACERS',
@@ -159,8 +189,20 @@ export class TitleScreen {
       }
     }
 
+    // Переключение сложности клавишами Left/Right (или A/D)
+    const currentDiffIdx = Math.max(0, DIFFICULTY_ORDER.indexOf(state.profile.difficulty));
+    if (this.input.wasAnyJustPressed(['ArrowLeft', 'KeyA'])) {
+      const nextDiff =
+        DIFFICULTY_ORDER[(currentDiffIdx - 1 + DIFFICULTY_ORDER.length) % DIFFICULTY_ORDER.length];
+      this.callbacks.onChangeDifficulty(nextDiff);
+    } else if (this.input.wasAnyJustPressed(['ArrowRight', 'KeyD'])) {
+      const nextDiff = DIFFICULTY_ORDER[(currentDiffIdx + 1) % DIFFICULTY_ORDER.length];
+      this.callbacks.onChangeDifficulty(nextDiff);
+    }
+
     // Hover и клики мышью
     const pointer = this.input.getPointerPosition();
+    const diffButtons = this.getDifficultyButtons();
     this.hoveredId = null;
     let cursorInteractive = false;
 
@@ -168,6 +210,16 @@ export class TitleScreen {
     if (showSignIn && hitTest(pointer, this.signInBtnRect)) {
       this.hoveredId = 'sign_in';
       cursorInteractive = true;
+    }
+
+    if (!cursorInteractive) {
+      for (const dBtn of diffButtons) {
+        if (hitTest(pointer, dBtn)) {
+          this.hoveredId = `diff_${dBtn.level}`;
+          cursorInteractive = true;
+          break;
+        }
+      }
     }
 
     if (!cursorInteractive) {
@@ -187,6 +239,14 @@ export class TitleScreen {
       if (showSignIn && hitTest(click, this.signInBtnRect)) {
         this.callbacks.onOpenSignIn();
         return;
+      }
+      for (const dBtn of diffButtons) {
+        if (hitTest(click, dBtn)) {
+          if (state.profile.difficulty !== dBtn.level) {
+            this.callbacks.onChangeDifficulty(dBtn.level);
+          }
+          return;
+        }
       }
       for (const btn of buttons) {
         if (btn.enabled && hitTest(click, btn)) {
@@ -272,7 +332,7 @@ export class TitleScreen {
     this.renderPilotBadge(state, ctx);
 
     // Стилизованный логотип ROCK N' ROLL RACING
-    this.renderLogo(ctx, w * 0.5, 134);
+    this.renderLogo(ctx, w * 0.5, 122);
 
     // Плашка краткой информации о сохранённой карьере
     if (this.savedProfile) {
@@ -285,17 +345,20 @@ export class TitleScreen {
       ctx.fillText(
         `SAVED: ${hero.name}  |  $${this.savedProfile.money.toLocaleString('en-US')}  |  ${prog.planetName} DIV ${prog.division}  |  SCORE ${prog.score}/${prog.scoreNeeded}`,
         w * 0.5,
-        242,
+        200,
       );
     } else {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = 'bold 13px "Courier New", monospace';
       ctx.fillStyle = '#94a3b8';
-      ctx.fillText('16-BIT ISOMETRIC COMBAT RACING', w * 0.5, 242);
+      ctx.fillText('16-BIT ISOMETRIC COMBAT RACING', w * 0.5, 200);
     }
 
-    // Кнопки CONTINUE / NEW CAREER / TOP RACERS
+    // Компактный переключатель уровня сложности: DIFFICULTY: [ EASY ] [ NORMAL ] [ HARD ]
+    this.renderDifficultySelector(state, ctx);
+
+    // Кнопки CONTINUE / NEW CAREER / ONLINE RACE / TOP RACERS
     const buttons = this.getButtons();
     for (let i = 0; i < buttons.length; i += 1) {
       const btn = buttons[i];
@@ -321,10 +384,51 @@ export class TitleScreen {
     );
     ctx.fillStyle = '#94a3b8';
     ctx.fillText(
-      'MENU: CLICK WITH MOUSE OR USE ARROWS + ENTER',
+      'MENU: CLICK OR UP/DOWN + ENTER   |   LEFT/RIGHT: DIFFICULTY',
       w * 0.5,
       h - 42,
     );
+  }
+
+  private renderDifficultySelector(state: GameState, ctx: CanvasRenderingContext2D): void {
+    const activeDifficulty = state.profile.difficulty;
+    const activePreset = DIFFICULTY_CONFIG[activeDifficulty];
+    const diffButtons = this.getDifficultyButtons();
+
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText('DIFFICULTY:', 422, 229);
+
+    for (const dBtn of diffButtons) {
+      const preset = DIFFICULTY_CONFIG[dBtn.level];
+      const isActive = dBtn.level === activeDifficulty;
+      const isHovered = this.hoveredId === `diff_${dBtn.level}`;
+
+      ctx.fillStyle = isActive
+        ? 'rgba(38, 22, 30, 0.95)'
+        : isHovered
+          ? 'rgba(42, 34, 46, 0.9)'
+          : 'rgba(18, 14, 24, 0.85)';
+      ctx.fillRect(dBtn.x, dBtn.y, dBtn.w, dBtn.h);
+
+      ctx.strokeStyle = isActive ? preset.accentColor : isHovered ? '#94a3b8' : '#475569';
+      ctx.lineWidth = isActive ? 2.2 : 1.3;
+      ctx.strokeRect(dBtn.x, dBtn.y, dBtn.w, dBtn.h);
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 12px "Courier New", monospace';
+      ctx.fillStyle = isActive ? preset.accentColor : isHovered ? '#f8fafc' : '#94a3b8';
+      ctx.fillText(dBtn.label, dBtn.x + dBtn.w * 0.5, dBtn.y + dBtn.h * 0.5);
+    }
+
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = activeDifficulty === 'hard' ? '#f87171' : '#94a3b8';
+    ctx.fillText(activePreset.description, this.canvasWidth * 0.5, 255);
+    ctx.restore();
   }
 
   private renderPilotBadge(state: GameState, ctx: CanvasRenderingContext2D): void {

@@ -38,6 +38,7 @@ export interface ControlState {
 export type CarClassId = 'dirt_devil' | 'marauder' | 'battle_trak' | 'air_blade';
 export type CarColorId = 'red' | 'blue' | 'yellow' | 'green' | 'dark';
 export type HeroId = 'jake' | 'tarquin' | 'katarina' | 'cyberhawk';
+export type DifficultyLevel = 'easy' | 'normal' | 'hard';
 
 export interface CarStats {
   maxSpeed: number;        // макс. скорость (ед/с)
@@ -250,6 +251,11 @@ export interface RampSample {
   aligned: boolean;  // true, если объект заезжает с правильной стороны
 }
 
+export interface CarPhysicsStepOptions {
+  /** Динамический множитель скорости/разгона для мягкого rubberbanding (clamp 0.92..1.08; по умолчанию 1.0). */
+  paceMultiplier?: number;
+}
+
 export interface CarPhysicsEvents {
   wallHit: boolean;
   wallHitSpeed: number;
@@ -366,6 +372,7 @@ export interface PlayerProfile {
   ammoStock: CarAmmo;
   progress: DivisionProgress;
   careerStats: CareerStats;
+  difficulty: DifficultyLevel;
   soundMuted: boolean;
 }
 
