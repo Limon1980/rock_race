@@ -201,7 +201,8 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
     jumps: Math.max(BASE_RACE_AMMO.jumps, options.ammo?.jumps ?? BASE_RACE_AMMO.jumps),
   };
 
-  const startZ = projectPointOnTrack(spawn.pos, track).groundZ;
+  const startProj = projectPointOnTrack(spawn.pos, track);
+  const startZ = startProj.groundZ;
 
   return {
     id: options.id ?? (options.isPlayer === false ? `bot-${gridIndex}` : 'player-1'),
@@ -232,6 +233,8 @@ export function createCar(track: Track, options: CreateCarOptions = {}): Car {
 
     lap: 1,
     nextCheckpointIndex: 1,
+    trackSegmentIndex: startProj.segmentIndex,
+    crestCooldown: 0,
     raceProgress: 0,
     rank: Math.min(4, Math.max(1, gridIndex + 1)) as 1 | 2 | 3 | 4,
     finished: false,

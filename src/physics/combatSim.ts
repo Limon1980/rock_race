@@ -150,6 +150,8 @@ export function updateCarTimersAndRespawnPure(
   car.pos.y = projection.closestPoint.y;
   car.pos.z = projection.groundZ;
   car.groundZ = projection.groundZ;
+  car.trackSegmentIndex = projection.segmentIndex;
+  car.crestCooldown = 0;
   car.vel.x = 0;
   car.vel.y = 0;
   car.vel.z = 0;
@@ -243,7 +245,10 @@ export function tryDropMinePure(
   const sinA = Math.sin(car.angle);
   const dropX = car.pos.x - cosA * 30;
   const dropY = car.pos.y - sinA * 30;
-  const projection = projectPointOnTrack({ x: dropX, y: dropY }, track);
+  const projection = projectPointOnTrack({ x: dropX, y: dropY }, track, {
+    hintSegmentIndex: car.trackSegmentIndex,
+    currentZ: car.pos.z,
+  });
 
   const projectile: Projectile = {
     id: nextId(),

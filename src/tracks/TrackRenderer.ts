@@ -10,7 +10,14 @@ import type {
   TrackRamp,
   Vec2,
 } from '../types/index.ts';
-import { isoDepth, world2DToIso, worldToIso } from './isoProjection.ts';
+import {
+  ISO_SCALE_X,
+  ISO_SCALE_Y,
+  ISO_SCALE_Z,
+  isoDepth,
+  world2DToIso,
+  worldToIso,
+} from './isoProjection.ts';
 import { getPlanetById } from './planets.ts';
 import { buildTrackRibbon, projectPointOnTrack, type TrackRibbonNode } from './trackGeometry.ts';
 
@@ -300,6 +307,23 @@ function getPropGlowSprite(kind: PropGlowKind): HTMLCanvasElement | null {
   return canvas;
 }
 
+const BARRIER_SPIKE_STEP = 3;
+const BARRIER_HEIGHT_PX = BARRIER_HEIGHT * ISO_SCALE_Z;
+const DECK_THICKNESS_PX = DECK_THICKNESS * ISO_SCALE_Z;
+
+/**
+ * Проверяет, попадает ли экранная точка (x, y) в расширенную область видимости Canvas.
+ */
+function isNearViewportXY(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  margin = VIEWPORT_MARGIN,
+): boolean {
+  return x >= -margin && x <= width + margin && y >= -margin && y <= height + margin;
+}
+
 /**
  * Проверяет, попадает ли экранная точка в расширенную область видимости Canvas с заданным отступом.
  */
@@ -309,12 +333,7 @@ function isNearViewport(
   height: number,
   margin = VIEWPORT_MARGIN,
 ): boolean {
-  return (
-    pt.x >= -margin &&
-    pt.x <= width + margin &&
-    pt.y >= -margin &&
-    pt.y <= height + margin
-  );
+  return isNearViewportXY(pt.x, pt.y, width, height, margin);
 }
 
 /**
@@ -365,6 +384,36 @@ export class TrackRenderer {
   private readonly segmentCreaseType: Int8Array;
   private readonly segmentDepths: Float32Array;
   private readonly segmentNearSide: Int8Array;
+  private readonly barrierLeftDepths: Float32Array;
+  private readonly barrierRightDepths: Float32Array;
+  private readonly barrierLeftOuterCloser: Uint8Array;
+  private readonly barrierRightOuterCloser: Uint8Array;
+  // Предвычисленные мировые координаты внутренних кромок и внешних граней отбойников
+  private readonly worldLeftInnerX: Float32Array;
+  private readonly worldLeftInnerY: Float32Array;
+  private readonly worldRightInnerX: Float32Array;
+  private readonly worldRightInnerY: Float32Array;
+  private readonly worldLeftOuterX: Float32Array;
+  private readonly worldLeftOuterY: Float32Array;
+  private readonly worldRightOuterX: Float32Array;
+  private readonly worldRightOuterY: Float32Array;
+  // Плоские переиспользуемые буферы экранных координат узлов (0 аллокаций Vec2 на кадр)
+  private readonly nodeProjectedFrame: Uint32Array;
+  private renderFrameId = 0;
+  private readonly nodeLeftX: Float32Array;
+  private readonly nodeLeftY: Float32Array;
+  private readonly nodeRightX: Float32Array;
+  private readonly nodeRightY: Float32Array;
+  private readonly nodeCenterX: Float32Array;
+  private readonly nodeCenterY: Float32Array;
+  private readonly nodeLeftInnerX: Float32Array;
+  private readonly nodeLeftInnerY: Float32Array;
+  private readonly nodeRightInnerX: Float32Array;
+  private readonly nodeRightInnerY: Float32Array;
+  private readonly nodeLeftOuterX: Float32Array;
+  private readonly nodeLeftOuterY: Float32Array;
+  private readonly nodeRightOuterX: Float32Array;
+  private readonly nodeRightOuterY: Float32Array;
   private readonly asphaltByShade: readonly [
     readonly [string, string],
     readonly [string, string],
@@ -383,6 +432,9 @@ export class TrackRenderer {
   // Переиспользуемые буферы на кадр для устранения сотен аллокаций и замыканий
   private readonly depthQueue: DepthQueueEntry[] = [];
   private readonly visibleSegmentIndices: number[] = [];
+  private readonly visiblePillarIndices: number[] = [];
+  private readonly asphaltBuckets: number[][] = Array.from({ length: 10 }, () => []);
+  private readonly barrierTopBuckets: number[][] = Array.from({ length: 5 }, () => []);
 
   constructor(track: Track, theme?: PlanetVisualTheme) {
     this.track = track;
@@ -437,13 +489,57 @@ export class TrackRenderer {
     this.segmentCreaseType = new Int8Array(count);
     this.segmentDepths = new Float32Array(count);
     this.segmentNearSide = new Int8Array(count);
+    this.barrierLeftDepths = new Float32Array(count);
+    this.barrierRightDepths = new Float32Array(count);
+    this.barrierLeftOuterCloser = new Uint8Array(count);
+    this.barrierRightOuterCloser = new Uint8Array(count);
+
+    this.worldLeftInnerX = new Float32Array(count);
+    this.worldLeftInnerY = new Float32Array(count);
+    this.worldRightInnerX = new Float32Array(count);
+    this.worldRightInnerY = new Float32Array(count);
+    this.worldLeftOuterX = new Float32Array(count);
+    this.worldLeftOuterY = new Float32Array(count);
+    this.worldRightOuterX = new Float32Array(count);
+    this.worldRightOuterY = new Float32Array(count);
+
+    this.nodeProjectedFrame = new Uint32Array(count);
+    this.nodeLeftX = new Float32Array(count);
+    this.nodeLeftY = new Float32Array(count);
+    this.nodeRightX = new Float32Array(count);
+    this.nodeRightY = new Float32Array(count);
+    this.nodeCenterX = new Float32Array(count);
+    this.nodeCenterY = new Float32Array(count);
+    this.nodeLeftInnerX = new Float32Array(count);
+    this.nodeLeftInnerY = new Float32Array(count);
+    this.nodeRightInnerX = new Float32Array(count);
+    this.nodeRightInnerY = new Float32Array(count);
+    this.nodeLeftOuterX = new Float32Array(count);
+    this.nodeLeftOuterY = new Float32Array(count);
+    this.nodeRightOuterX = new Float32Array(count);
+    this.nodeRightOuterY = new Float32Array(count);
+
+    for (let i = 0; i < count; i += 1) {
+      const node = this.ribbon[i];
+      const rnx = node.rightNormal.x;
+      const rny = node.rightNormal.y;
+      this.worldLeftInnerX[i] = node.left.x + rnx * CURB_WIDTH;
+      this.worldLeftInnerY[i] = node.left.y + rny * CURB_WIDTH;
+      this.worldRightInnerX[i] = node.right.x - rnx * CURB_WIDTH;
+      this.worldRightInnerY[i] = node.right.y - rny * CURB_WIDTH;
+      this.worldLeftOuterX[i] = node.left.x - rnx * BARRIER_THICKNESS;
+      this.worldLeftOuterY[i] = node.left.y - rny * BARRIER_THICKNESS;
+      this.worldRightOuterX[i] = node.right.x + rnx * BARRIER_THICKNESS;
+      this.worldRightOuterY[i] = node.right.y + rny * BARRIER_THICKNESS;
+    }
 
     const segmentSlopes = new Float32Array(count);
     const flatDot = LIGHT_DIR_Z;
 
     for (let i = 0; i < count; i += 1) {
+      const nextIdx = (i + 1) % count;
       const a = this.ribbon[i];
-      const b = this.ribbon[(i + 1) % count];
+      const b = this.ribbon[nextIdx];
       const dx = b.center.x - a.center.x;
       const dy = b.center.y - a.center.y;
       const dz = b.elevation - a.elevation;
@@ -487,6 +583,27 @@ export class TrackRenderer {
       const leftDepth = (a.left.x + a.left.y + b.left.x + b.left.y) * 0.5;
       this.segmentDepths[i] = centerDepth;
       this.segmentNearSide[i] = leftDepth > centerDepth ? -1 : 1;
+
+      // Предвычисление глубины и видимой стороны отбойников (backface culling задней грани)
+      const leftInnerDepth = leftDepth;
+      const leftOuterDepth =
+        (this.worldLeftOuterX[i] +
+          this.worldLeftOuterY[i] +
+          this.worldLeftOuterX[nextIdx] +
+          this.worldLeftOuterY[nextIdx]) *
+        0.5;
+      this.barrierLeftDepths[i] = (leftInnerDepth + leftOuterDepth) * 0.5;
+      this.barrierLeftOuterCloser[i] = leftOuterDepth > leftInnerDepth ? 1 : 0;
+
+      const rightInnerDepth = (a.right.x + a.right.y + b.right.x + b.right.y) * 0.5;
+      const rightOuterDepth =
+        (this.worldRightOuterX[i] +
+          this.worldRightOuterY[i] +
+          this.worldRightOuterX[nextIdx] +
+          this.worldRightOuterY[nextIdx]) *
+        0.5;
+      this.barrierRightDepths[i] = (rightInnerDepth + rightOuterDepth) * 0.5;
+      this.barrierRightOuterCloser[i] = rightOuterDepth > rightInnerDepth ? 1 : 0;
     }
 
     // Определение резких перегибов (выпуклых гребней и вогнутых лощин) между соседними сегментами
@@ -660,12 +777,20 @@ export class TrackRenderer {
     const renderProjectileFn = extras?.renderProjectileFn;
     const renderParticleFn = extras?.renderParticleFn;
 
-    for (let i = 0; i < queue.length; i += 1) {
-      const entry = queue[i];
+    let qIdx = 0;
+    while (qIdx < queue.length) {
+      const entry = queue[qIdx];
+      if (entry.kind === 'barrier') {
+        let runEnd = qIdx + 1;
+        while (runEnd < queue.length && queue[runEnd].kind === 'barrier') {
+          runEnd += 1;
+        }
+        this.renderBarrierRun(ctx, queue, qIdx, runEnd, camera, viewportCenter);
+        qIdx = runEnd;
+        continue;
+      }
+
       switch (entry.kind) {
-        case 'barrier':
-          this.renderBarrierSegment(ctx, entry.segmentIndex, entry.side, camera, viewportCenter);
-          break;
         case 'prop':
           this.renderProp(ctx, entry.prop, entry.screen, timeSec);
           break;
@@ -685,6 +810,7 @@ export class TrackRenderer {
           entry.draw();
           break;
       }
+      qIdx += 1;
     }
   }
 
@@ -722,20 +848,28 @@ export class TrackRenderer {
     const maxY = Math.ceil((camera.y + 1100) / gridStep) * gridStep;
 
     const floorZ = this.pillarFloorZ;
+    const camX = camera.x;
+    const camY = camera.y;
+    const vpX = viewportCenter.x;
+    const vpY = viewportCenter.y;
+    const floorOffsetY = vpY - floorZ * ISO_SCALE_Z;
+
     ctx.strokeStyle = this.theme.gridColor;
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = minX; x <= maxX; x += gridStep) {
-      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, floorZ);
-      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, floorZ);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
+      const dx = x - camX;
+      const dy0 = minY - camY;
+      const dy1 = maxY - camY;
+      ctx.moveTo(vpX + (dx - dy0) * ISO_SCALE_X, floorOffsetY + (dx + dy0) * ISO_SCALE_Y);
+      ctx.lineTo(vpX + (dx - dy1) * ISO_SCALE_X, floorOffsetY + (dx + dy1) * ISO_SCALE_Y);
     }
     for (let y = minY; y <= maxY; y += gridStep) {
-      const p0 = world2DToIso({ x: minX, y }, camera, viewportCenter, floorZ);
-      const p1 = world2DToIso({ x: maxX, y }, camera, viewportCenter, floorZ);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
+      const dx0 = minX - camX;
+      const dx1 = maxX - camX;
+      const dy = y - camY;
+      ctx.moveTo(vpX + (dx0 - dy) * ISO_SCALE_X, floorOffsetY + (dx0 + dy) * ISO_SCALE_Y);
+      ctx.lineTo(vpX + (dx1 - dy) * ISO_SCALE_X, floorOffsetY + (dx1 + dy) * ISO_SCALE_Y);
     }
     ctx.stroke();
 
@@ -743,47 +877,104 @@ export class TrackRenderer {
     const pipeStep = 480;
     const pipeMinX = Math.floor((camera.x - 1100) / pipeStep) * pipeStep;
     const pipeMaxX = Math.ceil((camera.x + 1100) / pipeStep) * pipeStep;
+    const pipeOffsetY = vpY - (floorZ - 14) * ISO_SCALE_Z;
     ctx.strokeStyle = this.theme.pipeColor;
     ctx.lineWidth = 8;
     ctx.beginPath();
     for (let x = pipeMinX; x <= pipeMaxX; x += pipeStep) {
-      const p0 = world2DToIso({ x, y: minY }, camera, viewportCenter, floorZ - 14);
-      const p1 = world2DToIso({ x, y: maxY }, camera, viewportCenter, floorZ - 14);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
+      const dx = x - camX;
+      const dy0 = minY - camY;
+      const dy1 = maxY - camY;
+      ctx.moveTo(vpX + (dx - dy0) * ISO_SCALE_X, pipeOffsetY + (dx + dy0) * ISO_SCALE_Y);
+      ctx.lineTo(vpX + (dx - dy1) * ISO_SCALE_X, pipeOffsetY + (dx + dy1) * ISO_SCALE_Y);
     }
     ctx.stroke();
   }
 
   /**
+   * Проецирует все ключевые экранные точки узла idx в плоские Float32Array не более 1 раза за кадр.
+   */
+  private ensureNodeProjected(
+    idx: number,
+    camX: number,
+    camY: number,
+    vpX: number,
+    vpY: number,
+  ): void {
+    if (this.nodeProjectedFrame[idx] === this.renderFrameId) {
+      return;
+    }
+    this.nodeProjectedFrame[idx] = this.renderFrameId;
+
+    const node = this.ribbon[idx];
+    const baseY = vpY - node.elevation * ISO_SCALE_Z;
+
+    const cDx = node.center.x - camX;
+    const cDy = node.center.y - camY;
+    this.nodeCenterX[idx] = vpX + (cDx - cDy) * ISO_SCALE_X;
+    this.nodeCenterY[idx] = baseY + (cDx + cDy) * ISO_SCALE_Y;
+
+    const lDx = node.left.x - camX;
+    const lDy = node.left.y - camY;
+    this.nodeLeftX[idx] = vpX + (lDx - lDy) * ISO_SCALE_X;
+    this.nodeLeftY[idx] = baseY + (lDx + lDy) * ISO_SCALE_Y;
+
+    const rDx = node.right.x - camX;
+    const rDy = node.right.y - camY;
+    this.nodeRightX[idx] = vpX + (rDx - rDy) * ISO_SCALE_X;
+    this.nodeRightY[idx] = baseY + (rDx + rDy) * ISO_SCALE_Y;
+
+    const liDx = this.worldLeftInnerX[idx] - camX;
+    const liDy = this.worldLeftInnerY[idx] - camY;
+    this.nodeLeftInnerX[idx] = vpX + (liDx - liDy) * ISO_SCALE_X;
+    this.nodeLeftInnerY[idx] = baseY + (liDx + liDy) * ISO_SCALE_Y;
+
+    const riDx = this.worldRightInnerX[idx] - camX;
+    const riDy = this.worldRightInnerY[idx] - camY;
+    this.nodeRightInnerX[idx] = vpX + (riDx - riDy) * ISO_SCALE_X;
+    this.nodeRightInnerY[idx] = baseY + (riDx + riDy) * ISO_SCALE_Y;
+
+    const loDx = this.worldLeftOuterX[idx] - camX;
+    const loDy = this.worldLeftOuterY[idx] - camY;
+    this.nodeLeftOuterX[idx] = vpX + (loDx - loDy) * ISO_SCALE_X;
+    this.nodeLeftOuterY[idx] = baseY + (loDx + loDy) * ISO_SCALE_Y;
+
+    const roDx = this.worldRightOuterX[idx] - camX;
+    const roDy = this.worldRightOuterY[idx] - camY;
+    this.nodeRightOuterX[idx] = vpX + (roDx - roDy) * ISO_SCALE_X;
+    this.nodeRightOuterY[idx] = baseY + (roDx + roDy) * ISO_SCALE_Y;
+  }
+
+  /**
    * Рисует массивную цилиндрическую колонну-опору под ближним краем эстакады
-   * с использованием кэшированного offscreen-спрайта (1 drawImage на опору).
+   * с использованием кэшированного offscreen-спрайта (1 drawImage на опору, 0 аллокаций Vec2).
    */
   private drawSupportPillar(
     ctx: CanvasRenderingContext2D,
     sprite: HTMLCanvasElement | null,
     node: TrackRibbonNode,
     nearSide: number,
-    camera: Vec2,
-    viewportCenter: Vec2,
+    camX: number,
+    camY: number,
+    vpX: number,
+    vpY: number,
   ): void {
     const edge = nearSide < 0 ? node.left : node.right;
     // Смещаем ось колонны чуть внутрь от кромки, чтобы опора надёжно подпирала плиту снизу
-    const pillarWorld: Vec2 = {
-      x: edge.x - node.rightNormal.x * nearSide * PILLAR_INSET,
-      y: edge.y - node.rightNormal.y * nearSide * PILLAR_INSET,
-    };
+    const px = edge.x - node.rightNormal.x * nearSide * PILLAR_INSET;
+    const py = edge.y - node.rightNormal.y * nearSide * PILLAR_INSET;
 
     const topZ = node.elevation - DECK_THICKNESS * 0.55;
-    const topScreen = world2DToIso(pillarWorld, camera, viewportCenter, topZ);
-    const botScreen = world2DToIso(pillarWorld, camera, viewportCenter, this.pillarFloorZ);
-    const drawH = botScreen.y - topScreen.y;
+    const drawH = (topZ - this.pillarFloorZ) * ISO_SCALE_Z;
     if (drawH <= 4) {
       return;
     }
 
-    const halfW = PILLAR_DRAW_WIDTH * 0.5;
-    const drawX = topScreen.x - halfW;
+    const dx = px - camX;
+    const dy = py - camY;
+    const topScreenX = vpX + (dx - dy) * ISO_SCALE_X;
+    const topScreenY = vpY + (dx + dy) * ISO_SCALE_Y - topZ * ISO_SCALE_Z;
+    const drawX = topScreenX - PILLAR_DRAW_WIDTH * 0.5;
 
     if (sprite) {
       // Берём срез спрайта сверху вниз, сохраняя натуральные пропорции ламп и поясов
@@ -795,7 +986,7 @@ export class TrackRenderer {
         PILLAR_SPRITE_WIDTH,
         srcH,
         drawX,
-        topScreen.y,
+        topScreenY,
         PILLAR_DRAW_WIDTH,
         drawH,
       );
@@ -804,18 +995,18 @@ export class TrackRenderer {
 
     // Fallback без offscreen-спрайта: 3-полосная цилиндрическая заливка
     ctx.fillStyle = this.theme.deckSideFill;
-    ctx.fillRect(drawX, topScreen.y, PILLAR_DRAW_WIDTH, drawH);
+    ctx.fillRect(drawX, topScreenY, PILLAR_DRAW_WIDTH, drawH);
     ctx.fillStyle = this.deckRimHighlight;
-    ctx.fillRect(drawX + 5, topScreen.y, 7, drawH);
+    ctx.fillRect(drawX + 5, topScreenY, 7, drawH);
     ctx.strokeStyle = this.theme.deckSideStroke;
     ctx.lineWidth = 1.2;
-    ctx.strokeRect(drawX, topScreen.y, PILLAR_DRAW_WIDTH, drawH);
+    ctx.strokeRect(drawX, topScreenY, PILLAR_DRAW_WIDTH, drawH);
   }
 
   /**
-   * Рисует объёмную эстакаду в строгом порядке Painter's Algorithm (от дальних сегментов к ближним):
-   * цилиндрические колонны-опоры, толстый боковой торец плиты, 5-ступенчатую светотень асфальта,
-   * кромки безопасности, осевую разметку и контрастные линии рёбер на перегибах.
+   * Рисует объёмную эстакаду батчами (~30 draw calls вместо >500) с сохранением
+   * цилиндрических колонн-опор, толстого торца плиты, 5-ступенчатой светотени асфальта,
+   * кромок безопасности, осевой разметки и контрастных линий рёбер на перегибах.
    */
   private renderTrackDeckAndSurface(
     ctx: CanvasRenderingContext2D,
@@ -829,14 +1020,36 @@ export class TrackRenderer {
       return;
     }
 
-    // Собираем видимые сегменты (переиспользуются также в collectBarrierSegments)
+    const camX = camera.x;
+    const camY = camera.y;
+    const vpX = viewportCenter.x;
+    const vpY = viewportCenter.y;
+
+    this.renderFrameId += 1;
+    if (this.renderFrameId >= 0xfffffffe) {
+      this.nodeProjectedFrame.fill(0);
+      this.renderFrameId = 1;
+    }
+
+    // 0. Собираем видимые сегменты и проецируем их узлы ровно 1 раз в плоские Float32Array
     const visible = this.visibleSegmentIndices;
+    const pillars = this.visiblePillarIndices;
     visible.length = 0;
+    pillars.length = 0;
+
     for (let i = 0; i < count; i += 1) {
       const a = this.ribbon[i];
-      const centerIso = world2DToIso(a.center, camera, viewportCenter, a.elevation);
-      if (isNearViewport(centerIso, width, height)) {
+      const dx = a.center.x - camX;
+      const dy = a.center.y - camY;
+      const sx = vpX + (dx - dy) * ISO_SCALE_X;
+      const sy = vpY + (dx + dy) * ISO_SCALE_Y - a.elevation * ISO_SCALE_Z;
+      if (isNearViewportXY(sx, sy, width, height)) {
         visible.push(i);
+        if (i % PILLAR_NODE_STEP === 0) {
+          pillars.push(i);
+        }
+        this.ensureNodeProjected(i, camX, camY, vpX, vpY);
+        this.ensureNodeProjected(i + 1 < count ? i + 1 : 0, camX, camY, vpX, vpY);
       }
     }
 
@@ -844,149 +1057,203 @@ export class TrackRenderer {
       return;
     }
 
-    // Сортируем видимые сегменты от дальних к ближним (~40–70 шт. -> < 0.01 мс)
+    // Шаг 1. Колонны-опоры под эстакадой: сортируем только ~15-25 видимых опор по глубине
     const depths = this.segmentDepths;
-    visible.sort((idxA, idxB) => depths[idxA] - depths[idxB]);
-
+    if (pillars.length > 1) {
+      pillars.sort((idxA, idxB) => depths[idxA] - depths[idxB]);
+    }
     const pillarSprite = this.getPillarSprite();
+    for (let p = 0; p < pillars.length; p += 1) {
+      const idx = pillars[p];
+      this.drawSupportPillar(
+        ctx,
+        pillarSprite,
+        this.ribbon[idx],
+        this.segmentNearSide[idx],
+        camX,
+        camY,
+        vpX,
+        vpY,
+      );
+    }
 
+    const leftX = this.nodeLeftX;
+    const leftY = this.nodeLeftY;
+    const rightX = this.nodeRightX;
+    const rightY = this.nodeRightY;
+    const leftInnerX = this.nodeLeftInnerX;
+    const leftInnerY = this.nodeLeftInnerY;
+    const rightInnerX = this.nodeRightInnerX;
+    const rightInnerY = this.nodeRightInnerY;
+    const centerX = this.nodeCenterX;
+    const centerY = this.nodeCenterY;
+
+    // Шаг 2. Боковой торец плиты эстакады (1 fill + 1 stroke) + верхняя металлическая кайма (1 stroke)
+    ctx.beginPath();
     for (let v = 0; v < visible.length; v += 1) {
       const i = visible[v];
-      const a = this.ribbon[i];
-      const b = this.ribbon[(i + 1) % count];
+      const next = i + 1 < count ? i + 1 : 0;
       const nearSide = this.segmentNearSide[i];
-
-      // 1. Массивная цилиндрическая колонна-опора под ближним к камере краем эстакады
-      if (i % PILLAR_NODE_STEP === 0) {
-        this.drawSupportPillar(ctx, pillarSprite, a, nearSide, camera, viewportCenter);
-      }
-
-      const aL = world2DToIso(a.left, camera, viewportCenter, a.elevation);
-      const aR = world2DToIso(a.right, camera, viewportCenter, a.elevation);
-      const bR = world2DToIso(b.right, camera, viewportCenter, b.elevation);
-      const bL = world2DToIso(b.left, camera, viewportCenter, b.elevation);
-
-      // 2. Толстый боковой торец плиты на ближней к камере стороне эстакады
-      const nearA = nearSide < 0 ? a.left : a.right;
-      const nearB = nearSide < 0 ? b.left : b.right;
-      const nearATop = nearSide < 0 ? aL : aR;
-      const nearBTop = nearSide < 0 ? bL : bR;
-      const nearABot = world2DToIso(nearA, camera, viewportCenter, a.elevation - DECK_THICKNESS);
-      const nearBBot = world2DToIso(nearB, camera, viewportCenter, b.elevation - DECK_THICKNESS);
-
-      ctx.beginPath();
-      ctx.moveTo(nearATop.x, nearATop.y);
-      ctx.lineTo(nearBTop.x, nearBTop.y);
-      ctx.lineTo(nearBBot.x, nearBBot.y);
-      ctx.lineTo(nearABot.x, nearABot.y);
+      const ax = nearSide < 0 ? leftX[i] : rightX[i];
+      const ay = nearSide < 0 ? leftY[i] : rightY[i];
+      const bx = nearSide < 0 ? leftX[next] : rightX[next];
+      const by = nearSide < 0 ? leftY[next] : rightY[next];
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(bx, by + DECK_THICKNESS_PX);
+      ctx.lineTo(ax, ay + DECK_THICKNESS_PX);
       ctx.closePath();
-      ctx.fillStyle = this.deckNearFill;
-      ctx.fill();
-      ctx.strokeStyle = this.theme.deckSideStroke;
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
+    }
+    ctx.fillStyle = this.deckNearFill;
+    ctx.fill();
+    ctx.strokeStyle = this.theme.deckSideStroke;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
 
-      // Контрастная металлическая кайма вдоль нижней кромки торца плиты
-      ctx.beginPath();
-      ctx.moveTo(nearATop.x, nearATop.y + 2);
-      ctx.lineTo(nearBTop.x, nearBTop.y + 2);
-      ctx.strokeStyle = this.deckRimHighlight;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+    ctx.beginPath();
+    for (let v = 0; v < visible.length; v += 1) {
+      const i = visible[v];
+      const next = i + 1 < count ? i + 1 : 0;
+      const nearSide = this.segmentNearSide[i];
+      const ax = nearSide < 0 ? leftX[i] : rightX[i];
+      const ay = nearSide < 0 ? leftY[i] : rightY[i];
+      const bx = nearSide < 0 ? leftX[next] : rightX[next];
+      const by = nearSide < 0 ? leftY[next] : rightY[next];
+      ctx.moveTo(ax, ay + 2);
+      ctx.lineTo(bx, by + 2);
+    }
+    ctx.strokeStyle = this.deckRimHighlight;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
 
-      // 3. Плита асфальта с 5-ступенчатой контрастной светотенью 3D-склона
+    // Шаг 3. Асфальт с 5-ступенчатой светотенью: 1 базовый подслой от антиалиасинг-щелей + до 10 батчей (shade × parity)
+    for (let b = 0; b < 10; b += 1) {
+      this.asphaltBuckets[b].length = 0;
+    }
+
+    ctx.beginPath();
+    for (let v = 0; v < visible.length; v += 1) {
+      const i = visible[v];
+      const next = i + 1 < count ? i + 1 : 0;
       const shadeBucket = this.segmentShadeBuckets[i];
-      ctx.beginPath();
-      ctx.moveTo(aL.x, aL.y);
-      ctx.lineTo(aR.x, aR.y);
-      ctx.lineTo(bR.x, bR.y);
-      ctx.lineTo(bL.x, bL.y);
+      this.asphaltBuckets[shadeBucket * 2 + (i & 1)].push(i);
+
+      ctx.moveTo(leftX[i], leftY[i]);
+      ctx.lineTo(rightX[i], rightY[i]);
+      ctx.lineTo(rightX[next], rightY[next]);
+      ctx.lineTo(leftX[next], leftY[next]);
       ctx.closePath();
-      ctx.fillStyle = this.asphaltByShade[shadeBucket][i & 1];
-      ctx.fill();
-      ctx.strokeStyle = this.theme.asphaltStroke;
-      ctx.lineWidth = 0.6;
-      ctx.stroke();
+    }
+    ctx.fillStyle = this.theme.asphaltStroke;
+    ctx.fill();
 
-      // 4. Кромка безопасности (левая и правая)
-      const aLeftInner = world2DToIso(
-        {
-          x: a.left.x + a.rightNormal.x * CURB_WIDTH,
-          y: a.left.y + a.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        a.elevation,
-      );
-      const bLeftInner = world2DToIso(
-        {
-          x: b.left.x + b.rightNormal.x * CURB_WIDTH,
-          y: b.left.y + b.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        b.elevation,
-      );
-      const aRightInner = world2DToIso(
-        {
-          x: a.right.x - a.rightNormal.x * CURB_WIDTH,
-          y: a.right.y - a.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        a.elevation,
-      );
-      const bRightInner = world2DToIso(
-        {
-          x: b.right.x - b.rightNormal.x * CURB_WIDTH,
-          y: b.right.y - b.rightNormal.y * CURB_WIDTH,
-        },
-        camera,
-        viewportCenter,
-        b.elevation,
-      );
-
-      ctx.beginPath();
-      ctx.moveTo(aL.x, aL.y);
-      ctx.lineTo(aLeftInner.x, aLeftInner.y);
-      ctx.lineTo(bLeftInner.x, bLeftInner.y);
-      ctx.lineTo(bL.x, bL.y);
-      ctx.closePath();
-      ctx.moveTo(aRightInner.x, aRightInner.y);
-      ctx.lineTo(aR.x, aR.y);
-      ctx.lineTo(bR.x, bR.y);
-      ctx.lineTo(bRightInner.x, bRightInner.y);
-      ctx.closePath();
-      ctx.fillStyle = (i & 1) === 0 ? this.theme.curbAccent : this.theme.curbDark;
-      ctx.fill();
-
-      // 5. Прерывистая центральная разметка
-      if (i % 3 === 0) {
-        const c0 = world2DToIso(a.center, camera, viewportCenter, a.elevation);
-        const c1 = world2DToIso(b.center, camera, viewportCenter, b.elevation);
-        ctx.beginPath();
-        ctx.moveTo(c0.x, c0.y);
-        ctx.lineTo(c1.x, c1.y);
-        ctx.strokeStyle = this.theme.centerLineColor;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-
-      // 6. Поперечная линия ребра перегиба (светлый блик на гребне, тёмная складка в лощине)
-      const crease = this.segmentCreaseType[i];
-      if (crease !== 0) {
-        ctx.beginPath();
-        ctx.moveTo(aL.x, aL.y);
-        ctx.lineTo(aR.x, aR.y);
-        if (crease > 0) {
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
-          ctx.lineWidth = 2.0;
-        } else {
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.48)';
-          ctx.lineWidth = 2.2;
+    for (let shade = 0; shade < 5; shade += 1) {
+      for (let parity = 0; parity < 2; parity += 1) {
+        const bucket = this.asphaltBuckets[shade * 2 + parity];
+        if (bucket.length === 0) {
+          continue;
         }
-        ctx.stroke();
+        ctx.beginPath();
+        for (let k = 0; k < bucket.length; k += 1) {
+          const i = bucket[k];
+          const next = i + 1 < count ? i + 1 : 0;
+          ctx.moveTo(leftX[i], leftY[i]);
+          ctx.lineTo(rightX[i], rightY[i]);
+          ctx.lineTo(rightX[next], rightY[next]);
+          ctx.lineTo(leftX[next], leftY[next]);
+          ctx.closePath();
+        }
+        ctx.fillStyle = this.asphaltByShade[shade][parity];
+        ctx.fill();
       }
+    }
+
+    // Шаг 4. Кромки безопасности: 2 батча (curbAccent для чётных и curbDark для нечётных)
+    for (let parity = 0; parity < 2; parity += 1) {
+      let hasAny = false;
+      ctx.beginPath();
+      for (let v = 0; v < visible.length; v += 1) {
+        const i = visible[v];
+        if ((i & 1) !== parity) {
+          continue;
+        }
+        hasAny = true;
+        const next = i + 1 < count ? i + 1 : 0;
+
+        ctx.moveTo(leftX[i], leftY[i]);
+        ctx.lineTo(leftInnerX[i], leftInnerY[i]);
+        ctx.lineTo(leftInnerX[next], leftInnerY[next]);
+        ctx.lineTo(leftX[next], leftY[next]);
+        ctx.closePath();
+
+        ctx.moveTo(rightInnerX[i], rightInnerY[i]);
+        ctx.lineTo(rightX[i], rightY[i]);
+        ctx.lineTo(rightX[next], rightY[next]);
+        ctx.lineTo(rightInnerX[next], rightInnerY[next]);
+        ctx.closePath();
+      }
+      if (hasAny) {
+        ctx.fillStyle = parity === 0 ? this.theme.curbAccent : this.theme.curbDark;
+        ctx.fill();
+      }
+    }
+
+    // Шаг 5. Прерывистая центральная разметка (1 батч) + линии перегибов гребней/лощин (до 2 батчей)
+    let hasDashes = false;
+    ctx.beginPath();
+    for (let v = 0; v < visible.length; v += 1) {
+      const i = visible[v];
+      if (i % 3 !== 0) {
+        continue;
+      }
+      hasDashes = true;
+      const next = i + 1 < count ? i + 1 : 0;
+      ctx.moveTo(centerX[i], centerY[i]);
+      ctx.lineTo(centerX[next], centerY[next]);
+    }
+    if (hasDashes) {
+      ctx.strokeStyle = this.theme.centerLineColor;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    let hasRidgeCrease = false;
+    let hasValleyCrease = false;
+    for (let v = 0; v < visible.length; v += 1) {
+      const crease = this.segmentCreaseType[visible[v]];
+      if (crease > 0) {
+        hasRidgeCrease = true;
+      } else if (crease < 0) {
+        hasValleyCrease = true;
+      }
+    }
+
+    if (hasRidgeCrease) {
+      ctx.beginPath();
+      for (let v = 0; v < visible.length; v += 1) {
+        const i = visible[v];
+        if (this.segmentCreaseType[i] > 0) {
+          ctx.moveTo(leftX[i], leftY[i]);
+          ctx.lineTo(rightX[i], rightY[i]);
+        }
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+    }
+
+    if (hasValleyCrease) {
+      ctx.beginPath();
+      for (let v = 0; v < visible.length; v += 1) {
+        const i = visible[v];
+        if (this.segmentCreaseType[i] < 0) {
+          ctx.moveTo(leftX[i], leftY[i]);
+          ctx.lineTo(rightX[i], rightY[i]);
+        }
+      }
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.48)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
     }
   }
 
@@ -1015,33 +1282,48 @@ export class TrackRenderer {
     const cellLength = 14;
     const usableHalfWidth = startNode.halfWidth - CURB_WIDTH;
     const cellWidth = (usableHalfWidth * 2) / cols;
+    const camX = camera.x;
+    const camY = camera.y;
+    const vpX = viewportCenter.x;
+    const baseY = viewportCenter.y - startNode.elevation * ISO_SCALE_Z;
+    const scx = startNode.center.x - camX;
+    const scy = startNode.center.y - camY;
+    const tx = startNode.tangent.x;
+    const ty = startNode.tangent.y;
+    const rx = startNode.rightNormal.x;
+    const ry = startNode.rightNormal.y;
 
-    for (let r = 0; r < rows; r += 1) {
-      const f0 = (r - 1) * cellLength;
-      const f1 = f0 + cellLength;
+    // Батчинг клетчатой линии старта: 2 draw calls (белые и чёрные клетки) вместо 20
+    for (let parity = 0; parity < 2; parity += 1) {
+      ctx.beginPath();
+      for (let r = 0; r < rows; r += 1) {
+        const f0 = (r - 1) * cellLength;
+        const f1 = f0 + cellLength;
+        for (let c = 0; c < cols; c += 1) {
+          if (((r + c) & 1) !== parity) {
+            continue;
+          }
+          const s0 = -usableHalfWidth + c * cellWidth;
+          const s1 = s0 + cellWidth;
 
-      for (let c = 0; c < cols; c += 1) {
-        const s0 = -usableHalfWidth + c * cellWidth;
-        const s1 = s0 + cellWidth;
+          const x00 = scx + tx * f0 + rx * s0;
+          const y00 = scy + ty * f0 + ry * s0;
+          const x10 = scx + tx * f1 + rx * s0;
+          const y10 = scy + ty * f1 + ry * s0;
+          const x11 = scx + tx * f1 + rx * s1;
+          const y11 = scy + ty * f1 + ry * s1;
+          const x01 = scx + tx * f0 + rx * s1;
+          const y01 = scy + ty * f0 + ry * s1;
 
-        const pt = (f: number, s: number): Vec2 =>
-          world2DToIso(
-            {
-              x: startNode.center.x + startNode.tangent.x * f + startNode.rightNormal.x * s,
-              y: startNode.center.y + startNode.tangent.y * f + startNode.rightNormal.y * s,
-            },
-            camera,
-            viewportCenter,
-            startNode.elevation,
-          );
-
-        const isWhite = (r + c) % 2 === 0;
-        drawPolygon(
-          ctx,
-          [pt(f0, s0), pt(f1, s0), pt(f1, s1), pt(f0, s1)],
-          isWhite ? '#f1f2f6' : '#16161b',
-        );
+          ctx.moveTo(vpX + (x00 - y00) * ISO_SCALE_X, baseY + (x00 + y00) * ISO_SCALE_Y);
+          ctx.lineTo(vpX + (x10 - y10) * ISO_SCALE_X, baseY + (x10 + y10) * ISO_SCALE_Y);
+          ctx.lineTo(vpX + (x11 - y11) * ISO_SCALE_X, baseY + (x11 + y11) * ISO_SCALE_Y);
+          ctx.lineTo(vpX + (x01 - y01) * ISO_SCALE_X, baseY + (x01 + y01) * ISO_SCALE_Y);
+          ctx.closePath();
+        }
       }
+      ctx.fillStyle = parity === 0 ? '#f1f2f6' : '#16161b';
+      ctx.fill();
     }
 
     // Яркая стартовая стрелка направления вперёд
@@ -1209,97 +1491,229 @@ export class TrackRenderer {
   }
 
   /**
-   * Добавляет видимые сегменты шипастых отбойников в очередь сортировки по глубине (без аллокации замыканий).
+   * Добавляет видимые сегменты шипастых отбойников в очередь сортировки по глубине
+   * с предвычисленными значениями глубины (без повторной геометрии на кадр).
    */
   private collectBarrierSegments(queue: DepthQueueEntry[]): void {
-    const count = this.ribbon.length;
     const visible = this.visibleSegmentIndices;
+    const leftDepths = this.barrierLeftDepths;
+    const rightDepths = this.barrierRightDepths;
 
     for (let v = 0; v < visible.length; v += 1) {
       const i = visible[v];
-      const a = this.ribbon[i];
-      const b = this.ribbon[(i + 1) % count];
-
-      for (const side of [-1, 1] as const) {
-        const innerA = side < 0 ? a.left : a.right;
-        const innerB = side < 0 ? b.left : b.right;
-        const outerAX = innerA.x + a.rightNormal.x * side * BARRIER_THICKNESS;
-        const outerAY = innerA.y + a.rightNormal.y * side * BARRIER_THICKNESS;
-        const outerBX = innerB.x + b.rightNormal.x * side * BARRIER_THICKNESS;
-        const outerBY = innerB.y + b.rightNormal.y * side * BARRIER_THICKNESS;
-
-        const midX = (innerA.x + innerB.x + outerAX + outerBX) * 0.25;
-        const midY = (innerA.y + innerB.y + outerAY + outerBY) * 0.25;
-
-        queue.push({
-          kind: 'barrier',
-          depth: midX + midY,
-          segmentIndex: i,
-          side,
-        });
-      }
+      queue.push({
+        kind: 'barrier',
+        depth: leftDepths[i],
+        segmentIndex: i,
+        side: -1,
+      });
+      queue.push({
+        kind: 'barrier',
+        depth: rightDepths[i],
+        segmentIndex: i,
+        side: 1,
+      });
     }
   }
 
-  private renderBarrierSegment(
+  /**
+   * Батчит подряд идущую в отсортированной очереди глубины серию отбойников [start..end):
+   * - отсекает невидимую заднюю вертикальную грань (backface culling по outerCloser);
+   * - объединяет видимые стенки (inner / outer), верхние грани по оттенкам светотени и шипы (шаг 3).
+   */
+  private renderBarrierRun(
     ctx: CanvasRenderingContext2D,
-    segmentIndex: number,
-    side: -1 | 1,
+    queue: readonly DepthQueueEntry[],
+    start: number,
+    end: number,
     camera: Vec2,
     viewportCenter: Vec2,
   ): void {
     const count = this.ribbon.length;
-    const a = this.ribbon[segmentIndex];
-    const b = this.ribbon[(segmentIndex + 1) % count];
+    const camX = camera.x;
+    const camY = camera.y;
+    const vpX = viewportCenter.x;
+    const vpY = viewportCenter.y;
 
-    const innerA = side < 0 ? a.left : a.right;
-    const innerB = side < 0 ? b.left : b.right;
-    const outerA: Vec2 = {
-      x: innerA.x + a.rightNormal.x * side * BARRIER_THICKNESS,
-      y: innerA.y + a.rightNormal.y * side * BARRIER_THICKNESS,
-    };
-    const outerB: Vec2 = {
-      x: innerB.x + b.rightNormal.x * side * BARRIER_THICKNESS,
-      y: innerB.y + b.rightNormal.y * side * BARRIER_THICKNESS,
-    };
+    const leftX = this.nodeLeftX;
+    const leftY = this.nodeLeftY;
+    const rightX = this.nodeRightX;
+    const rightY = this.nodeRightY;
+    const leftOuterX = this.nodeLeftOuterX;
+    const leftOuterY = this.nodeLeftOuterY;
+    const rightOuterX = this.nodeRightOuterX;
+    const rightOuterY = this.nodeRightOuterY;
 
-    const b0 = world2DToIso(innerA, camera, viewportCenter, a.elevation);
-    const b1 = world2DToIso(innerB, camera, viewportCenter, b.elevation);
-    const t0 = world2DToIso(innerA, camera, viewportCenter, a.elevation + BARRIER_HEIGHT);
-    const t1 = world2DToIso(innerB, camera, viewportCenter, b.elevation + BARRIER_HEIGHT);
-    const ot0 = world2DToIso(outerA, camera, viewportCenter, a.elevation + BARRIER_HEIGHT);
-    const ot1 = world2DToIso(outerB, camera, viewportCenter, b.elevation + BARRIER_HEIGHT);
-    const ob0 = world2DToIso(outerA, camera, viewportCenter, a.elevation);
-    const ob1 = world2DToIso(outerB, camera, viewportCenter, b.elevation);
-
-    // Внешняя и внутренняя стенки металлического отбойника в правильном порядке глубины
-    const innerDepth = (innerA.x + innerB.x + innerA.y + innerB.y) * 0.5;
-    const outerDepth = (outerA.x + outerB.x + outerA.y + outerB.y) * 0.5;
-
-    if (outerDepth <= innerDepth) {
-      drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
-      drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
-    } else {
-      drawPolygon(ctx, [b0, b1, t1, t0], this.theme.barrierInner, '#1c181d', 1);
-      drawPolygon(ctx, [ob0, ob1, ot1, ot0], this.theme.barrierOuter, '#1c181d', 1);
+    for (let s = 0; s < 5; s += 1) {
+      this.barrierTopBuckets[s].length = 0;
     }
-    // Верхняя грань отбойника с 5-ступенчатой светотенью, подчёркивающей излом бортов на склонах
-    const barrierTopColor = this.barrierTopByShade[this.segmentShadeBuckets[segmentIndex] ?? 2];
-    drawPolygon(ctx, [t0, t1, ot1, ot0], barrierTopColor, '#221e24', 1);
 
-    // Стальные шипы, направленные внутрь трассы (знаковая деталь Rock n' Roll Racing)
-    if (segmentIndex % 2 === 0) {
-      const spikeBaseX = (innerA.x + innerB.x) * 0.5;
-      const spikeBaseY = (innerA.y + innerB.y) * 0.5;
-      const spikeZ = (a.elevation + b.elevation) * 0.5 + BARRIER_HEIGHT * 0.62;
-      const spikeTipX = spikeBaseX - a.rightNormal.x * side * 12;
-      const spikeTipY = spikeBaseY - a.rightNormal.y * side * 12;
+    let hasInnerWall = false;
+    let hasOuterWall = false;
+    let hasSpikes = false;
 
-      const baseUp = world2DToIso({ x: spikeBaseX, y: spikeBaseY }, camera, viewportCenter, spikeZ + 4);
-      const baseDown = world2DToIso({ x: spikeBaseX, y: spikeBaseY }, camera, viewportCenter, spikeZ - 4);
-      const tip = world2DToIso({ x: spikeTipX, y: spikeTipY }, camera, viewportCenter, spikeZ);
+    for (let q = start; q < end; q += 1) {
+      const entry = queue[q];
+      if (entry.kind !== 'barrier') {
+        continue;
+      }
+      const i = entry.segmentIndex;
+      const next = i + 1 < count ? i + 1 : 0;
+      this.ensureNodeProjected(i, camX, camY, vpX, vpY);
+      this.ensureNodeProjected(next, camX, camY, vpX, vpY);
 
-      drawPolygon(ctx, [baseUp, tip, baseDown], '#cfd4de', '#2d3038', 0.9);
+      const outerCloser =
+        entry.side < 0 ? this.barrierLeftOuterCloser[i] : this.barrierRightOuterCloser[i];
+      if (outerCloser === 0) {
+        hasInnerWall = true;
+      } else {
+        hasOuterWall = true;
+      }
+
+      const shade = this.segmentShadeBuckets[i] ?? 2;
+      this.barrierTopBuckets[shade].push(q);
+
+      if (i % BARRIER_SPIKE_STEP === 0) {
+        hasSpikes = true;
+      }
+    }
+
+    ctx.lineWidth = 1;
+
+    // 1. Внутренние стенки дальних отбойников (видимы только при outerDepth <= innerDepth)
+    if (hasInnerWall) {
+      ctx.beginPath();
+      for (let q = start; q < end; q += 1) {
+        const entry = queue[q];
+        if (entry.kind !== 'barrier') {
+          continue;
+        }
+        const i = entry.segmentIndex;
+        const outerCloser =
+          entry.side < 0 ? this.barrierLeftOuterCloser[i] : this.barrierRightOuterCloser[i];
+        if (outerCloser !== 0) {
+          continue;
+        }
+        const next = i + 1 < count ? i + 1 : 0;
+        const b0x = entry.side < 0 ? leftX[i] : rightX[i];
+        const b0y = entry.side < 0 ? leftY[i] : rightY[i];
+        const b1x = entry.side < 0 ? leftX[next] : rightX[next];
+        const b1y = entry.side < 0 ? leftY[next] : rightY[next];
+        ctx.moveTo(b0x, b0y);
+        ctx.lineTo(b1x, b1y);
+        ctx.lineTo(b1x, b1y - BARRIER_HEIGHT_PX);
+        ctx.lineTo(b0x, b0y - BARRIER_HEIGHT_PX);
+        ctx.closePath();
+      }
+      ctx.fillStyle = this.theme.barrierInner;
+      ctx.fill();
+      ctx.strokeStyle = '#1c181d';
+      ctx.stroke();
+    }
+
+    // 2. Внешние стенки ближних отбойников (видимы только при outerDepth > innerDepth)
+    if (hasOuterWall) {
+      ctx.beginPath();
+      for (let q = start; q < end; q += 1) {
+        const entry = queue[q];
+        if (entry.kind !== 'barrier') {
+          continue;
+        }
+        const i = entry.segmentIndex;
+        const outerCloser =
+          entry.side < 0 ? this.barrierLeftOuterCloser[i] : this.barrierRightOuterCloser[i];
+        if (outerCloser === 0) {
+          continue;
+        }
+        const next = i + 1 < count ? i + 1 : 0;
+        const ob0x = entry.side < 0 ? leftOuterX[i] : rightOuterX[i];
+        const ob0y = entry.side < 0 ? leftOuterY[i] : rightOuterY[i];
+        const ob1x = entry.side < 0 ? leftOuterX[next] : rightOuterX[next];
+        const ob1y = entry.side < 0 ? leftOuterY[next] : rightOuterY[next];
+        ctx.moveTo(ob0x, ob0y);
+        ctx.lineTo(ob1x, ob1y);
+        ctx.lineTo(ob1x, ob1y - BARRIER_HEIGHT_PX);
+        ctx.lineTo(ob0x, ob0y - BARRIER_HEIGHT_PX);
+        ctx.closePath();
+      }
+      ctx.fillStyle = this.theme.barrierOuter;
+      ctx.fill();
+      ctx.strokeStyle = '#1c181d';
+      ctx.stroke();
+    }
+
+    // 3. Верхние грани отбойников, сгруппированные по 5 ступеням светотени склонов
+    ctx.strokeStyle = '#221e24';
+    for (let shade = 0; shade < 5; shade += 1) {
+      const bucket = this.barrierTopBuckets[shade];
+      if (bucket.length === 0) {
+        continue;
+      }
+      ctx.beginPath();
+      for (let k = 0; k < bucket.length; k += 1) {
+        const entry = queue[bucket[k]];
+        if (entry.kind !== 'barrier') {
+          continue;
+        }
+        const i = entry.segmentIndex;
+        const next = i + 1 < count ? i + 1 : 0;
+        const t0x = entry.side < 0 ? leftX[i] : rightX[i];
+        const t0y = (entry.side < 0 ? leftY[i] : rightY[i]) - BARRIER_HEIGHT_PX;
+        const t1x = entry.side < 0 ? leftX[next] : rightX[next];
+        const t1y = (entry.side < 0 ? leftY[next] : rightY[next]) - BARRIER_HEIGHT_PX;
+        const ot0x = entry.side < 0 ? leftOuterX[i] : rightOuterX[i];
+        const ot0y = (entry.side < 0 ? leftOuterY[i] : rightOuterY[i]) - BARRIER_HEIGHT_PX;
+        const ot1x = entry.side < 0 ? leftOuterX[next] : rightOuterX[next];
+        const ot1y = (entry.side < 0 ? leftOuterY[next] : rightOuterY[next]) - BARRIER_HEIGHT_PX;
+
+        ctx.moveTo(t0x, t0y);
+        ctx.lineTo(t1x, t1y);
+        ctx.lineTo(ot1x, ot1y);
+        ctx.lineTo(ot0x, ot0y);
+        ctx.closePath();
+      }
+      ctx.fillStyle = this.barrierTopByShade[shade];
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 4. Стальные шипы, направленные внутрь трассы (каждый 3-й сегмент, 1 общий батч)
+    if (hasSpikes) {
+      const spikeZOffset = BARRIER_HEIGHT * 0.62 * ISO_SCALE_Z;
+      const halfSpikePx = 4 * ISO_SCALE_Z;
+
+      ctx.beginPath();
+      for (let q = start; q < end; q += 1) {
+        const entry = queue[q];
+        if (entry.kind !== 'barrier' || entry.segmentIndex % BARRIER_SPIKE_STEP !== 0) {
+          continue;
+        }
+        const i = entry.segmentIndex;
+        const next = i + 1 < count ? i + 1 : 0;
+        const b0x = entry.side < 0 ? leftX[i] : rightX[i];
+        const b0y = entry.side < 0 ? leftY[i] : rightY[i];
+        const b1x = entry.side < 0 ? leftX[next] : rightX[next];
+        const b1y = entry.side < 0 ? leftY[next] : rightY[next];
+
+        const midX = (b0x + b1x) * 0.5;
+        const midY = (b0y + b1y) * 0.5 - spikeZOffset;
+
+        const node = this.ribbon[i];
+        const dtx = -node.rightNormal.x * entry.side * 12;
+        const dty = -node.rightNormal.y * entry.side * 12;
+        const tipX = midX + (dtx - dty) * ISO_SCALE_X;
+        const tipY = midY + (dtx + dty) * ISO_SCALE_Y;
+
+        ctx.moveTo(midX, midY - halfSpikePx);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(midX, midY + halfSpikePx);
+        ctx.closePath();
+      }
+      ctx.fillStyle = '#cfd4de';
+      ctx.fill();
+      ctx.strokeStyle = '#2d3038';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
     }
   }
 

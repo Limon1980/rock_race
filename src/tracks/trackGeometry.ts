@@ -65,12 +65,27 @@ export function isTrackClockwise(centerline: readonly TrackPoint[]): boolean {
   return computeTrackSignedArea(centerline) > 0;
 }
 
+export interface TrackProjectionOptions {
+  hintSegmentIndex?: number;
+  currentZ?: number;
+  searchWindow?: number; // по умолчанию 18 сегментов в каждую сторону
+}
+
+const DEFAULT_PROJECTION_SEARCH_WINDOW = 18;
+const LOCAL_WINDOW_EDGE_MARGIN = 90;
+
 /**
  * Проецирует произвольную точку (x, y) на замкнутый полигон осевой линии трассы.
+ * При переданном options.hintSegmentIndex выполняет быстрый O(1)-поиск в локальном окне
+ * [hint - window .. hint + window] с безопасным fallback на полный проход.
  * Возвращает ближайшую точку, расстояние до края, нормаль возврата внутрь трассы,
  * высоту полотна groundZ и прогресс вдоль круга.
  */
-export function projectPointOnTrack(pos: Vec2, track: Track): TrackProjection {
+export function projectPointOnTrack(
+  pos: Vec2,
+  track: Track,
+  options?: TrackProjectionOptions,
+): TrackProjection {
   const points = track.centerline;
   const count = points.length;
 
@@ -98,33 +113,102 @@ export function projectPointOnTrack(pos: Vec2, track: Track): TrackProjection {
   let bestTangentX = 1;
   let bestTangentY = 0;
 
-  for (let i = 0; i < count; i += 1) {
-    const p0 = points[i];
-    const p1 = points[(i + 1) % count];
+  let needFullScan = true;
+  const hint = options?.hintSegmentIndex;
+  const rawWindow = options?.searchWindow ?? DEFAULT_PROJECTION_SEARCH_WINDOW;
+  const searchWindow = Number.isFinite(rawWindow) ? Math.max(1, Math.floor(rawWindow)) : DEFAULT_PROJECTION_SEARCH_WINDOW;
 
-    const segX = p1.x - p0.x;
-    const segY = p1.y - p0.y;
-    const segLenSq = segX * segX + segY * segY;
+  // Быстрый локальный поиск O(1) вокруг кэшированного сегмента машины
+  if (
+    hint !== undefined &&
+    Number.isInteger(hint) &&
+    hint >= 0 &&
+    hint < count &&
+    count > searchWindow * 2 + 1
+  ) {
+    let bestOffset = searchWindow;
 
-    let t = 0;
-    if (segLenSq > EPSILON) {
-      t = clamp(((pos.x - p0.x) * segX + (pos.y - p0.y) * segY) / segLenSq, 0, 1);
+    for (let offset = -searchWindow; offset <= searchWindow; offset += 1) {
+      let i = hint + offset;
+      if (i < 0) {
+        i += count;
+      } else if (i >= count) {
+        i -= count;
+      }
+
+      const p0 = points[i];
+      const p1 = points[i + 1 < count ? i + 1 : 0];
+
+      const segX = p1.x - p0.x;
+      const segY = p1.y - p0.y;
+      const segLenSq = segX * segX + segY * segY;
+
+      let t = 0;
+      if (segLenSq > EPSILON) {
+        const rawT = ((pos.x - p0.x) * segX + (pos.y - p0.y) * segY) / segLenSq;
+        t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+      }
+
+      const cx = p0.x + segX * t;
+      const cy = p0.y + segY * t;
+      const dx = pos.x - cx;
+      const dy = pos.y - cy;
+      const distSq = dx * dx + dy * dy;
+
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestSegmentIndex = i;
+        bestT = t;
+        bestClosestX = cx;
+        bestClosestY = cy;
+        bestTangentX = segX;
+        bestTangentY = segY;
+        bestOffset = offset;
+      }
     }
 
-    const cx = p0.x + segX * t;
-    const cy = p0.y + segY * t;
-    const dx = pos.x - cx;
-    const dy = pos.y - cy;
-    const distSq = dx * dx + dy * dy;
+    // Принимаем локальный результат только если оптимум строго внутри окна и рядом с полотном
+    if (Math.abs(bestOffset) < searchWindow) {
+      const bp0 = points[bestSegmentIndex];
+      const bp1 = points[bestSegmentIndex + 1 < count ? bestSegmentIndex + 1 : 0];
+      const localMaxDist = (bp0.width + (bp1.width - bp0.width) * bestT) * 0.5 + LOCAL_WINDOW_EDGE_MARGIN;
+      if (bestDistSq <= localMaxDist * localMaxDist) {
+        needFullScan = false;
+      }
+    }
+  }
 
-    if (distSq < bestDistSq) {
-      bestDistSq = distSq;
-      bestSegmentIndex = i;
-      bestT = t;
-      bestClosestX = cx;
-      bestClosestY = cy;
-      bestTangentX = segX;
-      bestTangentY = segY;
+  if (needFullScan) {
+    bestDistSq = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < count; i += 1) {
+      const p0 = points[i];
+      const p1 = points[i + 1 < count ? i + 1 : 0];
+
+      const segX = p1.x - p0.x;
+      const segY = p1.y - p0.y;
+      const segLenSq = segX * segX + segY * segY;
+
+      let t = 0;
+      if (segLenSq > EPSILON) {
+        const rawT = ((pos.x - p0.x) * segX + (pos.y - p0.y) * segY) / segLenSq;
+        t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+      }
+
+      const cx = p0.x + segX * t;
+      const cy = p0.y + segY * t;
+      const dx = pos.x - cx;
+      const dy = pos.y - cy;
+      const distSq = dx * dx + dy * dy;
+
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestSegmentIndex = i;
+        bestT = t;
+        bestClosestX = cx;
+        bestClosestY = cy;
+        bestTangentX = segX;
+        bestTangentY = segY;
+      }
     }
   }
 

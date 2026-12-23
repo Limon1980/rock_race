@@ -41,9 +41,11 @@
 │   ├── task-19-track-corner-smoothing-and-bot-navigation-done.md # DONE (центрипетальный сплайн, сглаживание поворотов без заломов бортов, строгий валидатор кривизны и навигация ботов по centerline)
 │   ├── task-20-track-variety-and-offset-ramps-done.md # DONE (16 уникальных архетипов трасс с разными поворотами/стартами, смещённые трамплины влево/центр/вправо, arc-length чекпоинты и валидатор разнообразия)
 │   ├── task-21-road-relief-and-bumps-done.md       # DONE (базовая физика рельефа elevation/slope, отрыв на горках, groundZ для пикапов/ракет)
-│   ├── task-21b-authentic-3d-hills-and-pillars.md  # TODO (переработка рельефа под оригинал 1994: удаление плоских «зебр», выраженные 3D-подъёмы/спуски/гребни-нырки/волны полотна, массивные колонны-опоры под эстакадой, 5-ступенчатая светотень склонов и cameraZ)
+│   ├── task-21b-authentic-3d-hills-and-pillars-done.md # DONE (3D-подъёмы/спуски/гребни-нырки/волны, колонны-опоры и 5-ступенчатая светотень)
+│   ├── task-21c-smooth-camera-render-batching-and-online-sync.md # TODO (возврат батчинга в TrackRenderer, стабильная камера без качки, сглаживание физики рельефа, O(1) проекция и серверное время интерполяции в онлайне)
 │   ├── task-22-planet-car-progression-and-traits.md # TODO (привязка 4 планет к 4 классам машин, iceGrip/rampBoost/hoverSmoothness, бейджи в гараже и перебаланс цен)
-│   └── task-23-difficulty-levels-and-smart-bots.md # TODO (меню сложности EASY/NORMAL/HARD, умные боты с объездом мин, мягкий rubberbanding, +25% наград на HARD)
+│   ├── task-23-difficulty-levels-and-smart-bots.md # TODO (меню сложности EASY/NORMAL/HARD, умные боты с объездом мин, мягкий rubberbanding, +25% наград на HARD)
+│   └── task-24-figure8-overpass-tracks.md          # TODO (трассы-восьмёрки Figure-8 с разноуровневым мостом-эстакадой, тенью моста, 2-слойным Z-порядком и безопасной физикой/ИИ)
 ├── public/
 │   └── audio/
 │       ├── music/          # 6 MP3-треков гоночного саундтрека
@@ -268,6 +270,8 @@ export interface Car {
   // Прогресс в гонке
   lap: number;                 // текущий круг (1..totalLaps)
   nextCheckpointIndex: number; // индекс следующего чекпоинта
+  trackSegmentIndex?: number;  // кэш последнего сегмента centerline для O(1)-проекции и различения уровней на восьмёрке (task-21c / task-24)
+  crestCooldown?: number;      // анти-дребезг таймер повторного отрыва на гребне (task-21c)
   raceProgress: number;        // монотонный скаляр прогресса для расчёта 1ST-4TH
   rank: 1 | 2 | 3 | 4;
   finished: boolean;
@@ -384,6 +388,12 @@ export interface PickupSpawn {
   pos: Vec2;
 }
 
+export interface TrackOverpassSpan {
+  startIndex: number;          // начальный индекс сегмента верхнего моста (включительно)
+  endIndex: number;            // конечный индекс сегмента верхнего моста (включительно)
+  deckZ: number;               // базовая высота полотна моста (для 2-слойного Z-разделения)
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -393,11 +403,13 @@ export interface Track {
   totalLaps: number;
   centerline: TrackPoint[];    // замкнутый полигон центральной линии трассы
   ramps: TrackRamp[];
-  bumps: TrackBumpZone[];      // локальные зоны неровностей (бугры, ямы, гребёнка; task-21)
+  bumps: TrackBumpZone[];      // локальные зоны неровностей (пустой массив после task-21b)
   checkpoints: TrackCheckpoint[];
   pickupSpawns: PickupSpawn[];
   props: TrackProp[];
   startGrid: Array<{ pos: Vec2; angle: number }>; // 4 стартовые позиции
+  hasOverpass?: boolean;       // true для трасс-восьмёрок (Figure-8) с мостом-эстакадой (task-24)
+  overpassSpans?: TrackOverpassSpan[]; // диапазоны сегментов верхнего моста (task-24)
 }
 
 export interface TrackProjection {

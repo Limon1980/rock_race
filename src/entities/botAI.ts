@@ -176,7 +176,11 @@ export class BotAIController {
       return { ...EMPTY_CONTROLS };
     }
 
-    const projection = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track);
+    const projection = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track, {
+      hintSegmentIndex: car.trackSegmentIndex,
+      currentZ: car.pos.z,
+    });
+    car.trackSegmentIndex = projection.segmentIndex;
     const speed = Math.hypot(car.vel.x, car.vel.y);
     const tangentSpeed = car.vel.x * projection.tangent.x + car.vel.y * projection.tangent.y;
 
@@ -415,11 +419,16 @@ export class BotAIController {
    * Возвращает застрявшего более 2 секунд бота на ближайшую точку осевой линии по курсу трассы.
    */
   private recoverStuckBot(car: Car, track: Track): void {
-    const proj = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track);
+    const proj = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track, {
+      hintSegmentIndex: car.trackSegmentIndex,
+      currentZ: car.pos.z,
+    });
     car.pos.x = proj.closestPoint.x;
     car.pos.y = proj.closestPoint.y;
     car.pos.z = proj.groundZ;
     car.groundZ = proj.groundZ;
+    car.trackSegmentIndex = proj.segmentIndex;
+    car.crestCooldown = 0;
     car.vel.x = proj.tangent.x * 75;
     car.vel.y = proj.tangent.y * 75;
     car.vel.z = 0;

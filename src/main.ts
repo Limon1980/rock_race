@@ -158,7 +158,7 @@ function createRaceSession(
     countdownTimer: START_COUNTDOWN_SEC,
     announcer: null,
     cameraPos: { x: playerCar.pos.x, y: playerCar.pos.y },
-    cameraZ: playerCar.groundZ * 0.75,
+    cameraZ: 0,
     screenShake: 0,
     isPaused: false,
     finishDelayTimer: null,
@@ -1018,20 +1018,10 @@ function bootstrap(): void {
           if (physicsEvents.outOfJumpCharges || physicsEvents.outOfNitroCharges) {
             announcer.announceOutOfCharges();
           }
-          if (physicsEvents.landed) {
-            race.screenShake = Math.max(race.screenShake, 2.0);
-          }
-          if (physicsEvents.washboardIntensity && physicsEvents.washboardIntensity > 0.05) {
-            race.screenShake = Math.max(
-              race.screenShake,
-              1.4 + physicsEvents.washboardIntensity * 2.6,
-            );
-          }
-          if (physicsEvents.bumpImpact && physicsEvents.bumpImpact > 0.25) {
-            race.screenShake = Math.max(
-              race.screenShake,
-              1.5 + physicsEvents.bumpImpact * 2.5,
-            );
+          // Мягкая тряска только при экстремально жёстком ударе подвески (обычные приземления не дёргают экран)
+          if (physicsEvents.bumpImpact && physicsEvents.bumpImpact > 0.75) {
+            const slamShake = Math.min(1.6, (physicsEvents.bumpImpact - 0.75) * 6.4);
+            race.screenShake = Math.max(race.screenShake, slamShake);
           }
         }
 
@@ -1525,11 +1515,13 @@ function updateCamera(race: RaceSessionState, playerCar: Car, dt: number): void 
   race.cameraPos.x += (targetCamX - race.cameraPos.x) * lerpAlpha;
   race.cameraPos.y += (targetCamY - race.cameraPos.y) * lerpAlpha;
 
-  // Плавное вертикальное слежение камеры за высотой полотна groundZ (не за pos.z),
-  // чтобы на высоких эстакадах машина не уезжала в HUD, а прыжки с гребней выглядели высоко
-  const targetCamZ = playerCar.groundZ * 0.75;
-  const currentCamZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : targetCamZ;
-  const camZAlpha = 1 - Math.exp(-5.0 * dt);
+  // Стабильная по вертикали камера как в оригинале 1994 года:
+  // на всех обычных горках (0..110) и стандартных прыжках cameraZ = 0;
+  // сверхмягкий аварийный сдвиг включается только при экстремальном подлёте z > 130.
+  const excessZ = Math.max(0, playerCar.pos.z - 130);
+  const targetCamZ = Math.min(28, excessZ * 0.45);
+  const currentCamZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
+  const camZAlpha = 1 - Math.exp(-2.5 * dt);
   race.cameraZ = currentCamZ + (targetCamZ - currentCamZ) * camZAlpha;
 }
 

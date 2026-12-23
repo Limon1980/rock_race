@@ -7,7 +7,6 @@ import type {
   OnlineRaceResultEntry,
   PlanetConfig,
   PlayerProfile,
-  Projectile,
   RaceSessionState,
   RaceSnapshot,
   ServerWsMessage,
@@ -17,6 +16,7 @@ import type { Announcer } from '../core/Announcer.ts';
 import type { InputManager } from '../core/InputManager.ts';
 import { getPlanetByIndex } from '../tracks/planets.ts';
 import { createTrackForPlanet } from '../tracks/trackCatalog.ts';
+import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
 import { createPickupsForTrack } from '../physics/pickupSim.ts';
 import { MINE_RADIUS, MISSILE_RADIUS } from '../physics/combatSim.ts';
 import { createCar } from '../entities/CarFactory.ts';
@@ -32,9 +32,13 @@ import {
 } from '../entities/ParticleSystem.ts';
 import type { WsClient, WsConnectionStatus } from './WsClient.ts';
 
-const INTERP_DELAY_MS = 70;
+const INTERP_DELAY_MS = 95;
 const MAX_EXTRAPOLATION_SEC = 0.1; // <= 100 мс при джиттере сети
-const MAX_SNAPSHOT_BUFFER = 6;
+const MAX_SNAPSHOT_BUFFER = 10;
+const CLOCK_OFFSET_RESET_THRESHOLD_MS = 500;
+const CLOCK_OFFSET_EMA_ALPHA = 0.08;
+const CLOCK_OFFSET_EMA_UP_ALPHA = 0.14;
+const GRAVITY = 640;
 const TELEPORT_DIST_SQ = 180 * 180;
 const INPUT_SEND_INTERVAL_SEC = 0.05; // 20 Гц при удержании газа/поворота
 const GO_BANNER_DURATION = 0.75;
@@ -54,6 +58,7 @@ const COAST_CONTROLS: ControlState = {
 };
 
 interface TimedSnapshot {
+  serverTimeMs: number;
   receivedAtMs: number;
   snapshot: RaceSnapshot;
 }
@@ -102,7 +107,10 @@ export class OnlineRaceController {
 
   private readonly snapshotBuffer: TimedSnapshot[] = [];
   private readonly carsById = new Map<string, Car>();
+  private readonly prevCarMap = new Map<string, CarSnapshot>();
 
+  private clockOffsetMs: number | null = null;
+  private lastReceivedTick = -1;
   private inputSeq = 0;
   private inputSendTimer = 0;
   private lastSentContinuous = {
@@ -168,7 +176,7 @@ export class OnlineRaceController {
       countdownTimer: 3.0,
       announcer: null,
       cameraPos: { x: localCar.pos.x, y: localCar.pos.y },
-      cameraZ: localCar.groundZ * 0.75,
+      cameraZ: 0,
       screenShake: 0,
       isPaused: false,
       finishDelayTimer: null,
@@ -352,36 +360,41 @@ export class OnlineRaceController {
       return;
     }
 
-    const renderTime = nowMs - INTERP_DELAY_MS;
     const latest = this.snapshotBuffer[count - 1];
+    const clockOffset = this.clockOffsetMs ?? (latest.serverTimeMs - latest.receivedAtMs);
+    const estimatedServerNowMs = nowMs + clockOffset;
+    const renderServerTime = estimatedServerNowMs - INTERP_DELAY_MS;
 
     // Обновляем общие таймеры гонки из последнего снапшота
     this.race.elapsedTime = latest.snapshot.elapsedTime;
     this.race.countdownTimer = latest.snapshot.countdownTimer;
     this.finishGraceTimer = latest.snapshot.finishGraceTimer;
 
-    // 1. Интерполяция / ограниченная экстраполяция машин
-    if (count === 1 || renderTime <= this.snapshotBuffer[0].receivedAtMs) {
+    // 1. Интерполяция / ограниченная экстраполяция машин строго по серверной шкале serverTimeMs
+    if (count === 1 || renderServerTime <= this.snapshotBuffer[0].serverTimeMs) {
       const target = this.snapshotBuffer[0].snapshot;
-      for (const snap of target.cars) {
-        this.applyCarSnapshotDirect(snap, 0);
+      for (let i = 0; i < target.cars.length; i += 1) {
+        this.applyCarSnapshotDirect(target.cars[i], 0);
       }
       this.syncProjectiles(target, 0);
-    } else if (renderTime >= latest.receivedAtMs) {
-      // Джиттер сети: мягкая экстраполяция не более 100 мс
-      const extrapSec = Math.min(MAX_EXTRAPOLATION_SEC, (renderTime - latest.receivedAtMs) / 1000);
-      for (const snap of latest.snapshot.cars) {
-        this.applyCarSnapshotDirect(snap, extrapSec);
+    } else if (renderServerTime >= latest.serverTimeMs) {
+      // Джиттер сети: мягкая экстраполяция не более 100 мс с проекцией на реальный склон трассы
+      const extrapSec = Math.min(
+        MAX_EXTRAPOLATION_SEC,
+        (renderServerTime - latest.serverTimeMs) / 1000,
+      );
+      for (let i = 0; i < latest.snapshot.cars.length; i += 1) {
+        this.applyCarSnapshotDirect(latest.snapshot.cars[i], extrapSec);
       }
       this.syncProjectiles(latest.snapshot, extrapSec);
     } else {
-      // Находим пару [prev, next], охватывающую renderTime
+      // Находим пару [prev, next], охватывающую renderServerTime
       let prev = this.snapshotBuffer[0];
       let next = this.snapshotBuffer[1];
       for (let i = 0; i < count - 1; i += 1) {
         if (
-          this.snapshotBuffer[i].receivedAtMs <= renderTime &&
-          this.snapshotBuffer[i + 1].receivedAtMs >= renderTime
+          this.snapshotBuffer[i].serverTimeMs <= renderServerTime &&
+          this.snapshotBuffer[i + 1].serverTimeMs >= renderServerTime
         ) {
           prev = this.snapshotBuffer[i];
           next = this.snapshotBuffer[i + 1];
@@ -389,15 +402,19 @@ export class OnlineRaceController {
         }
       }
 
-      const span = Math.max(1, next.receivedAtMs - prev.receivedAtMs);
-      const alpha = Math.max(0, Math.min(1, (renderTime - prev.receivedAtMs) / span));
+      const span = Math.max(1, next.serverTimeMs - prev.serverTimeMs);
+      const alpha = Math.max(0, Math.min(1, (renderServerTime - prev.serverTimeMs) / span));
 
-      const prevCarMap = new Map<string, CarSnapshot>();
-      for (const c of prev.snapshot.cars) {
+      // Переиспользуемая Map без покадровых аллокаций
+      const prevCarMap = this.prevCarMap;
+      prevCarMap.clear();
+      for (let i = 0; i < prev.snapshot.cars.length; i += 1) {
+        const c = prev.snapshot.cars[i];
         prevCarMap.set(c.id, c);
       }
 
-      for (const nextSnap of next.snapshot.cars) {
+      for (let i = 0; i < next.snapshot.cars.length; i += 1) {
+        const nextSnap = next.snapshot.cars[i];
         const prevSnap = prevCarMap.get(nextSnap.id);
         if (!prevSnap) {
           this.applyCarSnapshotDirect(nextSnap, 0);
@@ -406,7 +423,10 @@ export class OnlineRaceController {
         }
       }
 
-      const projExtrap = Math.min(MAX_EXTRAPOLATION_SEC, Math.max(0, (nowMs - latest.receivedAtMs) / 1000));
+      const projExtrap = Math.min(
+        MAX_EXTRAPOLATION_SEC,
+        Math.max(0, (estimatedServerNowMs - latest.serverTimeMs) / 1000),
+      );
       this.syncProjectiles(latest.snapshot, projExtrap);
     }
 
@@ -426,13 +446,32 @@ export class OnlineRaceController {
     const canExtrap = extrapSec > 0 && !snap.isDestroyed && this.race.countdownTimer <= 0;
     car.pos.x = snap.x + (canExtrap ? snap.vx * extrapSec : 0);
     car.pos.y = snap.y + (canExtrap ? snap.vy * extrapSec : 0);
-    car.pos.z = Math.max(snap.groundZ, snap.z + (canExtrap ? snap.vz * extrapSec : 0));
+
+    if (canExtrap) {
+      // Проецируем экстраполированную позицию на трассу, чтобы машина ехала точно по склону горки
+      const proj = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, this.race.track, {
+        hintSegmentIndex: car.trackSegmentIndex,
+        currentZ: snap.z,
+      });
+      car.groundZ = proj.groundZ;
+      car.trackSegmentIndex = proj.segmentIndex;
+
+      if (!snap.isAirborne) {
+        car.pos.z = proj.groundZ;
+      } else {
+        const ballisticZ = snap.z + snap.vz * extrapSec - 0.5 * GRAVITY * extrapSec * extrapSec;
+        car.pos.z = Math.max(proj.groundZ, ballisticZ);
+      }
+    } else {
+      car.groundZ = snap.groundZ;
+      car.pos.z = Math.max(snap.groundZ, snap.z);
+    }
+
     car.vel.x = snap.vx;
     car.vel.y = snap.vy;
     car.vel.z = snap.vz;
     car.angle = snap.angle;
     car.pitch = snap.pitch;
-    car.groundZ = snap.groundZ;
     this.applyCarDiscreteFields(car, snap);
   }
 
@@ -487,27 +526,52 @@ export class OnlineRaceController {
   }
 
   private syncProjectiles(snapshot: RaceSnapshot, extrapSec: number): void {
-    const nextList: Projectile[] = snapshot.projectiles.map((p) => {
+    const src = snapshot.projectiles;
+    const dst = this.race.projectiles;
+
+    // Переиспользуем существующий массив и объекты Projectile на месте (0 аллокаций на кадр)
+    for (let i = 0; i < src.length; i += 1) {
+      const p = src[i];
       const move = p.kind === 'missile' && extrapSec > 0;
-      return {
-        id: p.id,
-        kind: p.kind,
-        ownerId: p.ownerId,
-        pos: {
-          x: p.x + (move ? p.vx * extrapSec : 0),
-          y: p.y + (move ? p.vy * extrapSec : 0),
-          z: p.z,
-        },
-        vel: { x: p.vx, y: p.vy, z: 0 },
-        angle: p.angle,
-        radius: p.kind === 'missile' ? MISSILE_RADIUS : MINE_RADIUS,
-        damage: 32,
-        ttl: p.ttl,
-        armDelay: p.armDelay,
-        active: true,
-      };
-    });
-    this.race.projectiles = nextList;
+      const px = p.x + (move ? p.vx * extrapSec : 0);
+      const py = p.y + (move ? p.vy * extrapSec : 0);
+      const radius = p.kind === 'missile' ? MISSILE_RADIUS : MINE_RADIUS;
+
+      if (i < dst.length) {
+        const existing = dst[i];
+        existing.id = p.id;
+        existing.kind = p.kind;
+        existing.ownerId = p.ownerId;
+        existing.pos.x = px;
+        existing.pos.y = py;
+        existing.pos.z = p.z;
+        existing.vel.x = p.vx;
+        existing.vel.y = p.vy;
+        existing.vel.z = 0;
+        existing.angle = p.angle;
+        existing.radius = radius;
+        existing.damage = 32;
+        existing.ttl = p.ttl;
+        existing.armDelay = p.armDelay;
+        existing.active = true;
+      } else {
+        dst.push({
+          id: p.id,
+          kind: p.kind,
+          ownerId: p.ownerId,
+          pos: { x: px, y: py, z: p.z },
+          vel: { x: p.vx, y: p.vy, z: 0 },
+          angle: p.angle,
+          radius,
+          damage: 32,
+          ttl: p.ttl,
+          armDelay: p.armDelay,
+          active: true,
+        });
+      }
+    }
+
+    dst.length = src.length;
   }
 
   private estimateDriftIntensity(car: Car): number {
@@ -709,8 +773,33 @@ export class OnlineRaceController {
     }
 
     if (msg.type === 'race_snapshot') {
+      // Отбрасываем устаревшие или переупорядоченные снапшоты
+      if (msg.snapshot.tick <= this.lastReceivedTick) {
+        return;
+      }
+      this.lastReceivedTick = msg.snapshot.tick;
+
+      const nowMs = performance.now();
+      const serverTimeMs = Number.isFinite(msg.snapshot.serverTime)
+        ? msg.snapshot.serverTime
+        : Date.now();
+      const sampleOffset = serverTimeMs - nowMs;
+
+      // Плавная оценка смещения часов клиента относительно сервера (с мгновенным сбросом при скачке > 500 мс)
+      if (
+        this.clockOffsetMs === null ||
+        Math.abs(sampleOffset - this.clockOffsetMs) > CLOCK_OFFSET_RESET_THRESHOLD_MS
+      ) {
+        this.clockOffsetMs = sampleOffset;
+      } else {
+        const alpha =
+          sampleOffset > this.clockOffsetMs ? CLOCK_OFFSET_EMA_UP_ALPHA : CLOCK_OFFSET_EMA_ALPHA;
+        this.clockOffsetMs += (sampleOffset - this.clockOffsetMs) * alpha;
+      }
+
       this.snapshotBuffer.push({
-        receivedAtMs: performance.now(),
+        serverTimeMs,
+        receivedAtMs: nowMs,
         snapshot: msg.snapshot,
       });
       if (this.snapshotBuffer.length > MAX_SNAPSHOT_BUFFER) {

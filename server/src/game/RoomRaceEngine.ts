@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import type {
   Car,
   CarClassId,
@@ -46,8 +47,8 @@ import type {
 import type { Room } from '../rooms/Room.ts';
 
 const FIXED_DT = 1 / 60;
+const FIXED_DT_MS = 1000 / 60;
 const MAX_ACCUM_DT = 0.05;
-const TICK_INTERVAL_MS = 16;
 const SNAPSHOT_EVERY_TICKS = 3; // 60 Гц / 3 = 20 Гц
 const START_COUNTDOWN_SEC = 3.0;
 const FINISH_GRACE_SEC = 15.0;
@@ -129,9 +130,12 @@ export class RoomRaceEngine {
   private readonly rosterByCarId = new Map<string, OnlineRaceInit['cars'][number]>();
   private readonly inputsByPlayerId = new Map<number, PlayerInputBuffer>();
   private readonly pendingEvents: OnlineRaceEvent[] = [];
+  private readonly prevPositions = new Map<string, Vec2>();
 
-  private intervalHandle: NodeJS.Timeout | null = null;
-  private lastWallTimeMs = 0;
+  private timerHandle: NodeJS.Timeout | null = null;
+  private raceStartWallMs = 0;
+  private lastMonoTimeMs = 0;
+  private nextTickTargetMs = 0;
   private accumulator = 0;
   private tick = 0;
   private nextProjectileSeq = 1;
@@ -209,14 +213,16 @@ export class RoomRaceEngine {
   }
 
   /**
-   * Запускает авторитетный цикл симуляции 60 Гц.
+   * Запускает авторитетный цикл симуляции 60 Гц с самокорректирующимся планировщиком без дрейфа.
    */
   public start(): void {
-    if (this.intervalHandle !== null || this.stopped) {
+    if (this.timerHandle !== null || this.stopped) {
       return;
     }
 
-    this.lastWallTimeMs = Date.now();
+    this.raceStartWallMs = Date.now();
+    this.lastMonoTimeMs = performance.now();
+    this.nextTickTargetMs = this.lastMonoTimeMs + FIXED_DT_MS;
     this.accumulator = 0;
 
     // Отправляем стартовый снапшот и первый сигнал отсчёта "3"
@@ -229,10 +235,7 @@ export class RoomRaceEngine {
       events: [{ kind: 'countdown_tick', digit: 3 }],
     });
 
-    this.intervalHandle = setInterval(() => {
-      this.onIntervalTick();
-    }, TICK_INTERVAL_MS);
-    this.intervalHandle.unref();
+    this.scheduleNextTick();
   }
 
   /**
@@ -240,10 +243,23 @@ export class RoomRaceEngine {
    */
   public stop(): void {
     this.stopped = true;
-    if (this.intervalHandle !== null) {
-      clearInterval(this.intervalHandle);
-      this.intervalHandle = null;
+    if (this.timerHandle !== null) {
+      clearTimeout(this.timerHandle);
+      this.timerHandle = null;
     }
+  }
+
+  private scheduleNextTick(): void {
+    if (this.stopped || this.finishing) {
+      return;
+    }
+    const nowMono = performance.now();
+    const delayMs = Math.max(1, Math.round(this.nextTickTargetMs - nowMono));
+    this.timerHandle = setTimeout(() => {
+      this.timerHandle = null;
+      this.onIntervalTick();
+    }, delayMs);
+    this.timerHandle.unref();
   }
 
   /**
@@ -287,12 +303,15 @@ export class RoomRaceEngine {
       return;
     }
 
-    const now = Date.now();
-    const rawDelta = Math.max(0, (now - this.lastWallTimeMs) / 1000);
-    this.lastWallTimeMs = now;
+    const nowMono = performance.now();
+    const rawDelta = Math.max(0, (nowMono - this.lastMonoTimeMs) / 1000);
+    this.lastMonoTimeMs = nowMono;
 
-    // Ограничение dt <= 0.05 с для защиты от «спирали смерти»
+    // Ограничение dt <= 0.05 с для защиты от «спирали смерти» и сдвиг базовой метки при паузе event loop
     const clampedDelta = Math.min(rawDelta, MAX_ACCUM_DT);
+    if (rawDelta > clampedDelta) {
+      this.raceStartWallMs += (rawDelta - clampedDelta) * 1000;
+    }
     this.accumulator += clampedDelta;
 
     let steps = 0;
@@ -301,6 +320,11 @@ export class RoomRaceEngine {
       this.accumulator -= FIXED_DT;
       steps += 1;
     }
+
+    // Планируем следующий тик точно к оставшемуся долю шага 16.667 мс без накопления дрейфа
+    const remainingMs = Math.max(1, FIXED_DT_MS - this.accumulator * 1000);
+    this.nextTickTargetMs = performance.now() + remainingMs;
+    this.scheduleNextTick();
   }
 
   private stepFixed(dt: number): void {
@@ -338,7 +362,8 @@ export class RoomRaceEngine {
     this.race.elapsedTime += dt;
 
     // 1. Обновление всех 4 машин (таймеры, респавн, ввод/ИИ, физика 2.5D, оружие)
-    const prevPositions = new Map<string, Vec2>();
+    const prevPositions = this.prevPositions;
+    prevPositions.clear();
     for (const car of this.race.cars) {
       const respawned = updateCarTimersAndRespawnPure(car, this.track, dt);
       if (respawned) {
@@ -629,7 +654,8 @@ export class RoomRaceEngine {
 
     return {
       tick: this.tick,
-      serverTime: Date.now(),
+      // Строго монотонная серверная метка симуляции (ровно 50 мс между 20 Гц снапшотами без джиттера таймера)
+      serverTime: Math.round(this.raceStartWallMs + this.tick * FIXED_DT_MS),
       elapsedTime: round2(this.race.elapsedTime),
       countdownTimer: round2(this.race.countdownTimer),
       finishGraceTimer: this.finishGraceTimer !== null ? round1(this.finishGraceTimer) : null,

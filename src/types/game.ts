@@ -91,6 +91,8 @@ export interface Car {
   // Прогресс в гонке
   lap: number;                 // текущий круг (1..totalLaps)
   nextCheckpointIndex: number; // индекс следующего чекпоинта
+  trackSegmentIndex?: number;  // кэш последнего сегмента centerline для O(1)-проекции
+  crestCooldown?: number;      // анти-дребезг таймер повторного отрыва на гребне (сек)
   raceProgress: number;        // монотонный скаляр прогресса для расчёта 1ST-4TH
   rank: 1 | 2 | 3 | 4;
   finished: boolean;

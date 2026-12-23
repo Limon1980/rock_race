@@ -20,17 +20,15 @@ const SPEED_DECAY_RATE = 3.2;
 
 const SLOPE_GRAVITY_FACTOR = 0.32;
 const DOWNHILL_MAX_SPEED_BONUS = 0.10;
-const CREST_MIN_SPEED_RATIO = 0.55;
-const CREST_MIN_VERTICAL_VEL = 36;
-const CREST_TRIGGER_PREV_SLOPE = 0.14;
-const CREST_TRIGGER_SLOPE_DROP = 0.04;
-const CREST_FALLBACK_MIN_SLOPE = 0.09;
-const CREST_CENTRIPETAL_GRAVITY_RATIO = 0.65;
+const CREST_COOLDOWN_SEC = 0.35;
+const CREST_MIN_SPEED_RATIO = 0.60;
+const CREST_MIN_BEHIND_SLOPE = 0.10;
+const CREST_MAX_AHEAD_SLOPE = -0.10;
+const CREST_MIN_GEOMETRIC_DROP = 0.24;
 const ROLLER_MIN_SPEED_RATIO = 0.50;
-const ROLLER_MIN_SLOPE_CHANGE = 0.012;
-const ROLLER_COMPRESSION_THRESHOLD = 340;
-const ROLLER_COMPRESSION_SPAN = 480;
-const ROLLER_DRAG_RATE = 1.65;
+const CONCAVE_MIN_SLOPE_RISE = 0.035;
+const CONCAVE_SLOPE_RISE_SPAN = 0.08;
+const CONCAVE_DRAG_RATE = 0.55;
 const HARD_LANDING_VZ = 120;
 const BUMP_HIGH_SPEED_RATIO = 0.52;
 const BUMP_HOP_MIN_VZ = 58;
@@ -55,6 +53,24 @@ const PITCH_MAX_GROUND = 0.42;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Вычисляет чистый геометрический уклон dZ/dS сегмента осевой линии трассы.
+ * Не зависит от шага dt и мелких подруливаний игрока.
+ */
+function getTrackSegmentSlope(track: Track, segmentIndex: number): number {
+  const pts = track.centerline;
+  const count = pts.length;
+  if (count < 2) {
+    return 0;
+  }
+  const i0 = ((segmentIndex % count) + count) % count;
+  const i1 = i0 + 1 < count ? i0 + 1 : 0;
+  const p0 = pts[i0];
+  const p1 = pts[i1];
+  const ds = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  return ds > 1e-4 ? (p1.elevation - p0.elevation) / ds : 0;
 }
 
 /**
@@ -100,7 +116,6 @@ export function stepCarPhysics(
   }
 
   const wasAirborne = car.isAirborne;
-  const prevPosZ = car.pos.z;
 
   // Эффективное гашение неровностей и приземлений от подвески SPRINGS и воздушной подушки Air Blade
   const rawDamping = Number.isFinite(car.stats.bumpDamping) ? (car.stats.bumpDamping ?? 0) : 0;
@@ -109,9 +124,12 @@ export function stepCarPhysics(
     : 0;
   const bumpSeverity = 1 - clamp(Math.max(rawDamping, rawHoverSmooth), 0, 1);
 
-  // 1. Обновление таймера и активация нитро
+  // 1. Обновление таймера нитро и анти-дребезг таймера гребня
   if (car.nitroTimer > 0) {
     car.nitroTimer = Math.max(0, car.nitroTimer - dt);
+  }
+  if ((car.crestCooldown ?? 0) > 0) {
+    car.crestCooldown = Math.max(0, (car.crestCooldown ?? 0) - dt);
   }
 
   if (controls.useNitro && car.nitroTimer <= 0) {
@@ -155,21 +173,24 @@ export function stepCarPhysics(
 
   let forwardSpeed = car.vel.x * forwardX + car.vel.y * forwardY;
   let lateralSpeed = car.vel.x * rightX + car.vel.y * rightY;
-  const forwardSpeedBefore = forwardSpeed;
 
   const effectiveAccel = car.stats.acceleration * (isNitroActive ? NITRO_ACCEL_MULTIPLIER : 1);
   const effectiveMaxSpeed = car.stats.maxSpeed * (isNitroActive ? NITRO_MAX_SPEED_MULTIPLIER : 1);
   const maxReverseSpeed = car.stats.maxSpeed * REVERSE_SPEED_RATIO;
 
-  // Снимаем уклон и неровность под машиной ДО шага по XY для расчёта тяги, сцепления и отрыва на горке
+  // Снимаем уклон и неровность под машиной ДО шага по XY для расчёта тяги, сцепления и рельефа
+  let prevGroundSlope = 0;
   let prevDirectionalSlope = 0;
-  let prevVerticalVel = 0;
 
   if (!car.isAirborne) {
-    const prevProj = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track);
+    const prevProj = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track, {
+      hintSegmentIndex: car.trackSegmentIndex,
+      currentZ: car.pos.z,
+    });
+    car.trackSegmentIndex = prevProj.segmentIndex;
+    prevGroundSlope = prevProj.groundSlope;
     const prevHeadingAlign = forwardX * prevProj.tangent.x + forwardY * prevProj.tangent.y;
-    prevDirectionalSlope = prevProj.groundSlope * prevHeadingAlign;
-    prevVerticalVel = forwardSpeedBefore * prevDirectionalSlope;
+    prevDirectionalSlope = prevGroundSlope * prevHeadingAlign;
 
     const prevRampSample = sampleRampAt({ x: car.pos.x, y: car.pos.y }, track, car.angle);
     const prevBumpSample =
@@ -284,7 +305,11 @@ export function stepCarPhysics(
   car.pos.y += car.vel.y * dt;
 
   // 7. Проверка границ трассы и упругий отскок от шипастых отбойников
-  const projection = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track);
+  const projection = projectPointOnTrack({ x: car.pos.x, y: car.pos.y }, track, {
+    hintSegmentIndex: car.trackSegmentIndex,
+    currentZ: car.pos.z,
+  });
+  car.trackSegmentIndex = projection.segmentIndex;
   const maxAllowedOffset = Math.max(0, projection.halfWidth - CAR_COLLISION_RADIUS);
 
   if (projection.distanceFromCenter > maxAllowedOffset) {
@@ -396,57 +421,51 @@ export function stepCarPhysics(
       }
     }
 
-    // 8b. Естественный вылет с гребня-нырка (crest_drop) по вертикальной инерции подъёма
+    // 8b. Естественный вылет с гребня-нырка (crest_drop) по чисто геометрическому перелому
+    // между сегментами seg - 1 (подъём) и seg + 1 (нырок вниз), без шумного деления на dt
     if (
       !car.isAirborne &&
+      (car.crestCooldown ?? 0) <= 0 &&
       planarSpeed > car.stats.maxSpeed * CREST_MIN_SPEED_RATIO &&
-      prevVerticalVel > CREST_MIN_VERTICAL_VEL
+      currHeadingAlign > 0.45
     ) {
-      const slopeDrop = prevDirectionalSlope - currDirectionalSlope;
-      const sharpCrest =
-        prevDirectionalSlope > CREST_TRIGGER_PREV_SLOPE &&
-        slopeDrop > CREST_TRIGGER_SLOPE_DROP;
+      const slopeBehind = getTrackSegmentSlope(track, projection.segmentIndex - 1);
+      const slopeAhead = getTrackSegmentSlope(track, projection.segmentIndex + 1);
+      const geometricCrestDrop = slopeBehind - slopeAhead;
 
-      // Физический критерий отрыва на гребне: центростремительное ускорение вниз > 0.65 G
-      const downwardCurvatureAccel = planarSpeed * (slopeDrop / dt);
-      const extrapolatedZ = prevPosZ + prevVerticalVel * dt - 0.5 * GRAVITY * dt * dt;
-      const kinematicCrest =
-        prevDirectionalSlope > CREST_FALLBACK_MIN_SLOPE &&
-        slopeDrop > 0.01 &&
-        (downwardCurvatureAccel > GRAVITY * CREST_CENTRIPETAL_GRAVITY_RATIO ||
-          (currDirectionalSlope < 0.02 && extrapolatedZ - surfaceZ > GROUND_EPSILON));
-
-      if (sharpCrest || kinematicCrest) {
-        car.vel.z = clamp(prevVerticalVel * 1.45, 130, 245);
+      if (
+        slopeBehind > CREST_MIN_BEHIND_SLOPE &&
+        slopeAhead < CREST_MAX_AHEAD_SLOPE &&
+        geometricCrestDrop > CREST_MIN_GEOMETRIC_DROP &&
+        projection.groundSlope < slopeBehind * 0.65
+      ) {
+        const launchClimbSlope = Math.max(prevDirectionalSlope, slopeBehind * currHeadingAlign);
+        const launchVerticalVel = planarSpeed * launchClimbSlope;
+        car.vel.z = clamp(launchVerticalVel * 1.45, 130, 245);
         car.pos.z = Math.max(car.pos.z, surfaceZ + GROUND_EPSILON + 1.0);
         car.isAirborne = true;
+        car.crestCooldown = CREST_COOLDOWN_SEC;
         events.crestLaunch = true;
       }
     }
 
-    // 8c. Сжатие подвески на вогнутых перегибах и каскадах геометрических волн (rollers)
+    // 8c. Мягкое демпфирование скорости на выраженных вогнутых перегибах (без деления на dt и спама bumpImpact)
     if (
       !car.isAirborne &&
       planarSpeed > car.stats.maxSpeed * ROLLER_MIN_SPEED_RATIO &&
-      bumpSeverity > 0.02
+      bumpSeverity > 0.02 &&
+      currHeadingAlign > 0.35
     ) {
-      const slopeChange = currDirectionalSlope - prevDirectionalSlope;
-      if (slopeChange > ROLLER_MIN_SLOPE_CHANGE) {
-        const compressionAccel = planarSpeed * (slopeChange / dt);
-        if (compressionAccel > ROLLER_COMPRESSION_THRESHOLD) {
-          const compRatio = clamp(
-            (compressionAccel - ROLLER_COMPRESSION_THRESHOLD) / ROLLER_COMPRESSION_SPAN,
-            0,
-            1,
-          );
-          const dragFactor = Math.exp(-ROLLER_DRAG_RATE * compRatio * bumpSeverity * dt);
-          car.vel.x *= dragFactor;
-          car.vel.y *= dragFactor;
-          if (compRatio > 0.22) {
-            const impact = clamp(compRatio * bumpSeverity * 0.85, 0, 1);
-            events.bumpImpact = Math.max(events.bumpImpact ?? 0, impact);
-          }
-        }
+      const geometricSlopeRise = projection.groundSlope - prevGroundSlope;
+      if (geometricSlopeRise > CONCAVE_MIN_SLOPE_RISE) {
+        const compRatio = clamp(
+          (geometricSlopeRise - CONCAVE_MIN_SLOPE_RISE) / CONCAVE_SLOPE_RISE_SPAN,
+          0,
+          1,
+        );
+        const dragFactor = Math.exp(-CONCAVE_DRAG_RATE * compRatio * bumpSeverity * dt);
+        car.vel.x *= dragFactor;
+        car.vel.y *= dragFactor;
       }
     }
   }
@@ -532,15 +551,17 @@ export function stepCarPhysics(
     !Number.isFinite(car.pitch)
   ) {
     const fallback = track.startGrid[0];
-    const fallbackZ = projectPointOnTrack(fallback.pos, track).groundZ;
+    const fallbackProj = projectPointOnTrack(fallback.pos, track);
     car.pos.x = fallback.pos.x;
     car.pos.y = fallback.pos.y;
-    car.pos.z = fallbackZ;
+    car.pos.z = fallbackProj.groundZ;
     car.vel.x = 0;
     car.vel.y = 0;
     car.vel.z = 0;
     car.pitch = 0;
-    car.groundZ = fallbackZ;
+    car.groundZ = fallbackProj.groundZ;
+    car.trackSegmentIndex = fallbackProj.segmentIndex;
+    car.crestCooldown = 0;
     car.isAirborne = false;
   }
 
