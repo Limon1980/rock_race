@@ -48,14 +48,18 @@ const OVERPASS_EXTRAP_Z_TOLERANCE = 35;
 const START_GRID_MISMATCH_DIST = 300;
 const GRAVITY = 640;
 const TELEPORT_DIST_SQ = 180 * 180;
+const LOCAL_INTERP_TELEPORT_DIST_SQ = 160 * 160;
 const INPUT_SEND_INTERVAL_SEC = 0.033; // 30 Гц + немедленная отправка при изменении клавиш/действий
 const MAX_PENDING_INPUTS = 45; // <= 0.75 с неподтверждённых шагов 60 Гц
 const RECONCILE_HARD_SNAP_DIST = 110;
 const RECONCILE_HARD_SNAP_Z_DIFF = 35;
-const RECONCILE_SOFT_DIST = 3.5;
-const RECONCILE_SOFT_ANGLE = 0.04;
+const RECONCILE_SOFT_DIST = 7.5;
+const RECONCILE_SOFT_ANGLE = 0.06;
 const RECONCILE_SOFT_Z = 6;
-const RECONCILE_BLEND_FACTOR = 0.28;
+const RECONCILE_BLEND_FACTOR = 0.16;
+const RECONCILE_BLEND_MAX_FACTOR = 0.28;
+const RECONCILE_BLEND_RAMP_START = 35;
+const RECONCILE_BLEND_RAMP_END = 85;
 const LOCAL_SFX_DEDUP_MS = 320;
 const GO_BANNER_DURATION = 0.75;
 const WALL_SHAKE_THRESHOLD = 110;
@@ -137,6 +141,16 @@ export class OnlineRaceController {
   private readonly pendingInputs: PendingInputFrame[] = [];
   private readonly reconcileCar: Car;
   private readonly prevLocalPos: Vec3;
+  private prevLocalGroundZ = 0;
+  private prevLocalAngle = 0;
+  private prevLocalPitch = 0;
+  private hasPrevLocalPose = false;
+
+  private readonly savedLocalPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private savedLocalGroundZ = 0;
+  private savedLocalAngle = 0;
+  private savedLocalPitch = 0;
+  private localRenderInterpolated = false;
 
   private clockOffsetMs: number | null = null;
   private lastRenderServerTime = Number.NEGATIVE_INFINITY;
@@ -209,6 +223,7 @@ export class OnlineRaceController {
     const localCar = this.carsById.get(init.localCarId) ?? cars[0];
     this.initialLocalStartPos = { x: localCar.pos.x, y: localCar.pos.y };
     this.prevLocalPos = { x: localCar.pos.x, y: localCar.pos.y, z: localCar.pos.z };
+    this.syncPrevLocalPose(localCar);
     // Переиспользуемая рабочая копия локальной машины для Server Reconciliation (0 аллокаций на снапшот)
     this.reconcileCar = {
       ...localCar,
@@ -268,14 +283,76 @@ export class OnlineRaceController {
   }
 
   /**
-   * Вызывается ровно 1 раз на каждый render-кадр монитора (60/75/120/144 Гц)
-   * для монотонной плавной интерполяции машин и снарядов без привязки к дискретным 60 Гц тикам.
+   * Вызывается ровно 1 раз на каждый render-кадр монитора (60/75/120/144 Гц):
+   * - интерполирует 3 соперников, снаряды и пикапы по серверным часам;
+   * - выполняет субкадровую интерполяцию локальной предсказанной машины по alpha
+   *   (с последующим восстановлением через restoreLocalCarAfterRender() после отрисовки кадра).
    */
-  public interpolateForRender(nowMs: number): void {
+  public interpolateForRender(nowMs: number, alpha = 1): void {
     if (this.disposed) {
       return;
     }
+    this.restoreLocalCarAfterRender();
     this.applyInterpolatedState(nowMs);
+
+    const localCar = this.getLocalCar();
+    if (!this.hasPrevLocalPose || localCar.isDestroyed) {
+      return;
+    }
+
+    const clampedAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+    const dx = localCar.pos.x - this.prevLocalPos.x;
+    const dy = localCar.pos.y - this.prevLocalPos.y;
+    if (dx * dx + dy * dy > LOCAL_INTERP_TELEPORT_DIST_SQ) {
+      return;
+    }
+
+    // Сохраняем точные физические координаты, чтобы субкадровый рендер не искажал симуляцию
+    this.savedLocalPos.x = localCar.pos.x;
+    this.savedLocalPos.y = localCar.pos.y;
+    this.savedLocalPos.z = localCar.pos.z;
+    this.savedLocalGroundZ = localCar.groundZ;
+    this.savedLocalAngle = localCar.angle;
+    this.savedLocalPitch = localCar.pitch;
+    this.localRenderInterpolated = true;
+
+    localCar.pos.x = this.prevLocalPos.x + dx * clampedAlpha;
+    localCar.pos.y = this.prevLocalPos.y + dy * clampedAlpha;
+    localCar.pos.z = this.prevLocalPos.z + (localCar.pos.z - this.prevLocalPos.z) * clampedAlpha;
+    localCar.groundZ =
+      this.prevLocalGroundZ + (localCar.groundZ - this.prevLocalGroundZ) * clampedAlpha;
+    localCar.angle = normalizeAngle(
+      this.prevLocalAngle + normalizeAngle(localCar.angle - this.prevLocalAngle) * clampedAlpha,
+    );
+    localCar.pitch =
+      this.prevLocalPitch + (localCar.pitch - this.prevLocalPitch) * clampedAlpha;
+  }
+
+  /**
+   * Восстанавливает точные физические координаты локальной машины после отрисовки кадра.
+   */
+  public restoreLocalCarAfterRender(): void {
+    if (!this.localRenderInterpolated) {
+      return;
+    }
+    this.localRenderInterpolated = false;
+    const localCar = this.getLocalCar();
+    localCar.pos.x = this.savedLocalPos.x;
+    localCar.pos.y = this.savedLocalPos.y;
+    localCar.pos.z = this.savedLocalPos.z;
+    localCar.groundZ = this.savedLocalGroundZ;
+    localCar.angle = this.savedLocalAngle;
+    localCar.pitch = this.savedLocalPitch;
+  }
+
+  private syncPrevLocalPose(car: Car): void {
+    this.prevLocalPos.x = car.pos.x;
+    this.prevLocalPos.y = car.pos.y;
+    this.prevLocalPos.z = car.pos.z;
+    this.prevLocalGroundZ = car.groundZ;
+    this.prevLocalAngle = car.angle;
+    this.prevLocalPitch = car.pitch;
+    this.hasPrevLocalPose = true;
   }
 
   /**
@@ -288,6 +365,7 @@ export class OnlineRaceController {
     if (this.disposed) {
       return;
     }
+    this.restoreLocalCarAfterRender();
 
     if (this.goBannerTimer > 0) {
       this.goBannerTimer = Math.max(0, this.goBannerTimer - dt);
@@ -300,11 +378,10 @@ export class OnlineRaceController {
     const localCar = this.getLocalCar();
     this.lastLocalDriftIntensity = 0;
 
-    if (this.race.countdownTimer <= 0 && !localCar.isDestroyed) {
-      this.prevLocalPos.x = localCar.pos.x;
-      this.prevLocalPos.y = localCar.pos.y;
-      this.prevLocalPos.z = localCar.pos.z;
+    // Фиксируем позу до шага физики (если машина стоит на отсчёте или уничтожена, prev == curr)
+    this.syncPrevLocalPose(localCar);
 
+    if (this.race.countdownTimer <= 0 && !localCar.isDestroyed) {
       if (!localCar.finished) {
         const phys = stepCarPhysics(localCar, predictControls, this.race.track, dt);
         localCar.ammo.nitro = Math.max(0, localCar.ammo.nitro);
@@ -831,9 +908,10 @@ export class OnlineRaceController {
    * Мгновенная серверная сверка (Server Reconciliation) локальной машины при приходе нового снапшота:
    * - применяет авторитетные дискретные поля (hp, lap, rank, ammo, finished, isDestroyed);
    * - отбрасывает подтверждённые кадры pendingInputs <= lastInputSeq и перепроигрывает оставшиеся;
-   * - мягко подтягивает локальную позицию при расхождении >= 3.5 ед. без микро-дёрганья и рывков.
+   * - мягко подтягивает локальную позицию при расхождении >= 7.5 ед. (откалибровано под пинг 80–150 мс).
    */
   private reconcileLocalCar(snapshot: RaceSnapshot): void {
+    this.restoreLocalCarAfterRender();
     this.race.elapsedTime = snapshot.elapsedTime;
     this.race.countdownTimer = snapshot.countdownTimer;
     this.finishGraceTimer = snapshot.finishGraceTimer;
@@ -900,9 +978,7 @@ export class OnlineRaceController {
       });
       localCar.trackSegmentIndex = proj.segmentIndex;
 
-      this.prevLocalPos.x = localCar.pos.x;
-      this.prevLocalPos.y = localCar.pos.y;
-      this.prevLocalPos.z = localCar.pos.z;
+      this.syncPrevLocalPose(localCar);
       return;
     }
 
@@ -991,26 +1067,54 @@ export class OnlineRaceController {
       localCar.nitroTimer = rc.nitroTimer;
       localCar.trackSegmentIndex = rc.trackSegmentIndex;
       localCar.crestCooldown = rc.crestCooldown;
+      this.syncPrevLocalPose(localCar);
     } else if (
       errDist >= RECONCILE_SOFT_DIST ||
       Math.abs(errAngle) > RECONCILE_SOFT_ANGLE ||
       Math.abs(errZ) > RECONCILE_SOFT_Z
     ) {
-      // Мягкая подтяжка (коэффициент 0.28) устраняет дрейф и последствия таранов за ~100 мс без рывков
-      const k = RECONCILE_BLEND_FACTOR;
-      localCar.pos.x += errX * k;
-      localCar.pos.y += errY * k;
+      // Мягкая подтяжка под пинг 80–150 мс: базовый коэффициент 0.16, плавный рост до 0.28 при errDist > 35
+      let k = RECONCILE_BLEND_FACTOR;
+      if (errDist > RECONCILE_BLEND_RAMP_START) {
+        const rampT = Math.min(
+          1,
+          (errDist - RECONCILE_BLEND_RAMP_START) /
+            (RECONCILE_BLEND_RAMP_END - RECONCILE_BLEND_RAMP_START),
+        );
+        k = lerp(RECONCILE_BLEND_FACTOR, RECONCILE_BLEND_MAX_FACTOR, rampT);
+      }
+
+      const deltaX = errX * k;
+      const deltaY = errY * k;
+      const deltaGroundZ = (rc.groundZ - localCar.groundZ) * k;
+      const deltaAngle = errAngle * k;
+      const deltaPitch = (rc.pitch - localCar.pitch) * k;
+      const prevZBefore = localCar.pos.z;
+
+      localCar.pos.x += deltaX;
+      localCar.pos.y += deltaY;
       localCar.vel.x += (rc.vel.x - localCar.vel.x) * k;
       localCar.vel.y += (rc.vel.y - localCar.vel.y) * k;
       localCar.vel.z += (rc.vel.z - localCar.vel.z) * k;
-      localCar.angle = normalizeAngle(localCar.angle + errAngle * k);
-      localCar.pitch += (rc.pitch - localCar.pitch) * k;
-      localCar.groundZ += (rc.groundZ - localCar.groundZ) * k;
+      localCar.angle = normalizeAngle(localCar.angle + deltaAngle);
+      localCar.pitch += deltaPitch;
+      localCar.groundZ += deltaGroundZ;
       localCar.pos.z = Math.max(localCar.groundZ, localCar.pos.z + errZ * k);
       localCar.nitroTimer = rc.nitroTimer;
       localCar.isAirborne = rc.isAirborne;
       if (errDist > 30) {
         localCar.trackSegmentIndex = rc.trackSegmentIndex;
+      }
+
+      // Сдвигаем prevLocalPose на ту же поправку, чтобы субкадровый lerp не давал рывка
+      if (this.hasPrevLocalPose) {
+        const actualDeltaZ = localCar.pos.z - prevZBefore;
+        this.prevLocalPos.x += deltaX;
+        this.prevLocalPos.y += deltaY;
+        this.prevLocalPos.z += actualDeltaZ;
+        this.prevLocalGroundZ += deltaGroundZ;
+        this.prevLocalAngle = normalizeAngle(this.prevLocalAngle + deltaAngle);
+        this.prevLocalPitch += deltaPitch;
       }
     } else if (Math.abs(rc.nitroTimer - localCar.nitroTimer) > 0.12) {
       localCar.nitroTimer = rc.nitroTimer;

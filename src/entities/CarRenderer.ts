@@ -35,13 +35,183 @@ const RACE_WHEEL_SEGMENTS = 8;
 const SHOWCASE_WHEEL_SEGMENTS = 14;
 const CAR_CULL_MARGIN = 95;
 
+// Параметры ленивого спрайт-кэша 3D-машин для гоночного режима ('race')
+const RACE_SPRITE_ANGLE_BINS = 48;
+const RACE_SPRITE_PITCH_ANGLES: readonly [number, number, number] = [-0.22, 0, 0.26];
+const RACE_SPRITE_PITCH_THRESHOLD = 0.10;
+const CAR_SPRITE_SIZE = 96;
+const CAR_SPRITE_ANCHOR_X = 48;
+const CAR_SPRITE_ANCHOR_Y = 56;
+const MAX_CAR_SPRITE_CACHE = 320;
+const TWO_PI = Math.PI * 2;
+const SPRITE_CAMERA: Readonly<Vec2> = { x: 0, y: 0 };
+const SPRITE_VIEWPORT_CENTER: Readonly<Vec2> = {
+  x: CAR_SPRITE_ANCHOR_X,
+  y: CAR_SPRITE_ANCHOR_Y,
+};
+
 let airBladeGlowSprite: HTMLCanvasElement | null = null;
+const carSpriteCache = new Map<string, HTMLCanvasElement>();
 
 /**
- * Сбрасывает модульный offscreen-кэш спрайта свечения Air Blade (при потере/восстановлении Canvas).
+ * Переиспользуемая заглушка Car в начале координат для предрендера 3D-спрайта в offscreen-кэш.
+ */
+const SPRITE_TEMPLATE_CAR: Car = {
+  id: '__sprite__',
+  name: '__sprite__',
+  isPlayer: false,
+  heroId: 'jake',
+  classId: 'dirt_devil',
+  color: 'red',
+  pos: { x: 0, y: 0, z: 0 },
+  vel: { x: 0, y: 0, z: 0 },
+  angle: 0,
+  pitch: 0,
+  groundZ: 0,
+  isAirborne: false,
+  stats: {
+    maxSpeed: 300,
+    acceleration: 300,
+    turnRate: 3,
+    lateralGrip: 4,
+    jumpImpulse: 200,
+    maxHp: 100,
+    mass: 1,
+  },
+  ammo: { missiles: 0, mines: 0, nitro: 0, jumps: 0 },
+  hp: 100,
+  maxHp: 100,
+  nitroTimer: 0,
+  fireCooldown: 0,
+  mineCooldown: 0,
+  invulnerableTimer: 0,
+  respawnTimer: 0,
+  isDestroyed: false,
+  lap: 1,
+  nextCheckpointIndex: 0,
+  raceProgress: 0,
+  rank: 1,
+  finished: false,
+  finishTime: null,
+  moneyCollected: 0,
+  kills: 0,
+};
+
+/**
+ * Сбрасывает модульные offscreen-кэши CarRenderer (свечение Air Blade и спрайт-кэш 3D-машин).
  */
 export function invalidateCarRendererCache(): void {
   airBladeGlowSprite = null;
+  carSpriteCache.clear();
+}
+
+/**
+ * Дискретизирует курс машины в один из 48 ракурсов (шаг 7.5°).
+ */
+function quantizeRaceAngleBin(angle: number): number {
+  const normalized = ((angle % TWO_PI) + TWO_PI) % TWO_PI;
+  return Math.round((normalized / TWO_PI) * RACE_SPRITE_ANGLE_BINS) % RACE_SPRITE_ANGLE_BINS;
+}
+
+/**
+ * Дискретизирует тангаж машины в 3 состояния: спуск (0), ровно (1), подъём/прыжок (2).
+ */
+function quantizeRacePitchBin(pitch: number): 0 | 1 | 2 {
+  if (pitch < -RACE_SPRITE_PITCH_THRESHOLD) {
+    return 0;
+  }
+  if (pitch > RACE_SPRITE_PITCH_THRESHOLD) {
+    return 2;
+  }
+  return 1;
+}
+
+/**
+ * Лениво возвращает предрендеренный 96×96 CPU-спрайт 3D-машины для гоночного режима.
+ * При промахе рендерит модель один раз на offscreen-холст (willReadFrequently: true)
+ * и кэширует с FIFO-лимитом MAX_CAR_SPRITE_CACHE.
+ */
+function getCarRaceSprite(
+  classId: CarClassId,
+  color: CarColorId,
+  angleBin: number,
+  pitchBin: 0 | 1 | 2,
+): HTMLCanvasElement | null {
+  const key = `${classId}|${color}|${angleBin}|${pitchBin}`;
+  const cached = carSpriteCache.get(key);
+  if (cached) {
+    return cached;
+  }
+  if (typeof document === 'undefined') {
+    return null;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CAR_SPRITE_SIZE;
+  canvas.height = CAR_SPRITE_SIZE;
+  const sCtx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!sCtx) {
+    return null;
+  }
+
+  const quantizedAngle = (angleBin / RACE_SPRITE_ANGLE_BINS) * TWO_PI;
+  const quantizedPitch = RACE_SPRITE_PITCH_ANGLES[pitchBin];
+  const palette = CAR_COLOR_PALETTES[color];
+  const bodyColors = BODY_PRISM_COLORS[color];
+
+  SPRITE_TEMPLATE_CAR.classId = classId;
+  SPRITE_TEMPLATE_CAR.color = color;
+  SPRITE_TEMPLATE_CAR.angle = quantizedAngle;
+  SPRITE_TEMPLATE_CAR.pitch = quantizedPitch;
+
+  const spriteTransform: CarTransform = {
+    car: SPRITE_TEMPLATE_CAR,
+    cosA: Math.cos(quantizedAngle),
+    sinA: Math.sin(quantizedAngle),
+    cosP: Math.cos(quantizedPitch),
+    sinP: Math.sin(quantizedPitch),
+    zBase: 0,
+    camera: SPRITE_CAMERA,
+    viewportCenter: SPRITE_VIEWPORT_CENTER,
+    timeSec: 0,
+    wheelSegments: RACE_WHEEL_SEGMENTS,
+    isShowcase: false,
+  };
+
+  sCtx.lineCap = 'round';
+  sCtx.lineJoin = 'round';
+  renderCarBodyMesh(sCtx, classId, spriteTransform, palette, bodyColors);
+
+  // Ограничиваем объём RAM по FIFO (типичная гонка занимает ~120–200 спрайтов)
+  if (carSpriteCache.size >= MAX_CAR_SPRITE_CACHE) {
+    const oldestKey = carSpriteCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      carSpriteCache.delete(oldestKey);
+    }
+  }
+  carSpriteCache.set(key, canvas);
+  return canvas;
+}
+
+/**
+ * Вызывает 3D-рендер выбранного класса машины (используется и для спрайт-кэша, и для showcase).
+ */
+function renderCarBodyMesh(
+  ctx: CanvasRenderingContext2D,
+  classId: CarClassId,
+  transform: CarTransform,
+  palette: CarColorPalette,
+  bodyColors: PrismColors,
+): void {
+  if (classId === 'marauder') {
+    renderMarauder(ctx, transform, palette, bodyColors);
+  } else if (classId === 'battle_trak') {
+    renderBattleTrak(ctx, transform, palette, bodyColors);
+  } else if (classId === 'air_blade') {
+    renderAirBlade(ctx, transform, palette, bodyColors);
+  } else {
+    renderDirtDevil(ctx, transform, palette, bodyColors);
+  }
 }
 
 /**
@@ -2561,9 +2731,9 @@ export function renderCar(
   }
 
   const isShowcase = options?.detail === 'showcase';
-  if (!isShowcase) {
+  const centerScreen = !isShowcase ? worldToIso(car.pos, camera, viewportCenter) : null;
+  if (centerScreen) {
     // Viewport culling в гонке: не проецируем и не рисуем машины далеко за краем экрана
-    const centerScreen = worldToIso(car.pos, camera, viewportCenter);
     if (
       centerScreen.x < -CAR_CULL_MARGIN ||
       centerScreen.x > ctx.canvas.width + CAR_CULL_MARGIN ||
@@ -2617,6 +2787,48 @@ export function renderCar(
   const beamYOffset = car.classId === 'air_blade' ? 4.5 : car.classId === 'marauder' ? 4.8 : 8.5;
   drawHeadlightBeamsOnGround(ctx, transform, beamFrontX, beamYOffset, 34, beamColor);
 
+  // 3. Точная 3D-глубина центра и кормы для корректного порядка пламени нитро и дульных вспышек
+  const centerDepth = depth3D(localToWorld(transform, { x: 0, y: 0, z: 10 }));
+  const rearDepth = depth3D(localToWorld(transform, { x: -26, y: 0, z: 10 }));
+  const flameBehindBody = rearDepth <= centerDepth;
+
+  // Быстрый гоночный путь ('race'): 1 drawImage из ленивого 3D-спрайт-кэша (48×3) без ctx.save/restore
+  if (!isShowcase && centerScreen) {
+    const angleBin = quantizeRaceAngleBin(car.angle);
+    const pitchBin = quantizeRacePitchBin(visualPitch);
+    const sprite = getCarRaceSprite(car.classId, car.color, angleBin, pitchBin);
+
+    if (sprite) {
+      const hasInvulnBlink = car.invulnerableTimer > 0;
+      const prevAlpha = ctx.globalAlpha;
+      if (hasInvulnBlink) {
+        const blinkLow = Math.floor(car.invulnerableTimer * 16) % 2 === 0;
+        ctx.globalAlpha = prevAlpha * (blinkLow ? 0.35 : 0.95);
+      }
+
+      if (flameBehindBody) {
+        renderNitroFlames(ctx, transform);
+      }
+      renderMuzzleFlashes(ctx, transform, true, centerDepth);
+
+      // hoverBob поднимает машину по Z -> в изометрии (ISO_SCALE_Z = 1) сдвигает Y вверх на hoverBob
+      const drawX = Math.round(centerScreen.x - CAR_SPRITE_ANCHOR_X);
+      const drawY = Math.round(centerScreen.y - hoverBob - CAR_SPRITE_ANCHOR_Y);
+      ctx.drawImage(sprite, drawX, drawY);
+
+      if (!flameBehindBody) {
+        renderNitroFlames(ctx, transform);
+      }
+      renderMuzzleFlashes(ctx, transform, false, centerDepth);
+
+      if (hasInvulnBlink) {
+        ctx.globalAlpha = prevAlpha;
+      }
+      return;
+    }
+  }
+
+  // Полный векторный 3D-рендер для шоурума ('showcase') и fallback без DOM
   ctx.save();
   // Выставляем round один раз на всю машину, чтобы drawLocalTube не делал лишние save/restore
   ctx.lineCap = 'round';
@@ -2626,26 +2838,13 @@ export function renderCar(
     ctx.globalAlpha = blinkLow ? 0.35 : 0.95;
   }
 
-  // 3. Точная 3D-глубина центра и кормы для корректного порядка пламени нитро и дульных вспышек
-  const centerDepth = depth3D(localToWorld(transform, { x: 0, y: 0, z: 10 }));
-  const rearDepth = depth3D(localToWorld(transform, { x: -26, y: 0, z: 10 }));
-  const flameBehindBody = rearDepth <= centerDepth;
-
   if (flameBehindBody) {
     renderNitroFlames(ctx, transform);
   }
   renderMuzzleFlashes(ctx, transform, true, centerDepth);
 
   // 4. Высокодетализированный 3D-силуэт выбранного класса
-  if (car.classId === 'marauder') {
-    renderMarauder(ctx, transform, palette, bodyColors);
-  } else if (car.classId === 'battle_trak') {
-    renderBattleTrak(ctx, transform, palette, bodyColors);
-  } else if (car.classId === 'air_blade') {
-    renderAirBlade(ctx, transform, palette, bodyColors);
-  } else {
-    renderDirtDevil(ctx, transform, palette, bodyColors);
-  }
+  renderCarBodyMesh(ctx, car.classId, transform, palette, bodyColors);
 
   if (!flameBehindBody) {
     renderNitroFlames(ctx, transform);

@@ -51,7 +51,8 @@
 │   ├── task-25-fps-render-and-particle-optimization-done.md # DONE (оптимизация FPS: жёсткий лимит 140 частиц O(1), без shadowBlur, батчинг без фрагментации, frustum culling трассы и лёгкий фон/миникарта)
 │   ├── task-25b-online-smoothness-and-graphics-hotfix-done.md # DONE (хотфикс: удаление ctx.clip() с тени моста, безопасный culling опор, render-кадровая интерполяция онлайна и стабильный джиттер-буфер)
 │   ├── task-25c-gpu-crash-fix-and-online-prediction-done.md # DONE (CPU-растеризатор willReadFrequently на главном холсте, удаление ctx.clip в Гараже, упрощение тени моста + Client-Side Prediction 0 мс в онлайне)
-│   ├── task-25d-unify-cpu-offscreen-canvases.md    # TODO (перевод всех 9 offscreen-холстов на willReadFrequently: true для устранения GPU->CPU readback и contextlost, уборка box-shadow и inline favicon)
+│   ├── task-25d-unify-cpu-offscreen-canvases-done.md # DONE (перевод всех 9 offscreen-холстов на willReadFrequently: true, устранение GPU contextlost и белого экрана, inline favicon)
+│   ├── task-25e-car-sprite-cache-and-smooth-gameloop.md # TODO (спрайт-кэш 3D-машин в гонке 877->4 draw calls, VSync-снаппинг + субкадровая интерполяция alpha в GameLoop/main, калибровка reconciliation под пинг 110 мс и FPS-индикатор F3)
 │   ├── task-26-camera-stability-and-shake-cleanup.md # TODO (стабилизация камеры: полный запрет смещения по Z, плавный 2D-lerp и screenShake только на сильных боевых событиях/ударах)
 │   └── task-27-relief-smoothing-and-straight-ramps.md # TODO (пологий плавный рельеф на 5–6+ сегментов, мягкие кочки без подброса в воздух и 1–2 крупных трамплина строго на прямых)
 ├── public/

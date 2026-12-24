@@ -113,12 +113,114 @@ const GO_BANNER_DURATION = 0.75;
 const FINISH_DELAY_SEC = 1.0;
 const FINISH_SLOWMO_SCALE = 0.35;
 const TRACK_TOAST_DURATION_SEC = 2.4;
+const INTERP_TELEPORT_DIST_SQ = 160 * 160;
 
 // Параметры self-healing восстановления Canvas 2D при потере GPU-контекста
 const CONTEXT_LOST_RECREATE_DELAY_MS = 450;
 const CANVAS_RECREATE_COOLDOWN_MS = 3000;
 const CANVAS_MAX_RECREATE_ATTEMPTS = 5;
 const CANVAS_HEALTHY_RESET_MS = 10000;
+
+interface CarVisualSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  groundZ: number;
+  angle: number;
+  pitch: number;
+}
+
+/**
+ * Приводит разность углов к кратчайшей дуге в диапазоне [-PI, PI].
+ */
+function normalizeAngleDelta(delta: number): number {
+  let result = delta;
+  while (result > Math.PI) {
+    result -= Math.PI * 2;
+  }
+  while (result < -Math.PI) {
+    result += Math.PI * 2;
+  }
+  return result;
+}
+
+/**
+ * Копирует визуальные координаты машин в переиспользуемую Map без лишних аллокаций.
+ */
+function captureCarVisuals(cars: readonly Car[], target: Map<string, CarVisualSnapshot>): void {
+  for (let i = 0; i < cars.length; i += 1) {
+    const car = cars[i];
+    const existing = target.get(car.id);
+    if (existing) {
+      existing.x = car.pos.x;
+      existing.y = car.pos.y;
+      existing.z = car.pos.z;
+      existing.groundZ = car.groundZ;
+      existing.angle = car.angle;
+      existing.pitch = car.pitch;
+    } else {
+      target.set(car.id, {
+        x: car.pos.x,
+        y: car.pos.y,
+        z: car.pos.z,
+        groundZ: car.groundZ,
+        angle: car.angle,
+        pitch: car.pitch,
+      });
+    }
+  }
+}
+
+/**
+ * Восстанавливает точные физические координаты машин из снимка после субкадрового рендера.
+ */
+function restoreCarVisuals(cars: readonly Car[], saved: Map<string, CarVisualSnapshot>): void {
+  for (let i = 0; i < cars.length; i += 1) {
+    const car = cars[i];
+    const snap = saved.get(car.id);
+    if (!snap) {
+      continue;
+    }
+    car.pos.x = snap.x;
+    car.pos.y = snap.y;
+    car.pos.z = snap.z;
+    car.groundZ = snap.groundZ;
+    car.angle = snap.angle;
+    car.pitch = snap.pitch;
+  }
+}
+
+/**
+ * Рисует компактный полупрозрачный диагностический бейдж FPS / ms в правом нижнем углу (F3).
+ */
+function renderFpsOverlay(
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  canvasHeight: number,
+  fps: number,
+  frameWorkMs: number,
+): void {
+  const label = `FPS: ${fps} | ${frameWorkMs.toFixed(1)}ms`;
+  const boxW = 132;
+  const boxH = 20;
+  // Размещаем чуть выше кнопки Mute в правом нижнем углу HUD, чтобы не перекрывать клики по ней
+  const boxX = canvasWidth - boxW - 14;
+  const boxY = canvasHeight - 56;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(10, 12, 18, 0.72)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.fillRect(boxX, boxY, boxW, boxH);
+  ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+
+  ctx.font = 'bold 11px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = fps >= 55 ? '#86efac' : fps >= 40 ? '#fde047' : '#fca5a5';
+  ctx.fillText(label, boxX + boxW * 0.5, boxY + boxH * 0.5 + 0.5);
+  ctx.restore();
+}
 
 /**
  * Нейтральное управление для плавного выката машины игрока после пересечения финишной черты.
@@ -405,6 +507,40 @@ function bootstrap(): void {
   let goBannerTimer = 0;
   let lastCountdownDigit = 0;
   let trackToast: TrackToastState | null = null;
+
+  // Субкадровая интерполяция позиций машин и камеры по alpha из GameLoop (без аллокаций на кадр)
+  const prevCarVisuals = new Map<string, CarVisualSnapshot>();
+  const savedCarVisuals = new Map<string, CarVisualSnapshot>();
+  const prevCameraPos: Vec2 = { x: 0, y: 0 };
+  let prevCameraZ = 0;
+  let hasPrevRaceVisuals = false;
+  let currentRenderAlpha = 1;
+
+  // Диагностический счётчик FPS / времени кадра (переключается по F3, по умолчанию выключен)
+  let fpsOverlayEnabled = false;
+  let lastRenderFrameMs = 0;
+  let emaFrameIntervalMs = 1000 / 60;
+  let emaFrameWorkMs = 4.0;
+  let pendingUpdateWorkMs = 0;
+
+  window.addEventListener('keydown', (event: KeyboardEvent) => {
+    if (event.code === 'F3' && !event.repeat && !nicknameModal.isOpen()) {
+      event.preventDefault();
+      fpsOverlayEnabled = !fpsOverlayEnabled;
+    }
+  });
+
+  const syncPrevCameraVisuals = (race: RaceSessionState): void => {
+    prevCameraPos.x = race.cameraPos.x;
+    prevCameraPos.y = race.cameraPos.y;
+    prevCameraZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
+    hasPrevRaceVisuals = true;
+  };
+
+  const syncPrevRaceVisuals = (race: RaceSessionState): void => {
+    syncPrevCameraVisuals(race);
+    captureCarVisuals(race.cars, prevCarVisuals);
+  };
 
   audio.setOnTrackChange((title) => {
     if (state.screen === 'Race') {
@@ -844,6 +980,9 @@ function bootstrap(): void {
 
         onlineRaceController = controller;
         gameState.race = controller.race;
+        prevCarVisuals.clear();
+        savedCarVisuals.clear();
+        syncPrevCameraVisuals(controller.race);
         trackRenderer = new TrackRenderer(controller.race.track, controller.planet.theme);
         hudRenderer = new RaceHudRenderer(controller.race.track);
 
@@ -859,6 +998,9 @@ function bootstrap(): void {
       const track = championship.createTrackForNextRace(gameState.profile);
       const race = createRaceSession(gameState.profile, track, planet.botSkill);
       gameState.race = race;
+      prevCarVisuals.clear();
+      savedCarVisuals.clear();
+      syncPrevRaceVisuals(race);
       trackRenderer = new TrackRenderer(race.track, planet.theme);
       hudRenderer = new RaceHudRenderer(race.track);
       botAI = new BotAIController({
@@ -882,6 +1024,9 @@ function bootstrap(): void {
       onlineRaceController = null;
       onlineLeavePromptOpen = false;
       trackToast = null;
+      prevCarVisuals.clear();
+      savedCarVisuals.clear();
+      hasPrevRaceVisuals = false;
       audio.stopVoice();
       audio.stopEngine();
       audio.setPaused(false);
@@ -941,6 +1086,7 @@ function bootstrap(): void {
           }
         }
 
+        syncPrevCameraVisuals(race);
         onlineRaceController.update(dt, onlineLeavePromptOpen);
         // Следим камерой за локально предсказанной машиной на 60 Гц без двойной сетевой задержки
         updateCamera(race, onlineRaceController.getLocalCar(), dt);
@@ -953,8 +1099,12 @@ function bootstrap(): void {
       }
 
       if (race.isPaused || race.results !== null) {
+        syncPrevRaceVisuals(race);
         return;
       }
+
+      // Фиксируем предыдущее состояние камеры и всех машин до шага физики для субкадровой интерполяции
+      syncPrevRaceVisuals(race);
 
       if (input.wasJustPressed('KeyN')) {
         audio.unlock();
@@ -1282,63 +1432,122 @@ function bootstrap(): void {
         return;
       }
 
-      // В онлайн-режиме интерполируем 3 соперников, снаряды и пикапы 1 раз на каждый render-кадр
-      // (локальная машина и камера уже обновлены в реальном времени через Client-Side Prediction)
-      if (onlineRaceController !== null) {
-        onlineRaceController.interpolateForRender(performance.now());
+      const alpha = Number.isFinite(currentRenderAlpha)
+        ? Math.max(0, Math.min(1, currentRenderAlpha))
+        : 1;
+      const onlineCtrl = onlineRaceController;
+
+      // Сохраняем точные физические координаты камеры (и машин в одиночном режиме) до субкадровой подстановки
+      const savedCamX = race.cameraPos.x;
+      const savedCamY = race.cameraPos.y;
+      const savedCamZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
+
+      if (onlineCtrl !== null) {
+        // В онлайн-режиме интерполируем 3 соперников по серверному времени и локальную машину по alpha
+        onlineCtrl.interpolateForRender(performance.now(), alpha);
+      } else {
+        captureCarVisuals(race.cars, savedCarVisuals);
       }
 
-      const shakeX = race.screenShake > 0
-        ? (Math.random() - 0.5) * 2 * race.screenShake
-        : 0;
-      const shakeY = race.screenShake > 0
-        ? (Math.random() - 0.5) * 2 * race.screenShake
-        : 0;
+      // Временно подставляем интерполированные позиции камеры и машин на время отрисовки кадра
+      if (hasPrevRaceVisuals) {
+        const camDx = savedCamX - prevCameraPos.x;
+        const camDy = savedCamY - prevCameraPos.y;
+        if (camDx * camDx + camDy * camDy <= INTERP_TELEPORT_DIST_SQ) {
+          race.cameraPos.x = prevCameraPos.x + camDx * alpha;
+          race.cameraPos.y = prevCameraPos.y + camDy * alpha;
+          race.cameraZ = prevCameraZ + (savedCamZ - prevCameraZ) * alpha;
+        }
 
-      const cameraZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
-      const renderCenter: Vec2 = {
-        x: viewportCenter.x + shakeX,
-        y: viewportCenter.y + cameraZ + shakeY,
-      };
-
-      trackRenderer.render(
-        context,
-        race.cameraPos,
-        renderCenter,
-        race.elapsedTime,
-        race.cars,
-        renderCar,
-        {
-          renderGroundLayer: (c, cam, center, minZ, maxZ) =>
-            renderGroundSkids(c, race.particles, cam, center, minZ, maxZ),
-          pickups: race.pickups,
-          renderPickupFn: renderPickup,
-          projectiles: race.projectiles,
-          renderProjectileFn: renderProjectile,
-          particles: race.particles,
-          renderAirParticlesFn: renderAirParticles,
-        },
-      );
-
-      hudRenderer.render(
-        context,
-        race,
-        CANVAS_WIDTH,
-        CANVAS_HEIGHT,
-        renderCenter,
-        onlineRaceController ? onlineRaceController.getGoBannerTimer() : goBannerTimer,
-        audio.isMuted(),
-        trackToast,
-        onlineRaceController
-          ? {
-              isOnline: true,
-              pingMs: wsClient.getPingMs(),
-              localFinished: onlineRaceController.getLocalCar().finished,
-              finishGraceTimer: onlineRaceController.getFinishGraceTimer(),
-              leavePromptOpen: onlineLeavePromptOpen,
+        if (onlineCtrl === null) {
+          for (let i = 0; i < race.cars.length; i += 1) {
+            const car = race.cars[i];
+            if (car.isDestroyed) {
+              continue;
             }
-          : undefined,
-      );
+            const prev = prevCarVisuals.get(car.id);
+            if (!prev) {
+              continue;
+            }
+            const dx = car.pos.x - prev.x;
+            const dy = car.pos.y - prev.y;
+            // Защита от интерполяции через телепорт при респавне
+            if (dx * dx + dy * dy > INTERP_TELEPORT_DIST_SQ) {
+              continue;
+            }
+            car.pos.x = prev.x + dx * alpha;
+            car.pos.y = prev.y + dy * alpha;
+            car.pos.z = prev.z + (car.pos.z - prev.z) * alpha;
+            car.groundZ = prev.groundZ + (car.groundZ - prev.groundZ) * alpha;
+            car.angle = prev.angle + normalizeAngleDelta(car.angle - prev.angle) * alpha;
+            car.pitch = prev.pitch + (car.pitch - prev.pitch) * alpha;
+          }
+        }
+      }
+
+      try {
+        const shakeX = race.screenShake > 0
+          ? (Math.random() - 0.5) * 2 * race.screenShake
+          : 0;
+        const shakeY = race.screenShake > 0
+          ? (Math.random() - 0.5) * 2 * race.screenShake
+          : 0;
+
+        const cameraZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
+        const renderCenter: Vec2 = {
+          x: viewportCenter.x + shakeX,
+          y: viewportCenter.y + cameraZ + shakeY,
+        };
+
+        trackRenderer.render(
+          context,
+          race.cameraPos,
+          renderCenter,
+          race.elapsedTime,
+          race.cars,
+          renderCar,
+          {
+            renderGroundLayer: (c, cam, center, minZ, maxZ) =>
+              renderGroundSkids(c, race.particles, cam, center, minZ, maxZ),
+            pickups: race.pickups,
+            renderPickupFn: renderPickup,
+            projectiles: race.projectiles,
+            renderProjectileFn: renderProjectile,
+            particles: race.particles,
+            renderAirParticlesFn: renderAirParticles,
+          },
+        );
+
+        hudRenderer.render(
+          context,
+          race,
+          CANVAS_WIDTH,
+          CANVAS_HEIGHT,
+          renderCenter,
+          onlineRaceController ? onlineRaceController.getGoBannerTimer() : goBannerTimer,
+          audio.isMuted(),
+          trackToast,
+          onlineRaceController
+            ? {
+                isOnline: true,
+                pingMs: wsClient.getPingMs(),
+                localFinished: onlineRaceController.getLocalCar().finished,
+                finishGraceTimer: onlineRaceController.getFinishGraceTimer(),
+                leavePromptOpen: onlineLeavePromptOpen,
+              }
+            : undefined,
+        );
+      } finally {
+        // Всегда восстанавливаем точные физические координаты, чтобы симуляция не искажалась
+        race.cameraPos.x = savedCamX;
+        race.cameraPos.y = savedCamY;
+        race.cameraZ = savedCamZ;
+        if (onlineCtrl !== null) {
+          onlineCtrl.restoreLocalCarAfterRender();
+        } else {
+          restoreCarVisuals(race.cars, savedCarVisuals);
+        }
+      }
     },
   });
 
@@ -1481,14 +1690,25 @@ function bootstrap(): void {
 
   const gameLoop = new GameLoop({
     update: (dt) => {
+      const updateStartMs = performance.now();
       if (!nicknameModal.isOpen() && input.wasJustPressed('KeyM')) {
         toggleSoundMute();
       }
       stateMachine.update(dt);
       input.flushJustPressed();
+      pendingUpdateWorkMs += performance.now() - updateStartMs;
     },
-    render: () => {
+    render: (alpha) => {
+      currentRenderAlpha = alpha;
       const nowMs = performance.now();
+      if (lastRenderFrameMs > 0) {
+        const intervalMs = nowMs - lastRenderFrameMs;
+        if (intervalMs >= 1 && intervalMs <= 250) {
+          emaFrameIntervalMs += (intervalMs - emaFrameIntervalMs) * 0.1;
+        }
+      }
+      lastRenderFrameMs = nowMs;
+
       const contextCurrentlyLost =
         simulatedContextLoss ||
         (typeof ctx.isContextLost === 'function' ? ctx.isContextLost() : contextLostFlag);
@@ -1502,6 +1722,7 @@ function bootstrap(): void {
       }
 
       if (contextCurrentlyLost) {
+        pendingUpdateWorkMs = 0;
         healthyRenderSinceMs = null;
         if (contextLostSinceMs === null) {
           contextLostSinceMs = nowMs;
@@ -1539,6 +1760,15 @@ function bootstrap(): void {
         throw err;
       } finally {
         ctx.restore();
+      }
+
+      const workMs = Math.min(100, pendingUpdateWorkMs + (performance.now() - nowMs));
+      pendingUpdateWorkMs = 0;
+      emaFrameWorkMs += (workMs - emaFrameWorkMs) * 0.12;
+
+      if (fpsOverlayEnabled) {
+        const displayFps = Math.max(1, Math.min(999, Math.round(1000 / emaFrameIntervalMs)));
+        renderFpsOverlay(ctx, CANVAS_WIDTH, CANVAS_HEIGHT, displayFps, emaFrameWorkMs);
       }
     },
   });
