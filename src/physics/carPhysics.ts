@@ -16,7 +16,7 @@ export const MINE_CLEARANCE_Z = 14;
 
 const GRAVITY = 640;
 const GROUND_EPSILON = 2.5;
-const GROUND_SNAP_MAX_DROP = 9.0;
+const GROUND_SNAP_MAX_DROP = 14.0;
 const AIR_TURN_FACTOR = 0.28;
 const AIR_DRAG = 0.18;
 const NITRO_ACCEL_MULTIPLIER = 1.45;
@@ -26,20 +26,18 @@ const SPEED_DECAY_RATE = 3.2;
 
 const SLOPE_GRAVITY_FACTOR = 0.32;
 const DOWNHILL_MAX_SPEED_BONUS = 0.10;
-const CREST_COOLDOWN_SEC = 0.35;
-const CREST_MIN_SPEED_RATIO = 0.60;
-const CREST_MIN_BEHIND_SLOPE = 0.10;
-const CREST_MAX_AHEAD_SLOPE = -0.10;
-const CREST_MIN_GEOMETRIC_DROP = 0.24;
 const ROLLER_MIN_SPEED_RATIO = 0.50;
 const CONCAVE_MIN_SLOPE_RISE = 0.035;
 const CONCAVE_SLOPE_RISE_SPAN = 0.08;
 const CONCAVE_DRAG_RATE = 0.55;
 const HARD_LANDING_VZ = 120;
 const BUMP_HIGH_SPEED_RATIO = 0.52;
-const BUMP_HOP_MIN_VZ = 58;
+const BUMP_DRAG_RATE = 0.85;
+const BUMP_GRIP_LOSS_MAX = 0.10;
+const BUMP_VISUAL_HEIGHT_SCALE = 0.45;
+const BUMP_PITCH_SLOPE_SCALE = 0.22;
 const WASHBOARD_MIN_SPEED = 65;
-const WASHBOARD_DRAG_RATE = 1.30;
+const WASHBOARD_DRAG_RATE = 1.05;
 
 const BRAKE_FORCE_MULTIPLIER = 1.65;
 const REVERSE_SPEED_RATIO = 0.42;
@@ -61,24 +59,6 @@ const PITCH_MAX_GROUND = 0.42;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-/**
- * Вычисляет чистый геометрический уклон dZ/dS сегмента осевой линии трассы.
- * Не зависит от шага dt и мелких подруливаний игрока.
- */
-function getTrackSegmentSlope(track: Track, segmentIndex: number): number {
-  const pts = track.centerline;
-  const count = pts.length;
-  if (count < 2) {
-    return 0;
-  }
-  const i0 = ((segmentIndex % count) + count) % count;
-  const i1 = i0 + 1 < count ? i0 + 1 : 0;
-  const p0 = pts[i0];
-  const p1 = pts[i1];
-  const ds = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-  return ds > 1e-4 ? (p1.elevation - p0.elevation) / ds : 0;
 }
 
 /**
@@ -297,7 +277,7 @@ export function stepCarPhysics(
       forwardSpeed *= Math.exp(-effectiveScrubRate * scrubRatio * dt);
     }
 
-    // Гашение скорости на гребёнке («стиральной доске») пропорционально bumpSeverity подвески
+    // Мягкое гашение скорости на гребёнке и кочках пропорционально bumpSeverity подвески (SPRINGS / hoverSmoothness)
     let bumpGripMultiplier = 1;
     if (prevBumpSample !== null) {
       if (prevBumpSample.zone.kind === 'washboard') {
@@ -311,12 +291,17 @@ export function stepCarPhysics(
           );
           events.washboardIntensity = clamp(washSpeedRatio * bumpSeverity, 0, 1);
         }
-      } else if (
-        currentPlanarSpeed >= car.stats.maxSpeed * BUMP_HIGH_SPEED_RATIO &&
-        bumpSeverity > 0.05
-      ) {
-        // Кратковременная потеря части бокового сцепления на кочке/яме при высокой скорости
-        bumpGripMultiplier = 1 - 0.35 * bumpSeverity;
+      } else {
+        // Кочка или яма: только мягкая потеря скорости (без подброса в воздух), гасимая прокачкой SPRINGS
+        if (currentPlanarSpeed > WASHBOARD_MIN_SPEED && bumpSeverity > 0.02) {
+          forwardSpeed *= Math.exp(-BUMP_DRAG_RATE * bumpSeverity * dt);
+        }
+        if (
+          currentPlanarSpeed >= car.stats.maxSpeed * BUMP_HIGH_SPEED_RATIO &&
+          bumpSeverity > 0.05
+        ) {
+          bumpGripMultiplier = 1 - BUMP_GRIP_LOSS_MAX * bumpSeverity;
+        }
       }
     }
 
@@ -419,8 +404,9 @@ export function stepCarPhysics(
       surfaceZ = Math.max(baseGroundZ, rampSurfaceZ);
     }
   } else if (bumpSample !== null) {
-    // Воздушная подушка (hoverSmoothness = 1.0 у Air Blade) сглаживает локальные бугры/ямы/гребёнку
-    surfaceZ = baseGroundZ + bumpSample.heightOffset * (1 - hoverSmooth);
+    // Воздушная подушка (hoverSmoothness = 1.0 у Air Blade) полностью сглаживает локальные неровности;
+    // для обычных машин амплитуда визуального смещения смягчена (0.45×)
+    surfaceZ = baseGroundZ + bumpSample.heightOffset * BUMP_VISUAL_HEIGHT_SCALE * (1 - hoverSmooth);
   }
 
   car.groundZ = surfaceZ;
@@ -463,65 +449,10 @@ export function stepCarPhysics(
       }
     }
   } else if (!wasAirborne && !car.isAirborne && !events.jumped) {
-    // 8a. Короткий подброс на одиночном бугре (bump) или выходе из ямы (dip) на высокой скорости
+    // Кочки, пологие горки и вершины мостов Figure-8 не подбрасывают машину в воздух —
+    // в воздух машину поднимают только крупные трамплины и активный прыжок JUMP.
+    // На выраженных вогнутых перегибах применяется лишь мягкое демпфирование скорости от SPRINGS.
     if (
-      bumpSample !== null &&
-      (bumpSample.zone.kind === 'bump' || bumpSample.zone.kind === 'dip') &&
-      planarSpeed >= car.stats.maxSpeed * BUMP_HIGH_SPEED_RATIO &&
-      bumpSeverity > 0.05
-    ) {
-      const inLaunchWindow =
-        bumpSample.zone.kind === 'bump'
-          ? bumpSample.progress >= 0.45 && bumpSample.progress <= 0.75
-          : bumpSample.progress >= 0.65 && bumpSample.progress <= 0.92;
-
-      if (inLaunchWindow) {
-        const bumpSpeedRatio = clamp(planarSpeed / Math.max(1, car.stats.maxSpeed), 0, 1.3);
-        const rawImpact = clamp(bumpSpeedRatio * bumpSeverity, 0, 1);
-        const rawHopVz = bumpSample.zone.amplitude * 13.5 * bumpSpeedRatio * bumpSeverity;
-        if (rawHopVz >= BUMP_HOP_MIN_VZ) {
-          car.vel.z = clamp(rawHopVz, 70, 165);
-          car.pos.z = Math.max(car.pos.z, surfaceZ + 2.0);
-          car.isAirborne = true;
-          events.bumpImpact = rawImpact;
-        } else {
-          // Прокачанная подвеска гасит удар без отрыва колёс
-          events.bumpImpact = rawImpact * 0.45;
-        }
-      }
-    }
-
-    // 8b. Естественный вылет с гребня-нырка (crest_drop) по чисто геометрическому перелому
-    // между сегментами seg - 1 (подъём) и seg + 1 (нырок вниз), без шумного деления на dt
-    if (
-      !car.isAirborne &&
-      (car.crestCooldown ?? 0) <= 0 &&
-      planarSpeed > car.stats.maxSpeed * CREST_MIN_SPEED_RATIO &&
-      currHeadingAlign > 0.45
-    ) {
-      const slopeBehind = getTrackSegmentSlope(track, projection.segmentIndex - 1);
-      const slopeAhead = getTrackSegmentSlope(track, projection.segmentIndex + 1);
-      const geometricCrestDrop = slopeBehind - slopeAhead;
-
-      if (
-        slopeBehind > CREST_MIN_BEHIND_SLOPE &&
-        slopeAhead < CREST_MAX_AHEAD_SLOPE &&
-        geometricCrestDrop > CREST_MIN_GEOMETRIC_DROP &&
-        projection.groundSlope < slopeBehind * 0.65
-      ) {
-        const launchClimbSlope = Math.max(prevDirectionalSlope, slopeBehind * currHeadingAlign);
-        const launchVerticalVel = planarSpeed * launchClimbSlope;
-        car.vel.z = clamp(launchVerticalVel * 1.45, 130, 245);
-        car.pos.z = Math.max(car.pos.z, surfaceZ + GROUND_EPSILON + 1.0);
-        car.isAirborne = true;
-        car.crestCooldown = CREST_COOLDOWN_SEC;
-        events.crestLaunch = true;
-      }
-    }
-
-    // 8c. Мягкое демпфирование скорости на выраженных вогнутых перегибах (без деления на dt и спама bumpImpact)
-    if (
-      !car.isAirborne &&
       planarSpeed > car.stats.maxSpeed * ROLLER_MIN_SPEED_RATIO &&
       bumpSeverity > 0.02 &&
       currHeadingAlign > 0.35
@@ -596,11 +527,11 @@ export function stepCarPhysics(
       bumpSample.zone.kind === 'washboard' &&
       planarSpeed > WASHBOARD_MIN_SPEED
         ? Math.sin(bumpSample.progress * Math.PI * Math.max(1, bumpSample.zone.cycles) * 2) *
-          0.05 *
+          0.025 *
           bumpSeverity
         : 0;
     targetPitch = clamp(
-      Math.atan(currDirectionalSlope + localBumpSlope * 0.45) + washboardVibration,
+      Math.atan(currDirectionalSlope + localBumpSlope * BUMP_PITCH_SLOPE_SCALE) + washboardVibration,
       PITCH_MIN_GROUND,
       PITCH_MAX_GROUND,
     );

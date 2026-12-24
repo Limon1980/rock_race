@@ -90,7 +90,7 @@ const VIEWPORT_MARGIN = 150;
 const SEGMENT_CULL_MARGIN = 175;
 const SEGMENT_CULL_TOP_MARGIN = 260;
 const ENTITY_CULL_MARGIN = 64;
-const CREASE_SLOPE_DELTA = 0.065;
+const CREASE_SLOPE_DELTA = 0.14;
 const OVERPASS_SHADOW_SHIFT_X = 18;
 const OVERPASS_SHADOW_SHIFT_Y = 12;
 const MAX_OVERPASS_SHADOW_QUADS = 12;
@@ -481,33 +481,33 @@ export class TrackRenderer {
     }
     this.pillarFloorZ = minElev - PILLAR_FLOOR_OFFSET;
 
-    // 5 контрастных уровней яркости асфальта (0.62× .. 1.35×) и верхней грани бортов
+    // 5 мягких уровней яркости асфальта (0.84× .. 1.16×) и верхней грани бортов (0.88× .. 1.12×)
     this.asphaltByShade = [
       [
-        shadeHexColor(this.theme.asphaltEven, 0.62, -6),
-        shadeHexColor(this.theme.asphaltOdd, 0.62, -6),
+        shadeHexColor(this.theme.asphaltEven, 0.84, -3),
+        shadeHexColor(this.theme.asphaltOdd, 0.84, -3),
       ],
       [
-        shadeHexColor(this.theme.asphaltEven, 0.82, -2),
-        shadeHexColor(this.theme.asphaltOdd, 0.82, -2),
+        shadeHexColor(this.theme.asphaltEven, 0.92, -1),
+        shadeHexColor(this.theme.asphaltOdd, 0.92, -1),
       ],
       [this.theme.asphaltEven, this.theme.asphaltOdd],
       [
-        shadeHexColor(this.theme.asphaltEven, 1.18, 7),
-        shadeHexColor(this.theme.asphaltOdd, 1.18, 7),
+        shadeHexColor(this.theme.asphaltEven, 1.08, 3),
+        shadeHexColor(this.theme.asphaltOdd, 1.08, 3),
       ],
       [
-        shadeHexColor(this.theme.asphaltEven, 1.35, 16),
-        shadeHexColor(this.theme.asphaltOdd, 1.35, 16),
+        shadeHexColor(this.theme.asphaltEven, 1.16, 7),
+        shadeHexColor(this.theme.asphaltOdd, 1.16, 7),
       ],
     ];
 
     this.barrierTopByShade = [
-      shadeHexColor(this.theme.barrierTop, 0.72, -6),
-      shadeHexColor(this.theme.barrierTop, 0.88, -2),
+      shadeHexColor(this.theme.barrierTop, 0.88, -3),
+      shadeHexColor(this.theme.barrierTop, 0.94, -1),
       this.theme.barrierTop,
+      shadeHexColor(this.theme.barrierTop, 1.06, 3),
       shadeHexColor(this.theme.barrierTop, 1.12, 6),
-      shadeHexColor(this.theme.barrierTop, 1.24, 14),
     ];
 
     this.deckNearFill = shadeHexColor(this.theme.deckSideFill, 1.18, 8);
@@ -594,15 +594,15 @@ export class TrackRenderer {
       const lightDot = unx * LIGHT_DIR_X + uny * LIGHT_DIR_Y + unz * LIGHT_DIR_Z;
       const normalDelta = lightDot - flatDot;
 
-      // Комбинируем реальное 3D-освещение с продольным уклоном, чтобы подъём/спуск читались на любом курсе
+      // Комбинируем реальное 3D-освещение с продольным уклоном (откалибровано под пологие склоны и мосты Figure-8)
       const shadeSignal = slope * 1.15 + normalDelta * 0.45;
-      if (shadeSignal <= -0.19) {
+      if (shadeSignal <= -0.1) {
         this.segmentShadeBuckets[i] = 0;
-      } else if (shadeSignal <= -0.045) {
+      } else if (shadeSignal <= -0.035) {
         this.segmentShadeBuckets[i] = 1;
-      } else if (shadeSignal < 0.045) {
+      } else if (shadeSignal < 0.035) {
         this.segmentShadeBuckets[i] = 2;
-      } else if (shadeSignal < 0.19) {
+      } else if (shadeSignal < 0.1) {
         this.segmentShadeBuckets[i] = 3;
       } else {
         this.segmentShadeBuckets[i] = 4;
@@ -1865,8 +1865,8 @@ export class TrackRenderer {
           ctx.lineTo(rightX[i], rightY[i]);
         }
       }
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
-      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
     }
 
@@ -1879,8 +1879,8 @@ export class TrackRenderer {
           ctx.lineTo(rightX[i], rightY[i]);
         }
       }
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.48)';
-      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.26)';
+      ctx.lineWidth = 1.8;
       ctx.stroke();
     }
   }

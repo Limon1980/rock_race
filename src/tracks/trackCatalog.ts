@@ -73,22 +73,21 @@ function createChemViRefineryLoop(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'chem3-ramp-1', nodeIndex: 64, lateralOffset: 38, length: 120, width: 92, height: 26, launchBoost: 235 },
-      { id: 'chem3-ramp-2', nodeIndex: 82, lateralOffset: -46, length: 118, width: 88, height: 25, launchBoost: 230 },
-      { id: 'chem3-ramp-3', nodeIndex: 94, lateralOffset: 46, length: 118, width: 88, height: 28, launchBoost: 250 },
+      { id: 'chem3-ramp-1', nodeIndex: 84, lateralOffset: 28, length: 140, width: 118, height: 28, launchBoost: 245 },
     ],
-    bumps: [],
+    bumps: [
+      { id: 'chem3-bump-1', kind: 'washboard', nodeIndex: 118, lateralOffset: 0, length: 110, width: 124, amplitude: 5, cycles: 5 },
+    ],
     elevationFeatures: [
-      { startProgress: 0.10, lengthProgress: 0.25, kind: 'crest_drop', height: 76 },
-      { startProgress: 0.39, lengthProgress: 0.28, kind: 'plateau_hill', height: 82 },
-      { startProgress: 0.71, lengthProgress: 0.20, kind: 'rollers', height: 28, waves: 2 },
+      { startProgress: 0.14, lengthProgress: 0.28, kind: 'plateau_hill', height: 32 },
+      { startProgress: 0.68, lengthProgress: 0.22, kind: 'valley', height: 18 },
     ],
     pickups: [
       { id: 'chem3-money-1', kind: 'money', nodeIndex: 22, lateralOffset: -30 },
       { id: 'chem3-repair-1', kind: 'repair', nodeIndex: 48, lateralOffset: 20 },
-      { id: 'chem3-money-2', kind: 'money', nodeIndex: 64, lateralOffset: -48 },
-      { id: 'chem3-money-3', kind: 'money', nodeIndex: 82, lateralOffset: 52 },
-      { id: 'chem3-money-4', kind: 'money', nodeIndex: 94, lateralOffset: -52 },
+      { id: 'chem3-money-2', kind: 'money', nodeIndex: 64, lateralOffset: -36 },
+      { id: 'chem3-money-3', kind: 'money', nodeIndex: 84, lateralOffset: -48 },
+      { id: 'chem3-money-4', kind: 'money', nodeIndex: 102, lateralOffset: 36 },
       { id: 'chem3-repair-2', kind: 'repair', nodeIndex: 118, lateralOffset: 26 },
       { id: 'chem3-money-5', kind: 'money', nodeIndex: 136, lateralOffset: -28 },
     ],
@@ -104,24 +103,26 @@ function createChemViRefineryLoop(): Track {
  */
 function createChemViFigure8Foundry(): Track {
   const planet = getPlanetById('chem_vi');
-  // 16 узлов -> 224 сегмента сплайна. Правая петля CW + левая петля CCW + мост +90 над (0, 0).
+  // 18 узлов -> 252 сегмента сплайна. Правая петля CW + левая петля CCW + мост +90 над (0, 0).
   const waypoints: ControlWaypoint[] = [
     { x: 1080, y: 0, width: 254, elevation: 0 },     // 0: старт/финиш (вниз, +90°)
-    { x: 1060, y: 340, width: 258, elevation: 0 },   // 1: восточная стартовая прямая
-    { x: 820, y: 620, width: 272, elevation: 0 },    // 2: юго-восточная дуга
-    { x: 400, y: 560, width: 264, elevation: 0 },    // 3: подход к нижнему проезду (трамплин 1 центр)
+    { x: 1080, y: 340, width: 258, elevation: 0 },   // 1: восточная стартовая прямая
+    { x: 820, y: 640, width: 272, elevation: 0 },    // 2: юго-восточная дуга
+    { x: 400, y: 560, width: 264, elevation: 0 },    // 3: подход к нижнему проезду
     { x: 180, y: 180, width: 256, elevation: 0 },    // 4: въезд под мост (SE -> NW)
     { x: -180, y: -180, width: 256, elevation: 0 },  // 5: выезд из-под моста
-    { x: -460, y: -540, width: 268, elevation: 0 },  // 6: вход в северо-западную петлю (CCW)
-    { x: -860, y: -580, width: 274, elevation: 0 },  // 7: северо-западный вираж
-    { x: -1080, y: -220, width: 272, elevation: 0 }, // 8: западная скоростная дуга (трамплин 2 влево)
-    { x: -1020, y: 200, width: 272, elevation: 0 },  // 9: юго-западная дуга
-    { x: -740, y: 470, width: 268, elevation: 0 },   // 10: плавный разворот на подъём к мосту
-    { x: -380, y: 380, width: 256, elevation: 0 },   // 11: подъезд к верхнему мосту (SW -> NE)
-    { x: 0, y: 0, width: 254, elevation: 0 },        // 12: центр верхнего моста (+90 над нижней дорогой)
-    { x: 360, y: -360, width: 256, elevation: 0 },   // 13: съезд с верхнего моста
-    { x: 770, y: -540, width: 262, elevation: 0 },   // 14: северо-восточный вираж
-    { x: 1060, y: -330, width: 254, elevation: 0 },  // 15: плавный выход на стартовую прямую сверху
+    { x: -480, y: -560, width: 264, elevation: 0 },  // 6: вход в северо-западную петлю (CCW)
+    { x: -860, y: -640, width: 266, elevation: 0 },  // 7: северо-западный вираж
+    { x: -1140, y: -360, width: 268, elevation: 0 }, // 8: вход на западную прямую
+    { x: -1140, y: 0, width: 268, elevation: 0 },    // 9: западная скоростная прямая (трамплин 1 влево)
+    { x: -1140, y: 340, width: 268, elevation: 0 },  // 10: выход с западной прямой
+    { x: -940, y: 640, width: 266, elevation: 0 },   // 11: юго-западный вираж
+    { x: -520, y: 620, width: 264, elevation: 0 },   // 12: плавный разворот на подъём к мосту
+    { x: -300, y: 340, width: 256, elevation: 0 },   // 13: подъезд к верхнему мосту (SW -> NE)
+    { x: 0, y: 0, width: 254, elevation: 0 },        // 14: центр верхнего моста (+90 над нижней дорогой)
+    { x: 360, y: -360, width: 256, elevation: 0 },   // 15: съезд с верхнего моста
+    { x: 770, y: -535, width: 256, elevation: 0 },   // 16: северо-восточный вираж
+    { x: 1060, y: -330, width: 254, elevation: 0 },  // 17: плавный выход на стартовую прямую сверху
   ];
 
   return buildCircuitTrack({
@@ -132,23 +133,22 @@ function createChemViFigure8Foundry(): Track {
     gripMultiplier: planet.gripMultiplier,
     totalLaps: 4,
     hasOverpass: true,
-    overpassProgressSpans: [{ startProgress: 0.72, endProgress: 0.83, deckZ: 90 }],
+    overpassProgressSpans: [{ startProgress: 0.74, endProgress: 0.84, deckZ: 90 }],
     waypoints,
     ramps: [
-      { id: 'chem4-ramp-1', nodeIndex: 30, lateralOffset: 0, length: 126, width: 132, height: 28, launchBoost: 245 },
-      { id: 'chem4-ramp-2', nodeIndex: 82, lateralOffset: -44, length: 124, width: 96, height: 27, launchBoost: 240 },
+      { id: 'chem4-ramp-1', nodeIndex: 88, lateralOffset: -30, length: 140, width: 122, height: 28, launchBoost: 245 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.62, lengthProgress: 0.30, kind: 'plateau_hill', height: 90 },
+      { startProgress: 0.65, lengthProgress: 0.28, kind: 'plateau_hill', height: 90 },
     ],
     pickups: [
       { id: 'chem4-money-1', kind: 'money', nodeIndex: 18, lateralOffset: -36 },
       { id: 'chem4-money-2', kind: 'money', nodeIndex: 66, lateralOffset: 34 },
-      { id: 'chem4-repair-1', kind: 'repair', nodeIndex: 82, lateralOffset: 54 },
-      { id: 'chem4-money-3', kind: 'money', nodeIndex: 96, lateralOffset: -32 },
-      { id: 'chem4-repair-2', kind: 'repair', nodeIndex: 138, lateralOffset: 30 },
-      { id: 'chem4-money-4', kind: 'money', nodeIndex: 146, lateralOffset: -34 },
+      { id: 'chem4-repair-1', kind: 'repair', nodeIndex: 88, lateralOffset: 52 },
+      { id: 'chem4-money-3', kind: 'money', nodeIndex: 112, lateralOffset: -32 },
+      { id: 'chem4-repair-2', kind: 'repair', nodeIndex: 158, lateralOffset: 30 },
+      { id: 'chem4-money-4', kind: 'money', nodeIndex: 168, lateralOffset: -34 },
     ],
     propPattern: planet.propPattern,
   });
@@ -197,21 +197,19 @@ function createDraconisMagmaOverpass8(): Track {
     overpassProgressSpans: [{ startProgress: 0.325, endProgress: 0.425, deckZ: 95 }],
     waypoints,
     ramps: [
-      { id: 'drak3-ramp-1', nodeIndex: 28, lateralOffset: 42, length: 122, width: 94, height: 27, launchBoost: 245 },
-      { id: 'drak3-ramp-2', nodeIndex: 96, lateralOffset: 0, length: 128, width: 124, height: 29, launchBoost: 258 },
-      { id: 'drak3-ramp-3', nodeIndex: 138, lateralOffset: -40, length: 120, width: 92, height: 27, launchBoost: 242 },
+      { id: 'drak3-ramp-1', nodeIndex: 129, lateralOffset: -26, length: 138, width: 118, height: 28, launchBoost: 248 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.25, lengthProgress: 0.30, kind: 'plateau_hill', height: 95 },
-      { startProgress: 0.57, lengthProgress: 0.14, kind: 'rollers', height: 22, waves: 2 },
+      { startProgress: 0.24, lengthProgress: 0.31, kind: 'plateau_hill', height: 95 },
+      { startProgress: 0.58, lengthProgress: 0.14, kind: 'rollers', height: 14, waves: 2 },
     ],
     pickups: [
       { id: 'drak3-money-1', kind: 'money', nodeIndex: 20, lateralOffset: -34 },
-      { id: 'drak3-money-2', kind: 'money', nodeIndex: 28, lateralOffset: -52 },
+      { id: 'drak3-money-2', kind: 'money', nodeIndex: 32, lateralOffset: -40 },
       { id: 'drak3-repair-1', kind: 'repair', nodeIndex: 82, lateralOffset: 30 },
       { id: 'drak3-money-3', kind: 'money', nodeIndex: 102, lateralOffset: -30 },
-      { id: 'drak3-repair-2', kind: 'repair', nodeIndex: 138, lateralOffset: 50 },
+      { id: 'drak3-repair-2', kind: 'repair', nodeIndex: 138, lateralOffset: 44 },
       { id: 'drak3-money-4', kind: 'money', nodeIndex: 150, lateralOffset: -26 },
     ],
     propPattern: planet.propPattern,
@@ -253,27 +251,22 @@ function createDraconisCalderaSprint(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'drak4-ramp-1', nodeIndex: 31, lateralOffset: -50, length: 126, width: 100, height: 28, launchBoost: 255 },
-      { id: 'drak4-ramp-2', nodeIndex: 58, lateralOffset: 46, length: 124, width: 96, height: 28, launchBoost: 250 },
-      { id: 'drak4-ramp-3', nodeIndex: 122, lateralOffset: -44, length: 122, width: 94, height: 27, launchBoost: 245 },
-      { id: 'drak4-ramp-4', nodeIndex: 141, lateralOffset: 0, length: 140, width: 146, height: 34, launchBoost: 285 },
+      { id: 'drak4-ramp-1', nodeIndex: 57, lateralOffset: 0, length: 146, width: 146, height: 32, launchBoost: 265 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.09, lengthProgress: 0.24, kind: 'plateau_hill', height: 104 },
-      { startProgress: 0.43, lengthProgress: 0.20, kind: 'crest_drop', height: 92 },
-      { startProgress: 0.64, lengthProgress: 0.15, kind: 'valley', height: 62 },
-      { startProgress: 0.80, lengthProgress: 0.12, kind: 'plateau_hill', height: 70 },
+      { startProgress: 0.10, lengthProgress: 0.23, kind: 'plateau_hill', height: 46 },
+      { startProgress: 0.62, lengthProgress: 0.25, kind: 'crest_drop', height: 38 },
     ],
     pickups: [
-      { id: 'drak4-money-1', kind: 'money', nodeIndex: 31, lateralOffset: 60 },
+      { id: 'drak4-money-1', kind: 'money', nodeIndex: 31, lateralOffset: 44 },
       { id: 'drak4-repair-1', kind: 'repair', nodeIndex: 46, lateralOffset: -36 },
-      { id: 'drak4-money-2', kind: 'money', nodeIndex: 58, lateralOffset: -54 },
+      { id: 'drak4-money-2', kind: 'money', nodeIndex: 63, lateralOffset: 0 },
       { id: 'drak4-money-3', kind: 'money', nodeIndex: 86, lateralOffset: 30 },
       { id: 'drak4-repair-2', kind: 'repair', nodeIndex: 106, lateralOffset: -26 },
-      { id: 'drak4-money-4', kind: 'money', nodeIndex: 122, lateralOffset: 50 },
+      { id: 'drak4-money-4', kind: 'money', nodeIndex: 122, lateralOffset: 42 },
       { id: 'drak4-repair-3', kind: 'repair', nodeIndex: 130, lateralOffset: -30 },
-      { id: 'drak4-money-5', kind: 'money', nodeIndex: 146, lateralOffset: 0 },
+      { id: 'drak4-money-5', kind: 'money', nodeIndex: 144, lateralOffset: 0 },
     ],
     propPattern: planet.propPattern,
   });
@@ -316,22 +309,19 @@ function createNhoGlacierOval(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'nho1-ramp-1', nodeIndex: 42, lateralOffset: 54, length: 128, width: 104, height: 28, launchBoost: 245 },
-      { id: 'nho1-ramp-2', nodeIndex: 92, lateralOffset: -52, length: 128, width: 104, height: 28, launchBoost: 245 },
+      { id: 'nho1-ramp-1', nodeIndex: 6, lateralOffset: 30, length: 138, width: 122, height: 28, launchBoost: 248 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.10, lengthProgress: 0.21, kind: 'rollers', height: 32, waves: 2 },
-      { startProgress: 0.32, lengthProgress: 0.26, kind: 'plateau_hill', height: 94 },
-      { startProgress: 0.59, lengthProgress: 0.15, kind: 'valley', height: 56 },
-      { startProgress: 0.75, lengthProgress: 0.17, kind: 'crest_drop', height: 76 },
+      { startProgress: 0.28, lengthProgress: 0.30, kind: 'plateau_hill', height: 32 },
+      { startProgress: 0.64, lengthProgress: 0.24, kind: 'valley', height: 18 },
     ],
     pickups: [
       { id: 'nho1-money-1', kind: 'money', nodeIndex: 18, lateralOffset: -36 },
-      { id: 'nho1-money-2', kind: 'money', nodeIndex: 42, lateralOffset: -64 },
+      { id: 'nho1-money-2', kind: 'money', nodeIndex: 42, lateralOffset: -44 },
       { id: 'nho1-repair-1', kind: 'repair', nodeIndex: 62, lateralOffset: 30 },
       { id: 'nho1-money-3', kind: 'money', nodeIndex: 78, lateralOffset: -34 },
-      { id: 'nho1-money-4', kind: 'money', nodeIndex: 92, lateralOffset: 62 },
+      { id: 'nho1-money-4', kind: 'money', nodeIndex: 92, lateralOffset: 44 },
       { id: 'nho1-repair-2', kind: 'repair', nodeIndex: 108, lateralOffset: -34 },
     ],
     propPattern: planet.propPattern,
@@ -374,22 +364,18 @@ function createNhoCryoChicane(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'nho2-ramp-1', nodeIndex: 25, lateralOffset: 0, length: 130, width: 130, height: 28, launchBoost: 248 },
-      { id: 'nho2-ramp-2', nodeIndex: 44, lateralOffset: 42, length: 122, width: 96, height: 27, launchBoost: 240 },
-      { id: 'nho2-ramp-3', nodeIndex: 96, lateralOffset: -42, length: 124, width: 96, height: 28, launchBoost: 248 },
+      { id: 'nho2-ramp-1', nodeIndex: 97, lateralOffset: -28, length: 140, width: 118, height: 28, launchBoost: 248 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.10, lengthProgress: 0.25, kind: 'plateau_hill', height: 92 },
-      { startProgress: 0.36, lengthProgress: 0.21, kind: 'rollers', height: 34, waves: 3 },
-      { startProgress: 0.58, lengthProgress: 0.19, kind: 'crest_drop', height: 84 },
-      { startProgress: 0.78, lengthProgress: 0.14, kind: 'valley', height: 54 },
+      { startProgress: 0.12, lengthProgress: 0.28, kind: 'plateau_hill', height: 32 },
+      { startProgress: 0.72, lengthProgress: 0.20, kind: 'valley', height: 18 },
     ],
     pickups: [
       { id: 'nho2-money-1', kind: 'money', nodeIndex: 31, lateralOffset: 0 },
-      { id: 'nho2-money-2', kind: 'money', nodeIndex: 44, lateralOffset: -52 },
+      { id: 'nho2-money-2', kind: 'money', nodeIndex: 44, lateralOffset: -40 },
       { id: 'nho2-repair-1', kind: 'repair', nodeIndex: 68, lateralOffset: 26 },
-      { id: 'nho2-money-3', kind: 'money', nodeIndex: 96, lateralOffset: 54 },
+      { id: 'nho2-money-3', kind: 'money', nodeIndex: 97, lateralOffset: 48 },
       { id: 'nho2-repair-2', kind: 'repair', nodeIndex: 118, lateralOffset: -34 },
       { id: 'nho2-money-4', kind: 'money', nodeIndex: 138, lateralOffset: 26 },
       { id: 'nho2-money-5', kind: 'money', nodeIndex: 150, lateralOffset: -28 },
@@ -431,24 +417,20 @@ function createNhoFrostbiteRidge(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'nho3-ramp-1', nodeIndex: 15, lateralOffset: -46, length: 124, width: 98, height: 28, launchBoost: 248 },
-      { id: 'nho3-ramp-2', nodeIndex: 74, lateralOffset: 46, length: 124, width: 98, height: 28, launchBoost: 248 },
-      { id: 'nho3-ramp-3', nodeIndex: 112, lateralOffset: 0, length: 138, width: 146, height: 31, launchBoost: 265 },
+      { id: 'nho3-ramp-1', nodeIndex: 7, lateralOffset: 0, length: 142, width: 140, height: 30, launchBoost: 255 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.09, lengthProgress: 0.27, kind: 'plateau_hill', height: 98 },
-      { startProgress: 0.37, lengthProgress: 0.19, kind: 'rollers', height: 34, waves: 2 },
-      { startProgress: 0.57, lengthProgress: 0.22, kind: 'crest_drop', height: 84 },
-      { startProgress: 0.80, lengthProgress: 0.13, kind: 'valley', height: 48 },
+      { startProgress: 0.22, lengthProgress: 0.30, kind: 'plateau_hill', height: 46 },
+      { startProgress: 0.56, lengthProgress: 0.26, kind: 'crest_drop', height: 36 },
     ],
     pickups: [
-      { id: 'nho3-money-1', kind: 'money', nodeIndex: 15, lateralOffset: 54 },
+      { id: 'nho3-money-1', kind: 'money', nodeIndex: 18, lateralOffset: 42 },
       { id: 'nho3-repair-1', kind: 'repair', nodeIndex: 36, lateralOffset: -36 },
       { id: 'nho3-money-2', kind: 'money', nodeIndex: 58, lateralOffset: 28 },
-      { id: 'nho3-money-3', kind: 'money', nodeIndex: 74, lateralOffset: -54 },
+      { id: 'nho3-money-3', kind: 'money', nodeIndex: 74, lateralOffset: -42 },
       { id: 'nho3-repair-2', kind: 'repair', nodeIndex: 96, lateralOffset: 36 },
-      { id: 'nho3-money-4', kind: 'money', nodeIndex: 118, lateralOffset: 0 },
+      { id: 'nho3-money-4', kind: 'money', nodeIndex: 116, lateralOffset: 0 },
     ],
     propPattern: planet.propPattern,
   });
@@ -492,19 +474,17 @@ function createNhoGlacierBridge8(): Track {
     overpassProgressSpans: [{ startProgress: 0.28, endProgress: 0.40, deckZ: 90 }],
     waypoints,
     ramps: [
-      { id: 'nho4-ramp-1', nodeIndex: 25, lateralOffset: 48, length: 124, width: 98, height: 27, launchBoost: 245 },
-      { id: 'nho4-ramp-2', nodeIndex: 80, lateralOffset: -48, length: 126, width: 100, height: 28, launchBoost: 248 },
-      { id: 'nho4-ramp-3', nodeIndex: 132, lateralOffset: 0, length: 132, width: 132, height: 29, launchBoost: 255 },
+      { id: 'nho4-ramp-1', nodeIndex: 118, lateralOffset: 30, length: 142, width: 124, height: 29, launchBoost: 255 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.19, lengthProgress: 0.30, kind: 'plateau_hill', height: 90 },
-      { startProgress: 0.55, lengthProgress: 0.18, kind: 'rollers', height: 28, waves: 2 },
+      { startProgress: 0.18, lengthProgress: 0.31, kind: 'plateau_hill', height: 90 },
+      { startProgress: 0.54, lengthProgress: 0.18, kind: 'rollers', height: 14, waves: 2 },
     ],
     pickups: [
-      { id: 'nho4-money-1', kind: 'money', nodeIndex: 28, lateralOffset: -58 },
+      { id: 'nho4-money-1', kind: 'money', nodeIndex: 28, lateralOffset: -46 },
       { id: 'nho4-repair-1', kind: 'repair', nodeIndex: 66, lateralOffset: 36 },
-      { id: 'nho4-money-2', kind: 'money', nodeIndex: 80, lateralOffset: 58 },
+      { id: 'nho4-money-2', kind: 'money', nodeIndex: 80, lateralOffset: 46 },
       { id: 'nho4-money-3', kind: 'money', nodeIndex: 92, lateralOffset: -30 },
       { id: 'nho4-repair-2', kind: 'repair', nodeIndex: 126, lateralOffset: 34 },
       { id: 'nho4-money-4', kind: 'money', nodeIndex: 138, lateralOffset: -36 },
@@ -552,20 +532,17 @@ function createInfernoStarportAlpha(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'inf1-ramp-1', nodeIndex: 32, lateralOffset: -48, length: 124, width: 96, height: 24, launchBoost: 225 },
-      { id: 'inf1-ramp-2', nodeIndex: 44, lateralOffset: 48, length: 132, width: 96, height: 34, launchBoost: 285 },
-      { id: 'inf1-ramp-3', nodeIndex: 109, lateralOffset: 0, length: 140, width: 150, height: 32, launchBoost: 275 },
+      { id: 'inf1-ramp-1', nodeIndex: 32, lateralOffset: -30, length: 144, width: 124, height: 30, launchBoost: 260 },
+      { id: 'inf1-ramp-2', nodeIndex: 108, lateralOffset: 0, length: 144, width: 146, height: 31, launchBoost: 265 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.09, lengthProgress: 0.35, kind: 'plateau_hill', height: 110 },
-      { startProgress: 0.45, lengthProgress: 0.17, kind: 'crest_drop', height: 90 },
-      { startProgress: 0.63, lengthProgress: 0.13, kind: 'rollers', height: 34, waves: 2 },
-      { startProgress: 0.78, lengthProgress: 0.14, kind: 'plateau_hill', height: 74 },
+      { startProgress: 0.42, lengthProgress: 0.25, kind: 'plateau_hill', height: 34 },
+      { startProgress: 0.80, lengthProgress: 0.14, kind: 'valley', height: 18 },
     ],
     pickups: [
-      { id: 'inf1-money-1', kind: 'money', nodeIndex: 32, lateralOffset: 56 },
-      { id: 'inf1-money-2', kind: 'money', nodeIndex: 44, lateralOffset: -56 },
+      { id: 'inf1-money-1', kind: 'money', nodeIndex: 32, lateralOffset: 50 },
+      { id: 'inf1-money-2', kind: 'money', nodeIndex: 44, lateralOffset: -40 },
       { id: 'inf1-repair-1', kind: 'repair', nodeIndex: 66, lateralOffset: 34 },
       { id: 'inf1-money-3', kind: 'money', nodeIndex: 86, lateralOffset: -28 },
       { id: 'inf1-repair-2', kind: 'repair', nodeIndex: 100, lateralOffset: 32 },
@@ -612,24 +589,23 @@ function createInfernoNeonOverdrive(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'inf2-ramp-1', nodeIndex: 52, lateralOffset: 36, length: 118, width: 86, height: 27, launchBoost: 245 },
-      { id: 'inf2-ramp-2', nodeIndex: 104, lateralOffset: -36, length: 118, width: 86, height: 27, launchBoost: 245 },
-      { id: 'inf2-ramp-3', nodeIndex: 126, lateralOffset: 0, length: 136, width: 126, height: 33, launchBoost: 280 },
+      { id: 'inf2-ramp-1', nodeIndex: 150, lateralOffset: 26, length: 138, width: 116, height: 29, launchBoost: 255 },
     ],
-    bumps: [],
+    bumps: [
+      { id: 'inf2-bump-1', kind: 'bump', nodeIndex: 126, lateralOffset: 0, length: 92, width: 126, amplitude: 5 },
+    ],
     elevationFeatures: [
-      { startProgress: 0.09, lengthProgress: 0.22, kind: 'rollers', height: 38, waves: 3 },
-      { startProgress: 0.32, lengthProgress: 0.24, kind: 'crest_drop', height: 100 },
-      { startProgress: 0.59, lengthProgress: 0.28, kind: 'plateau_hill', height: 112 },
+      { startProgress: 0.14, lengthProgress: 0.30, kind: 'plateau_hill', height: 46 },
+      { startProgress: 0.54, lengthProgress: 0.28, kind: 'crest_drop', height: 38 },
     ],
     pickups: [
       { id: 'inf2-money-1', kind: 'money', nodeIndex: 22, lateralOffset: -28 },
       { id: 'inf2-repair-1', kind: 'repair', nodeIndex: 42, lateralOffset: 20 },
-      { id: 'inf2-money-2', kind: 'money', nodeIndex: 52, lateralOffset: -44 },
+      { id: 'inf2-money-2', kind: 'money', nodeIndex: 52, lateralOffset: -34 },
       { id: 'inf2-money-3', kind: 'money', nodeIndex: 82, lateralOffset: 24 },
-      { id: 'inf2-money-4', kind: 'money', nodeIndex: 104, lateralOffset: 46 },
+      { id: 'inf2-money-4', kind: 'money', nodeIndex: 104, lateralOffset: 36 },
       { id: 'inf2-repair-2', kind: 'repair', nodeIndex: 116, lateralOffset: -28 },
-      { id: 'inf2-money-5', kind: 'money', nodeIndex: 132, lateralOffset: 0 },
+      { id: 'inf2-money-5', kind: 'money', nodeIndex: 136, lateralOffset: 0 },
     ],
     propPattern: planet.propPattern,
   });
@@ -643,7 +619,7 @@ function createInfernoNeonOverdrive(): Track {
  */
 function createInfernoOrbitalOverpass8(): Track {
   const planet = getPlanetById('inferno');
-  // 16 узлов -> 224 сегмента сплайна. Пересечение в (0, 0) под 90°: нижний проезд NE->SW, мост NW->SE.
+  // 17 узлов -> 238 сегментов сплайна. Пересечение в (0, 0) под 90°: нижний проезд SW->NE, мост SE->NW.
   const waypoints: ControlWaypoint[] = [
     { x: 1180, y: -80, width: 252, elevation: 0 },   // 0: старт/финиш (вниз, +90°)
     { x: 1180, y: 380, width: 256, elevation: 0 },   // 1: скоростная восточная прямая
@@ -652,15 +628,17 @@ function createInfernoOrbitalOverpass8(): Track {
     { x: 260, y: 260, width: 252, elevation: 0 },    // 4: подъезд к орбитальному мосту (SE -> NW)
     { x: 0, y: 0, width: 250, elevation: 0 },        // 5: центр верхнего моста (+100)
     { x: -240, y: -240, width: 252, elevation: 0 },  // 6: съезд с моста в западную петлю (CCW)
-    { x: -580, y: -640, width: 266, elevation: 0 },  // 7: северо-западный вираж
-    { x: -1080, y: -620, width: 274, elevation: 0 }, // 8: дальняя орбитальная дуга (трамплин 1 влево)
-    { x: -1240, y: -140, width: 270, elevation: 0 }, // 9: западная скоростная дуга (трамплин 2 вправо)
-    { x: -1060, y: 340, width: 268, elevation: 0 },  // 10: юго-западный разворот
-    { x: -660, y: 530, width: 262, elevation: 0 },   // 11: плавный выход к нижнему проезду (SW -> NE)
-    { x: -240, y: 240, width: 252, elevation: 0 },   // 12: вход под орбитальный мост
-    { x: 220, y: -220, width: 252, elevation: 0 },   // 13: выход из-под моста
-    { x: 760, y: -680, width: 266, elevation: 0 },   // 14: северо-восточный вираж (трамплин 3 центр, высокий)
-    { x: 1170, y: -480, width: 252, elevation: 0 },  // 15: плавный выход на финишный спурт сверху
+    { x: -660, y: -660, width: 266, elevation: 0 },  // 7: северо-западный вираж
+    { x: -1020, y: -680, width: 272, elevation: 0 }, // 8: подход к западной прямой
+    { x: -1240, y: -360, width: 272, elevation: 0 }, // 9: вход на западную прямую
+    { x: -1240, y: 0, width: 272, elevation: 0 },    // 10: западная скоростная прямая (трамплин 1 центр)
+    { x: -1240, y: 360, width: 272, elevation: 0 },  // 11: выход с западной прямой
+    { x: -940, y: 640, width: 268, elevation: 0 },   // 12: юго-западный вираж
+    { x: -580, y: 540, width: 262, elevation: 0 },   // 13: плавный выход к нижнему проезду (SW -> NE)
+    { x: -240, y: 240, width: 252, elevation: 0 },   // 14: вход под орбитальный мост
+    { x: 220, y: -220, width: 252, elevation: 0 },   // 15: выход из-под моста
+    { x: 760, y: -680, width: 266, elevation: 0 },   // 16: северо-восточный вираж
+    { x: 1170, y: -480, width: 252, elevation: 0 },  // 17: плавный выход на стартовую прямую сверху
   ];
 
   return buildCircuitTrack({
@@ -671,26 +649,23 @@ function createInfernoOrbitalOverpass8(): Track {
     gripMultiplier: planet.gripMultiplier,
     totalLaps: 4,
     hasOverpass: true,
-    overpassProgressSpans: [{ startProgress: 0.25, endProgress: 0.36, deckZ: 100 }],
+    overpassProgressSpans: [{ startProgress: 0.22, endProgress: 0.33, deckZ: 100 }],
     waypoints,
     ramps: [
-      { id: 'inf3-ramp-1', nodeIndex: 82, lateralOffset: -38, length: 120, width: 92, height: 28, launchBoost: 255 },
-      { id: 'inf3-ramp-2', nodeIndex: 104, lateralOffset: 38, length: 120, width: 92, height: 28, launchBoost: 255 },
-      { id: 'inf3-ramp-3', nodeIndex: 138, lateralOffset: 0, length: 134, width: 132, height: 34, launchBoost: 285 },
+      { id: 'inf3-ramp-1', nodeIndex: 98, lateralOffset: 0, length: 144, width: 144, height: 31, launchBoost: 265 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.19, lengthProgress: 0.29, kind: 'plateau_hill', height: 100 },
-      { startProgress: 0.51, lengthProgress: 0.15, kind: 'rollers', height: 24, waves: 2 },
-      { startProgress: 0.82, lengthProgress: 0.10, kind: 'rollers', height: 22, waves: 2 },
+      { startProgress: 0.13, lengthProgress: 0.30, kind: 'plateau_hill', height: 100 },
+      { startProgress: 0.62, lengthProgress: 0.14, kind: 'rollers', height: 14, waves: 2 },
     ],
     pickups: [
       { id: 'inf3-money-1', kind: 'money', nodeIndex: 18, lateralOffset: 34 },
-      { id: 'inf3-repair-1', kind: 'repair', nodeIndex: 74, lateralOffset: -34 },
-      { id: 'inf3-money-2', kind: 'money', nodeIndex: 82, lateralOffset: -54 },
-      { id: 'inf3-money-3', kind: 'money', nodeIndex: 98, lateralOffset: 32 },
-      { id: 'inf3-repair-2', kind: 'repair', nodeIndex: 108, lateralOffset: -30 },
-      { id: 'inf3-money-4', kind: 'money', nodeIndex: 146, lateralOffset: 0 },
+      { id: 'inf3-repair-1', kind: 'repair', nodeIndex: 76, lateralOffset: -34 },
+      { id: 'inf3-money-2', kind: 'money', nodeIndex: 106, lateralOffset: -44 },
+      { id: 'inf3-money-3', kind: 'money', nodeIndex: 126, lateralOffset: 32 },
+      { id: 'inf3-repair-2', kind: 'repair', nodeIndex: 158, lateralOffset: -30 },
+      { id: 'inf3-money-4', kind: 'money', nodeIndex: 168, lateralOffset: 28 },
     ],
     propPattern: planet.propPattern,
   });
@@ -733,26 +708,23 @@ function createInfernoFinalHorizon(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'inf4-ramp-1', nodeIndex: 14, lateralOffset: 46, length: 124, width: 96, height: 28, launchBoost: 255 },
-      { id: 'inf4-ramp-2', nodeIndex: 45, lateralOffset: -48, length: 126, width: 96, height: 29, launchBoost: 260 },
-      { id: 'inf4-ramp-3', nodeIndex: 74, lateralOffset: 0, length: 144, width: 154, height: 36, launchBoost: 295 },
-      { id: 'inf4-ramp-4', nodeIndex: 144, lateralOffset: 44, length: 122, width: 94, height: 28, launchBoost: 255 },
+      { id: 'inf4-ramp-1', nodeIndex: 47, lateralOffset: -28, length: 142, width: 120, height: 30, launchBoost: 260 },
+      { id: 'inf4-ramp-2', nodeIndex: 150, lateralOffset: 26, length: 140, width: 118, height: 30, launchBoost: 260 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.11, lengthProgress: 0.25, kind: 'plateau_hill', height: 114 },
-      { startProgress: 0.39, lengthProgress: 0.25, kind: 'crest_drop', height: 104 },
-      { startProgress: 0.66, lengthProgress: 0.22, kind: 'rollers', height: 42, waves: 3 },
+      { startProgress: 0.10, lengthProgress: 0.16, kind: 'valley', height: 16 },
+      { startProgress: 0.44, lengthProgress: 0.34, kind: 'plateau_hill', height: 34 },
     ],
     pickups: [
-      { id: 'inf4-money-1', kind: 'money', nodeIndex: 14, lateralOffset: -54 },
+      { id: 'inf4-money-1', kind: 'money', nodeIndex: 14, lateralOffset: -42 },
       { id: 'inf4-repair-1', kind: 'repair', nodeIndex: 32, lateralOffset: 34 },
-      { id: 'inf4-money-2', kind: 'money', nodeIndex: 45, lateralOffset: 56 },
+      { id: 'inf4-money-2', kind: 'money', nodeIndex: 47, lateralOffset: 50 },
       { id: 'inf4-money-3', kind: 'money', nodeIndex: 79, lateralOffset: 0 },
       { id: 'inf4-repair-2', kind: 'repair', nodeIndex: 98, lateralOffset: -20 },
       { id: 'inf4-money-4', kind: 'money', nodeIndex: 118, lateralOffset: 24 },
       { id: 'inf4-repair-3', kind: 'repair', nodeIndex: 132, lateralOffset: -34 },
-      { id: 'inf4-money-5', kind: 'money', nodeIndex: 144, lateralOffset: -56 },
+      { id: 'inf4-money-5', kind: 'money', nodeIndex: 150, lateralOffset: -48 },
     ],
     propPattern: planet.propPattern,
   });
@@ -1183,6 +1155,21 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
             reason: `Трамплин ${ramp.id} слишком близко к зоне перекрёстка моста (${d.toFixed(1)} < ${OVERPASS_SAFE_DIST})`,
           });
         }
+        const cosA = Math.cos(ramp.angle);
+        const sinA = Math.sin(ramp.angle);
+        for (const distAhead of [120, 180, 240]) {
+          const landD = minCrossingDist({
+            x: ramp.pos.x + cosA * distAhead,
+            y: ramp.pos.y + sinA * distAhead,
+          });
+          if (landD < OVERPASS_SAFE_DIST) {
+            issues.push({
+              trackId: track.id,
+              reason: `Зона приземления трамплина ${ramp.id} (+${distAhead}) слишком близко к перекрёстку моста (${landD.toFixed(1)} < ${OVERPASS_SAFE_DIST})`,
+            });
+            break;
+          }
+        }
       }
       for (const pickup of track.pickupSpawns) {
         const d = minCrossingDist(pickup.pos);
@@ -1237,9 +1224,12 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       });
     }
 
-    // Проверка трамплинов (>= 2, вне стартовой зоны, 4 угла, приземление и отсутствие перекрытий)
-    if (track.ramps.length < 2) {
-      issues.push({ trackId: track.id, reason: `Слишком мало трамплинов: ${track.ramps.length}` });
+    // Проверка трамплинов (строго 1..2, на прямых участках, вне стартовой зоны, 4 угла, приземление до 240 ед.)
+    if (track.ramps.length < 1 || track.ramps.length > 2) {
+      issues.push({
+        trackId: track.id,
+        reason: `Некорректное число трамплинов: ${track.ramps.length} (допускается 1..2)`,
+      });
     }
     let hasEarlyRamp = false;
     for (const ramp of track.ramps) {
@@ -1258,16 +1248,22 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       tracksWithEarlyRamp += 1;
     }
 
+    if (diversity.rampMaxStraightTurnDeg > 16) {
+      issues.push({
+        trackId: track.id,
+        reason: `Трамплин расположен не на прямой (rampMaxStraightTurnDeg=${diversity.rampMaxStraightTurnDeg.toFixed(1)}° > 16°)`,
+      });
+    }
     if (diversity.rampMinCornerEdgeMargin < 14) {
       issues.push({
         trackId: track.id,
         reason: `Угол трамплина слишком близко к краю полотна (minCornerMargin=${diversity.rampMinCornerEdgeMargin.toFixed(1)} < 14)`,
       });
     }
-    if (diversity.rampMinLandingEdgeMargin < 22) {
+    if (diversity.rampMinLandingEdgeMargin < 28) {
       issues.push({
         trackId: track.id,
-        reason: `Зона приземления трамплина слишком близко к борту (minLandingMargin=${diversity.rampMinLandingEdgeMargin.toFixed(1)} < 22)`,
+        reason: `Зона приземления трамплина (120..240 ед.) слишком близко к борту (minLandingMargin=${diversity.rampMinLandingEdgeMargin.toFixed(1)} < 28)`,
       });
     }
     if (diversity.overlappingRampPairs > 0) {
@@ -1277,11 +1273,36 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       });
     }
 
-    // Проверка 3D-рельефа elevation (перепад >= 55, макс. |groundSlope| <= 0.48, ровная стартовая зона)
+    // Проверка 3D-рельефа elevation: раздельные пороги для 12 обычных колец и 4 трасс-восьмёрок Figure-8
+    const isNearOverpassSpan = (nodeIdx: number): boolean => {
+      if (!track.overpassSpans) {
+        return false;
+      }
+      for (const span of track.overpassSpans) {
+        if (nodeIdx >= span.startIndex && nodeIdx <= span.endIndex) {
+          return true;
+        }
+        const dStart = Math.min(
+          Math.abs(nodeIdx - span.startIndex),
+          n - Math.abs(nodeIdx - span.startIndex),
+        );
+        const dEnd = Math.min(
+          Math.abs(nodeIdx - span.endIndex),
+          n - Math.abs(nodeIdx - span.endIndex),
+        );
+        if (Math.min(dStart, dEnd) <= 20) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     let minElev = Number.POSITIVE_INFINITY;
     let maxElev = Number.NEGATIVE_INFINITY;
     let maxAbsSlope = 0;
     let maxSlopeNode = 0;
+    let maxOffBridgeSlope = 0;
+    let maxOffBridgeSlopeNode = 0;
     let maxStartZoneElev = 0;
     for (let i = 0; i < n; i += 1) {
       const pt = track.centerline[i];
@@ -1296,6 +1317,10 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
         maxAbsSlope = absSlope;
         maxSlopeNode = i;
       }
+      if (isOverpassTrack && !isNearOverpassSpan(i) && absSlope > maxOffBridgeSlope) {
+        maxOffBridgeSlope = absSlope;
+        maxOffBridgeSlopeNode = i;
+      }
       if (projNode.normalizedProgress <= 0.055 || projNode.normalizedProgress >= 0.945) {
         const absStartElev = Math.abs(pt.elevation);
         if (absStartElev > maxStartZoneElev) {
@@ -1304,17 +1329,38 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       }
     }
     const elevRange = maxElev - minElev;
-    if (elevRange < 55) {
-      issues.push({
-        trackId: track.id,
-        reason: `Слишком плоский 3D-рельеф: maxElevation-minElevation=${elevRange.toFixed(1)} (< 55)`,
-      });
-    }
-    if (maxAbsSlope > 0.48) {
-      issues.push({
-        trackId: track.id,
-        reason: `Слишком крутой уклон полотна в узле ${maxSlopeNode}: |groundSlope|=${maxAbsSlope.toFixed(3)} (> 0.48)`,
-      });
+    if (isOverpassTrack) {
+      if (elevRange < 84 || elevRange > 110) {
+        issues.push({
+          trackId: track.id,
+          reason: `Перепад высот трассы-восьмёрки вне диапазона 84..110 (elevRange=${elevRange.toFixed(1)})`,
+        });
+      }
+      if (maxAbsSlope > 0.26) {
+        issues.push({
+          trackId: track.id,
+          reason: `Слишком крутой уклон заезда на мост в узле ${maxSlopeNode}: |groundSlope|=${maxAbsSlope.toFixed(3)} (> 0.26)`,
+        });
+      }
+      if (maxOffBridgeSlope > 0.18) {
+        issues.push({
+          trackId: track.id,
+          reason: `Слишком крутой внемостовой уклон в узле ${maxOffBridgeSlopeNode}: |groundSlope|=${maxOffBridgeSlope.toFixed(3)} (> 0.18)`,
+        });
+      }
+    } else {
+      if (elevRange < 22 || elevRange > 56) {
+        issues.push({
+          trackId: track.id,
+          reason: `Перепад высот обычной трассы вне диапазона 22..56 (elevRange=${elevRange.toFixed(1)})`,
+        });
+      }
+      if (maxAbsSlope > 0.18) {
+        issues.push({
+          trackId: track.id,
+          reason: `Слишком крутой уклон полотна в узле ${maxSlopeNode}: |groundSlope|=${maxAbsSlope.toFixed(3)} (> 0.18)`,
+        });
+      }
     }
     if (maxStartZoneElev > 2) {
       issues.push({
@@ -1323,13 +1369,13 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       });
     }
 
-    // Проверка, что трамплины не стоят на крутом спуске
+    // Проверка, что трамплины стоят на ровных или почти горизонтальных прямых (|groundSlope| <= 0.08)
     for (const ramp of track.ramps) {
       const rampProj = projectPointOnTrack(ramp.pos, track);
-      if (rampProj.groundSlope < -0.15) {
+      if (Math.abs(rampProj.groundSlope) > 0.08) {
         issues.push({
           trackId: track.id,
-          reason: `Трамплин ${ramp.id} расположен на крутом спуске (groundSlope=${rampProj.groundSlope.toFixed(3)} < -0.15)`,
+          reason: `Трамплин ${ramp.id} расположен на заметном уклоне (|groundSlope|=${Math.abs(rampProj.groundSlope).toFixed(3)} > 0.08)`,
         });
       }
     }
@@ -1429,13 +1475,11 @@ export function validateAllCatalogTracks(): TrackValidationIssue[] {
       continue;
     }
 
-    for (const requiredZone of ['left', 'center', 'right'] as const) {
-      if (!acc.rampZones.has(requiredZone)) {
-        issues.push({
-          trackId: `planet:${planet.id}`,
-          reason: `На планете ${planet.name} отсутствует трамплин зоны "${requiredZone}"`,
-        });
-      }
+    if (acc.rampZones.size < 2) {
+      issues.push({
+        trackId: `planet:${planet.id}`,
+        reason: `На планете ${planet.name} недостаточно разнообразия зон трамплинов (${acc.rampZones.size} < 2)`,
+      });
     }
 
     if (acc.leftTurnTracksCount < 3) {

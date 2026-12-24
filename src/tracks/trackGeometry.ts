@@ -755,11 +755,14 @@ export interface TrackDiversityMetrics {
   rampZones: RampLateralZone[];
   rampMinCornerEdgeMargin: number;
   rampMinLandingEdgeMargin: number;
+  rampMaxStraightTurnDeg: number;
   overlappingRampPairs: number;
 }
 
 const RAMP_LATERAL_ZONE_THRESHOLD = 18;
-const RAMP_LANDING_CHECK_DISTANCE = 120;
+const RAMP_LANDING_CHECK_DISTANCES = [120, 180, 240] as const;
+const RAMP_STRAIGHT_SEGMENTS_BEFORE = 4;
+const RAMP_STRAIGHT_SEGMENTS_AFTER = 10;
 const RAMP_OVERLAP_PADDING = 16;
 
 /**
@@ -826,6 +829,7 @@ export function analyzeTrackDiversityMetrics(track: Track): TrackDiversityMetric
       rampZones: [],
       rampMinCornerEdgeMargin: 0,
       rampMinLandingEdgeMargin: 0,
+      rampMaxStraightTurnDeg: 0,
       overlappingRampPairs: 0,
     };
   }
@@ -881,9 +885,18 @@ export function analyzeTrackDiversityMetrics(track: Track): TrackDiversityMetric
   const rampZones: RampLateralZone[] = [];
   let rampMinCornerEdgeMargin = Number.POSITIVE_INFINITY;
   let rampMinLandingEdgeMargin = Number.POSITIVE_INFINITY;
+  let rampMaxStraightTurnDeg = 0;
 
   for (const ramp of track.ramps) {
     const proj = projectPointOnTrack(ramp.pos, track);
+    const rampSegIdx = proj.segmentIndex;
+    const rampZ = proj.groundZ;
+    const projOptions: TrackProjectionOptions = {
+      hintSegmentIndex: rampSegIdx,
+      currentZ: rampZ,
+      searchWindow: 24,
+    };
+
     const rightNormalX = -proj.tangent.y;
     const rightNormalY = proj.tangent.x;
     const signedOffset =
@@ -896,6 +909,25 @@ export function analyzeTrackDiversityMetrics(track: Track): TrackDiversityMetric
       rampZones.push('right');
     } else {
       rampZones.push('center');
+    }
+
+    // Проверка прямолинейности трассы на окне [-4 .. +10] сегментов вокруг трамплина
+    let rampWindowTurnDeg = 0;
+    for (
+      let offset = -RAMP_STRAIGHT_SEGMENTS_BEFORE;
+      offset < RAMP_STRAIGHT_SEGMENTS_AFTER;
+      offset += 1
+    ) {
+      const idxA = ((rampSegIdx + offset) % n + n) % n;
+      const idxB = (idxA + 1) % n;
+      const tA = segTangents[idxA];
+      const tB = segTangents[idxB];
+      const dot = clamp(tA.x * tB.x + tA.y * tB.y, -1, 1);
+      const cross = tA.x * tB.y - tA.y * tB.x;
+      rampWindowTurnDeg += Math.atan2(Math.abs(cross), dot) * (180 / Math.PI);
+    }
+    if (rampWindowTurnDeg > rampMaxStraightTurnDeg) {
+      rampMaxStraightTurnDeg = rampWindowTurnDeg;
     }
 
     const cosA = Math.cos(ramp.angle);
@@ -912,24 +944,25 @@ export function analyzeTrackDiversityMetrics(track: Track): TrackDiversityMetric
           x: ramp.pos.x + cosA * (sL * halfL) + rightX * (sW * halfW),
           y: ramp.pos.y + sinA * (sL * halfL) + rightY * (sW * halfW),
         };
-        const cornerMargin = projectPointOnTrack(corner, track).distanceToEdge;
+        const cornerMargin = projectPointOnTrack(corner, track, projOptions).distanceToEdge;
         if (cornerMargin < rampMinCornerEdgeMargin) {
           rampMinCornerEdgeMargin = cornerMargin;
         }
       }
     }
 
-    // 3 контрольные точки зоны приземления на расстоянии halfL + 120 впереди по курсу рампы
-    const landingDist = halfL + RAMP_LANDING_CHECK_DISTANCE;
+    // Длинная баллистическая зона приземления вдоль луча ramp.angle: 120, 180 и 240 ед. от центра
     const landingLaterals = [-ramp.width * 0.3, 0, ramp.width * 0.3];
-    for (const lat of landingLaterals) {
-      const landingPt: Vec2 = {
-        x: ramp.pos.x + cosA * landingDist + rightX * lat,
-        y: ramp.pos.y + sinA * landingDist + rightY * lat,
-      };
-      const landingMargin = projectPointOnTrack(landingPt, track).distanceToEdge;
-      if (landingMargin < rampMinLandingEdgeMargin) {
-        rampMinLandingEdgeMargin = landingMargin;
+    for (const landingDist of RAMP_LANDING_CHECK_DISTANCES) {
+      for (const lat of landingLaterals) {
+        const landingPt: Vec2 = {
+          x: ramp.pos.x + cosA * landingDist + rightX * lat,
+          y: ramp.pos.y + sinA * landingDist + rightY * lat,
+        };
+        const landingMargin = projectPointOnTrack(landingPt, track, projOptions).distanceToEdge;
+        if (landingMargin < rampMinLandingEdgeMargin) {
+          rampMinLandingEdgeMargin = landingMargin;
+        }
       }
     }
   }
@@ -937,6 +970,7 @@ export function analyzeTrackDiversityMetrics(track: Track): TrackDiversityMetric
   if (track.ramps.length === 0) {
     rampMinCornerEdgeMargin = 0;
     rampMinLandingEdgeMargin = 0;
+    rampMaxStraightTurnDeg = 0;
   }
 
   // Проверка перекрытий ориентированных прямоугольников трамплинов с запасом 16 ед.
@@ -971,6 +1005,7 @@ export function analyzeTrackDiversityMetrics(track: Track): TrackDiversityMetric
     rampZones,
     rampMinCornerEdgeMargin,
     rampMinLandingEdgeMargin,
+    rampMaxStraightTurnDeg,
     overlappingRampPairs,
   };
 }

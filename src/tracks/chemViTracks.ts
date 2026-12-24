@@ -109,8 +109,8 @@ function smoothstep01(t: number): number {
 }
 
 /**
- * Вычисляет локальную высоту 3D-профиля ElevationFeature в точке u ∈ [0, 1]
- * с гладкими стыками на краях секции и выразительным переломом на гребне crest_drop.
+ * Вычисляет локальную высоту C1-гладкого 3D-профиля ElevationFeature в точке u ∈ [0, 1]
+ * без резких изломов производной на стыках и гребнях.
  */
 function evalElevationFeature(feature: ElevationFeature, u: number): number {
   const h = feature.height;
@@ -119,50 +119,64 @@ function evalElevationFeature(feature: ElevationFeature, u: number): number {
   }
 
   if (feature.kind === 'plateau_hill') {
-    if (u <= 0.28) {
-      return h * smoothstep01(u / 0.28);
+    if (u <= 0.3) {
+      return h * smoothstep01(u / 0.3);
     }
-    if (u <= 0.68) {
-      const plateauU = (u - 0.28) / 0.4;
-      const crown = 3.5 * (0.5 - 0.5 * Math.cos(2 * Math.PI * plateauU));
-      return h + crown;
+    if (u <= 0.7) {
+      return h;
     }
-    return h * (1 - smoothstep01((u - 0.68) / 0.32));
+    return h * (1 - smoothstep01((u - 0.7) / 0.3));
   }
 
   if (feature.kind === 'crest_drop') {
-    if (u <= 0.42) {
-      // Крутой заезд к гребню с сохранением сильного положительного уклона прямо на вершине (f'(1) = 1.0)
-      const t = clamp01(u / 0.42);
-      return h * (t * t * (2.0 - t));
+    // Мягкий асимметричный холм с плавным C1-переходом через вершину и лёгкой низиной внизу
+    if (u <= 0.45) {
+      return h * smoothstep01(u / 0.45);
     }
-    if (u <= 0.72) {
-      // Резкий перелом на вершине (h'(1) = 1.0) и быстрый нырок вниз до -0.28 * height
-      const s = clamp01((u - 0.42) / 0.3);
-      const q = 1 - s;
-      const dropCurve = q * q * (2.0 - q);
-      return -h * 0.28 + h * 1.28 * dropCurve;
+    if (u <= 0.8) {
+      const s = clamp01((u - 0.45) / 0.35);
+      return h - h * 1.18 * smoothstep01(s);
     }
-    // Плавный выход из лощины обратно на нулевой уровень
-    const w = clamp01((u - 0.72) / 0.28);
-    return -h * 0.28 * (1 - smoothstep01(w));
+    const w = clamp01((u - 0.8) / 0.2);
+    return -h * 0.18 * (1 - smoothstep01(w));
   }
 
   if (feature.kind === 'valley') {
-    if (u <= 0.32) {
-      return -h * smoothstep01(u / 0.32);
+    if (u <= 0.34) {
+      return -h * smoothstep01(u / 0.34);
     }
-    if (u <= 0.64) {
+    if (u <= 0.66) {
       return -h;
     }
-    return -h * (1 - smoothstep01((u - 0.64) / 0.36));
+    return -h * (1 - smoothstep01((u - 0.66) / 0.34));
   }
 
-  // 'rollers': каскад реальных геометрических волн полотна и бортов
-  const waves = Math.max(1, Math.round(feature.waves ?? 2));
-  const edgeRatio = Math.min(u, 1 - u) / 0.14;
+  // 'rollers': длинные мягкие волны малой амплитуды (height <= 16, не более 2 волн)
+  const waves = Math.min(2, Math.max(1, Math.round(feature.waves ?? 2)));
+  const clampedH = Math.min(Math.abs(h), 16) * Math.sign(h);
+  const edgeRatio = Math.min(u, 1 - u) / 0.2;
   const envelope = smoothstep01(edgeRatio);
-  return h * envelope * (0.5 - 0.5 * Math.cos(2 * Math.PI * waves * u));
+  return clampedH * envelope * (0.5 - 0.5 * Math.cos(2 * Math.PI * waves * u));
+}
+
+/**
+ * Вычисляет защитную маску стартово-финишной зоны (первые и последние ~7% круга строго на elevation = 0).
+ */
+function computeStartFlatMask(progress: number): number {
+  if (progress <= START_FLAT_HARD_MARGIN || progress >= 1 - START_FLAT_HARD_MARGIN) {
+    return 0;
+  }
+  if (progress < START_FLAT_SOFT_MARGIN) {
+    return smoothstep01(
+      (progress - START_FLAT_HARD_MARGIN) / (START_FLAT_SOFT_MARGIN - START_FLAT_HARD_MARGIN),
+    );
+  }
+  if (progress > 1 - START_FLAT_SOFT_MARGIN) {
+    return smoothstep01(
+      (1 - START_FLAT_HARD_MARGIN - progress) / (START_FLAT_SOFT_MARGIN - START_FLAT_HARD_MARGIN),
+    );
+  }
+  return 1;
 }
 
 /**
@@ -182,20 +196,7 @@ function applyElevationFeatures(
   const count = centerline.length;
   for (let i = 0; i < count; i += 1) {
     const progress = arcLengths[i] / totalLength;
-
-    // Защитная маска стартово-финишной зоны: первые и последние ~7% круга строго ровные (elevation = 0)
-    let startFlatMask = 1;
-    if (progress <= START_FLAT_HARD_MARGIN || progress >= 1 - START_FLAT_HARD_MARGIN) {
-      startFlatMask = 0;
-    } else if (progress < START_FLAT_SOFT_MARGIN) {
-      startFlatMask = smoothstep01(
-        (progress - START_FLAT_HARD_MARGIN) / (START_FLAT_SOFT_MARGIN - START_FLAT_HARD_MARGIN),
-      );
-    } else if (progress > 1 - START_FLAT_SOFT_MARGIN) {
-      startFlatMask = smoothstep01(
-        (1 - START_FLAT_HARD_MARGIN - progress) / (START_FLAT_SOFT_MARGIN - START_FLAT_HARD_MARGIN),
-      );
-    }
+    const startFlatMask = computeStartFlatMask(progress);
 
     let z = 0;
     if (startFlatMask > 0) {
@@ -212,6 +213,101 @@ function applyElevationFeatures(
     }
 
     centerline[i].elevation = Number.isFinite(z) ? z * startFlatMask : 0;
+  }
+}
+
+const ELEVATION_SMOOTH_KERNEL = [1, 2, 3, 4, 3, 2, 1] as const;
+const ELEVATION_SMOOTH_KERNEL_SUM = 16;
+const ELEVATION_SMOOTH_RADIUS = 3;
+const ELEVATION_SMOOTH_PASSES = 3;
+
+/**
+ * Выполняет циклическое сглаживание высоты elevation по соседним узлам centerline
+ * (3 прохода треугольным ядром радиуса 3 -> итоговое сглаживание на 6+ сегментов),
+ * гарантируя плоскую стартовую зону и сохраняя высоту/просвет мостов Figure-8.
+ */
+function smoothTrackElevations(
+  centerline: TrackPoint[],
+  arcLengths: readonly number[],
+  totalLength: number,
+  hasOverpass: boolean,
+  overpassProgressSpans?: readonly OverpassProgressSpan[],
+): void {
+  const count = centerline.length;
+  if (count < 7 || totalLength <= 1e-6) {
+    return;
+  }
+
+  const origElev = new Float64Array(count);
+  const startMasks = new Float64Array(count);
+  const bridgeDeckMask = new Uint8Array(count);
+  const underpassFlatMask = new Uint8Array(count);
+
+  const deckIndices: number[] = [];
+
+  for (let i = 0; i < count; i += 1) {
+    origElev[i] = Number.isFinite(centerline[i].elevation) ? centerline[i].elevation : 0;
+    const progress = arcLengths[i] / totalLength;
+    startMasks[i] = computeStartFlatMask(progress);
+
+    if (hasOverpass && overpassProgressSpans && overpassProgressSpans.length > 0) {
+      for (const ps of overpassProgressSpans) {
+        const startP = clamp01(Math.min(ps.startProgress, ps.endProgress));
+        const endP = clamp01(Math.max(ps.startProgress, ps.endProgress));
+        if (progress >= startP && progress <= endP) {
+          bridgeDeckMask[i] = 1;
+          deckIndices.push(i);
+          break;
+        }
+      }
+    }
+  }
+
+  // Защищаем нижний проезд под мостом Figure-8 от подъёма при сглаживании
+  if (deckIndices.length > 0) {
+    for (let i = 0; i < count; i += 1) {
+      if (bridgeDeckMask[i] === 1 || origElev[i] > 12) {
+        continue;
+      }
+      const p = centerline[i];
+      for (let d = 0; d < deckIndices.length; d += 1) {
+        const bp = centerline[deckIndices[d]];
+        if (Math.hypot(p.x - bp.x, p.y - bp.y) < 360) {
+          underpassFlatMask[i] = 1;
+          break;
+        }
+      }
+    }
+  }
+
+  let curr = Float64Array.from(origElev);
+  let next = new Float64Array(count);
+
+  for (let pass = 0; pass < ELEVATION_SMOOTH_PASSES; pass += 1) {
+    for (let i = 0; i < count; i += 1) {
+      let sum = 0;
+      for (let k = -ELEVATION_SMOOTH_RADIUS; k <= ELEVATION_SMOOTH_RADIUS; k += 1) {
+        const idx = (i + k + count) % count;
+        sum += curr[idx] * ELEVATION_SMOOTH_KERNEL[k + ELEVATION_SMOOTH_RADIUS];
+      }
+      let z = (sum / ELEVATION_SMOOTH_KERNEL_SUM) * startMasks[i];
+
+      if (bridgeDeckMask[i] === 1) {
+        z = Math.max(z, origElev[i]);
+      } else if (underpassFlatMask[i] === 1) {
+        z = Math.min(z, Math.max(0, origElev[i]));
+      }
+
+      next[i] = z;
+    }
+
+    const tmp = curr;
+    curr = next;
+    next = tmp;
+  }
+
+  for (let i = 0; i < count; i += 1) {
+    centerline[i].elevation = Number.isFinite(curr[i]) ? curr[i] : 0;
   }
 }
 
@@ -350,6 +446,13 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   if (spec.elevationFeatures && spec.elevationFeatures.length > 0) {
     applyElevationFeatures(centerline, arcLengths, totalLength, spec.elevationFeatures);
   }
+  smoothTrackElevations(
+    centerline,
+    arcLengths,
+    totalLength,
+    isOverpassTrack,
+    spec.overpassProgressSpans,
+  );
 
   // Преобразуем диапазоны верхнего моста-эстакады в индексы сегментов для трасс-восьмёрок
   let overpassSpans: TrackOverpassSpan[] | undefined;
@@ -613,25 +716,26 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
 /**
  * Создаёт первую кольцевую трассу планеты CHEM VI — Circuit 1.
  * Архетип: L-петля с северо-восточным карманом (выраженный левый поворот внутри L),
- * старт с юга влево (~180°), 2 трамплина (центр + правое смещение) и тактические пикапы.
+ * старт с юга влево (~180°), 2 крупных трамплина строго на прямых (центр + правое смещение).
  */
 export function createChemViCircuit1(): Track {
-  // 14 контрольных точек -> 140 сегментов сплайна. Обход строго по часовой стрелке (CW).
+  // 15 контрольных точек -> 210 сегментов сплайна. Обход строго по часовой стрелке (CW).
   const waypoints: ControlWaypoint[] = [
     { x: 140, y: 660, width: 248, elevation: 0 },    // 0: старт/финиш (влево, 180°)
     { x: -380, y: 660, width: 244, elevation: 0 },   // 1: южная стартовая прямая
-    { x: -880, y: 600, width: 256, elevation: 8 },   // 2: юго-западный вираж
-    { x: -1120, y: 200, width: 260, elevation: 18 }, // 3: западный подъём
-    { x: -1100, y: -300, width: 252, elevation: 22 },// 4: вертикальный прогон L (вершина)
-    { x: -900, y: -760, width: 264, elevation: 16 }, // 5: северо-западный пик L
-    { x: -420, y: -840, width: 248, elevation: 6 },  // 6: северная прямая (трамплин 1 центр)
-    { x: -20, y: -650, width: 244, elevation: 0 },   // 7: вход в северо-восточный карман
-    { x: 70, y: -250, width: 236, elevation: 8 },    // 8: выраженный левый поворот внутри L
-    { x: 380, y: -40, width: 240, elevation: 18 },   // 9: выход из кармана вправо
-    { x: 820, y: 20, width: 252, elevation: 24 },    // 10: восточный выступ (пологий холм)
-    { x: 1020, y: 280, width: 258, elevation: 16 },  // 11: восточный спуск (трамплин 2 вправо)
-    { x: 930, y: 560, width: 254, elevation: 6 },    // 12: юго-восточная дуга
-    { x: 600, y: 660, width: 248, elevation: 0 },    // 13: подход к финишной прямой
+    { x: -880, y: 600, width: 256, elevation: 0 },   // 2: юго-западный вираж
+    { x: -1120, y: 240, width: 258, elevation: 0 },  // 3: вход на западную прямую
+    { x: -1120, y: -120, width: 256, elevation: 0 }, // 4: западная прямая (трамплин 1 центр)
+    { x: -1120, y: -460, width: 256, elevation: 0 }, // 5: выход с западной прямой
+    { x: -900, y: -790, width: 264, elevation: 0 },  // 6: северо-западный пик L
+    { x: -420, y: -840, width: 248, elevation: 0 },  // 7: северная дуга
+    { x: -20, y: -650, width: 244, elevation: 0 },   // 8: вход в северо-восточный карман
+    { x: 70, y: -250, width: 236, elevation: 0 },    // 9: выраженный левый поворот внутри L
+    { x: 380, y: -40, width: 240, elevation: 0 },    // 10: выход из кармана вправо
+    { x: 820, y: 20, width: 252, elevation: 0 },     // 11: восточный выступ (пологий холм)
+    { x: 1020, y: 280, width: 258, elevation: 0 },   // 12: восточный спуск
+    { x: 930, y: 560, width: 254, elevation: 0 },    // 13: юго-восточная дуга
+    { x: 600, y: 660, width: 248, elevation: 0 },    // 14: подход к финишной прямой (трамплин 2 вправо)
   ];
 
   return buildCircuitTrack({
@@ -643,22 +747,21 @@ export function createChemViCircuit1(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'chem1-ramp-1', nodeIndex: 62, lateralOffset: 0, length: 130, width: 132, height: 28, launchBoost: 245 },
-      { id: 'chem1-ramp-2', nodeIndex: 112, lateralOffset: 42, length: 122, width: 96, height: 26, launchBoost: 230 },
+      { id: 'chem1-ramp-1', nodeIndex: 38, lateralOffset: 0, length: 140, width: 138, height: 28, launchBoost: 245 },
+      { id: 'chem1-ramp-2', nodeIndex: 141, lateralOffset: 28, length: 134, width: 114, height: 26, launchBoost: 235 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.11, lengthProgress: 0.27, kind: 'plateau_hill', height: 78 },
-      { startProgress: 0.48, lengthProgress: 0.23, kind: 'crest_drop', height: 72 },
-      { startProgress: 0.74, lengthProgress: 0.18, kind: 'plateau_hill', height: 66 },
+      { startProgress: 0.40, lengthProgress: 0.24, kind: 'plateau_hill', height: 42 },
+      { startProgress: 0.68, lengthProgress: 0.20, kind: 'crest_drop', height: 34 },
     ],
     pickups: [
       { id: 'chem1-money-1', kind: 'money', nodeIndex: 16, lateralOffset: -36 },
-      { id: 'chem1-repair-1', kind: 'repair', nodeIndex: 38, lateralOffset: 34 },
-      { id: 'chem1-money-2', kind: 'money', nodeIndex: 67, lateralOffset: 0 },
-      { id: 'chem1-money-3', kind: 'money', nodeIndex: 86, lateralOffset: -30 },
-      { id: 'chem1-repair-2', kind: 'repair', nodeIndex: 98, lateralOffset: 34 },
-      { id: 'chem1-money-4', kind: 'money', nodeIndex: 112, lateralOffset: -52 },
+      { id: 'chem1-repair-1', kind: 'repair', nodeIndex: 44, lateralOffset: 34 },
+      { id: 'chem1-money-2', kind: 'money', nodeIndex: 74, lateralOffset: 0 },
+      { id: 'chem1-money-3', kind: 'money', nodeIndex: 95, lateralOffset: -30 },
+      { id: 'chem1-repair-2', kind: 'repair', nodeIndex: 108, lateralOffset: 34 },
+      { id: 'chem1-money-4', kind: 'money', nodeIndex: 124, lateralOffset: -36 },
     ],
   });
 }
@@ -666,30 +769,30 @@ export function createChemViCircuit1(): Track {
 /**
  * Создаёт вторую конфигурацию трассы планеты CHEM VI — Circuit 2.
  * Архетип: глубокая C-подкова с долгим внутренним левым заливом и скоростной внешней дугой,
- * старт с запада вверх (~-90°), 3 трамплина (лево / центр / право).
+ * старт с запада вверх (~-90°), 2 крупных трамплина на прямых (левый + центральный).
  */
 export function createChemViCircuit2(): Track {
-  // 19 контрольных точек -> 190 сегментов сплайна. Обход строго по часовой стрелке (CW).
+  // 19 контрольных точек -> 266 сегментов сплайна. Обход строго по часовой стрелке (CW).
   const waypoints: ControlWaypoint[] = [
-    { x: -1020, y: -40, width: 248, elevation: 0 },  // 0: старт/финиш (вверх, -90°)
-    { x: -1020, y: -480, width: 246, elevation: 0 }, // 1: западная стартовая прямая
-    { x: -740, y: -860, width: 262, elevation: 10 }, // 2: северо-западная дуга
-    { x: -260, y: -900, width: 256, elevation: 20 }, // 3: выход из 1-й дуги (трамплин 1 влево)
-    { x: 40, y: -1030, width: 254, elevation: 24 },  // 4: верхнее крыло подковы (холм)
-    { x: 350, y: -970, width: 264, elevation: 18 },  // 5: вход в верхний наконечник C
-    { x: 470, y: -690, width: 260, elevation: 8 },   // 6: верхний наконечник C
+    { x: -1020, y: 0, width: 248, elevation: 0 },    // 0: старт/финиш (вверх, -90°)
+    { x: -1020, y: -460, width: 246, elevation: 0 }, // 1: западная стартовая прямая
+    { x: -780, y: -860, width: 262, elevation: 0 },  // 2: северо-западная дуга
+    { x: -260, y: -900, width: 256, elevation: 0 },  // 3: выход из 1-й дуги
+    { x: 40, y: -1030, width: 254, elevation: 0 },   // 4: верхнее крыло подковы (пологий холм)
+    { x: 350, y: -970, width: 264, elevation: 0 },   // 5: вход в верхний наконечник C
+    { x: 470, y: -690, width: 260, elevation: 0 },   // 6: верхний наконечник C
     { x: 330, y: -430, width: 242, elevation: 0 },   // 7: разворот во внутренний залив
-    { x: 40, y: -330, width: 234, elevation: 6 },    // 8: прогон в залив
-    { x: -200, y: -130, width: 228, elevation: 14 }, // 9: дно залива (левый поворот)
-    { x: -180, y: 190, width: 232, elevation: 18 },  // 10: апекс левого разворота
-    { x: 20, y: 440, width: 240, elevation: 12 },    // 11: выход из залива
-    { x: 320, y: 530, width: 252, elevation: 4 },    // 12: обратная прямая (трамплин 2 центр, высокий)
-    { x: 510, y: 770, width: 262, elevation: 14 },   // 13: вход в нижний наконечник C
-    { x: 430, y: 1070, width: 264, elevation: 22 },  // 14: нижний наконечник C
-    { x: 120, y: 1170, width: 254, elevation: 16 },  // 15: нижний прогон (трамплин 3 вправо)
-    { x: -260, y: 940, width: 252, elevation: 8 },   // 16: перед финальным виражом
-    { x: -820, y: 760, width: 258, elevation: 2 },   // 17: юго-западный вираж
-    { x: -1020, y: 360, width: 248, elevation: 0 },  // 18: подход к старту снизу
+    { x: 40, y: -330, width: 234, elevation: 0 },    // 8: прогон в залив
+    { x: -200, y: -130, width: 228, elevation: 0 },  // 9: дно залива (левый поворот)
+    { x: -180, y: 190, width: 232, elevation: 0 },   // 10: апекс левого разворота
+    { x: 20, y: 440, width: 240, elevation: 0 },     // 11: выход из залива
+    { x: 320, y: 530, width: 252, elevation: 0 },    // 12: обратная дуга
+    { x: 510, y: 770, width: 262, elevation: 0 },    // 13: вход в нижний наконечник C
+    { x: 430, y: 1070, width: 264, elevation: 0 },   // 14: нижний наконечник C
+    { x: 100, y: 1180, width: 256, elevation: 0 },   // 15: нижний прогон
+    { x: -340, y: 1080, width: 256, elevation: 0 },  // 16: южный скоростной прогон
+    { x: -920, y: 840, width: 258, elevation: 0 },   // 17: юго-западный вираж
+    { x: -1020, y: 460, width: 248, elevation: 0 },  // 18: подход к старту снизу (трамплин 1 влево)
   ];
 
   return buildCircuitTrack({
@@ -701,24 +804,21 @@ export function createChemViCircuit2(): Track {
     totalLaps: 4,
     waypoints,
     ramps: [
-      { id: 'chem2-ramp-1', nodeIndex: 34, lateralOffset: -44, length: 122, width: 94, height: 26, launchBoost: 235 },
-      { id: 'chem2-ramp-2', nodeIndex: 120, lateralOffset: 0, length: 136, width: 136, height: 32, launchBoost: 270 },
-      { id: 'chem2-ramp-3', nodeIndex: 156, lateralOffset: 40, length: 122, width: 96, height: 27, launchBoost: 240 },
+      { id: 'chem2-ramp-1', nodeIndex: 184, lateralOffset: -28, length: 138, width: 118, height: 28, launchBoost: 248 },
     ],
     bumps: [],
     elevationFeatures: [
-      { startProgress: 0.10, lengthProgress: 0.26, kind: 'plateau_hill', height: 84 },
-      { startProgress: 0.38, lengthProgress: 0.19, kind: 'valley', height: 52 },
-      { startProgress: 0.59, lengthProgress: 0.20, kind: 'crest_drop', height: 74 },
+      { startProgress: 0.12, lengthProgress: 0.28, kind: 'plateau_hill', height: 32 },
+      { startProgress: 0.44, lengthProgress: 0.24, kind: 'valley', height: 18 },
     ],
     pickups: [
-      { id: 'chem2-money-1', kind: 'money', nodeIndex: 34, lateralOffset: 54 },
+      { id: 'chem2-money-1', kind: 'money', nodeIndex: 34, lateralOffset: 44 },
       { id: 'chem2-repair-1', kind: 'repair', nodeIndex: 76, lateralOffset: -30 },
       { id: 'chem2-money-2', kind: 'money', nodeIndex: 98, lateralOffset: 28 },
-      { id: 'chem2-money-3', kind: 'money', nodeIndex: 126, lateralOffset: 0 },
+      { id: 'chem2-money-3', kind: 'money', nodeIndex: 124, lateralOffset: 0 },
       { id: 'chem2-repair-2', kind: 'repair', nodeIndex: 144, lateralOffset: -32 },
-      { id: 'chem2-money-4', kind: 'money', nodeIndex: 156, lateralOffset: -52 },
-      { id: 'chem2-money-5', kind: 'money', nodeIndex: 174, lateralOffset: 30 },
+      { id: 'chem2-money-4', kind: 'money', nodeIndex: 154, lateralOffset: 48 },
+      { id: 'chem2-money-5', kind: 'money', nodeIndex: 172, lateralOffset: 30 },
     ],
   });
 }
