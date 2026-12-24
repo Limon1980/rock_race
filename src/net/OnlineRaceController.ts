@@ -24,6 +24,16 @@ import { createPickupsForTrack } from '../physics/pickupSim.ts';
 import { MINE_RADIUS, MISSILE_RADIUS } from '../physics/combatSim.ts';
 import { createCar } from '../entities/CarFactory.ts';
 import {
+  applyDistanceScreenShake,
+  computeWallHitShake,
+  decayScreenShake,
+  SCREEN_SHAKE_CAR_EXPLOSION,
+  SCREEN_SHAKE_MINE_HIT,
+  SCREEN_SHAKE_MISSILE_HIT,
+  SCREEN_SHAKE_MISSILE_WALL,
+  WALL_SHAKE_THRESHOLD,
+} from '../entities/CarDamage.ts';
+import {
   spawnDamageSmoke,
   spawnDriftParticles,
   spawnExplosion,
@@ -62,7 +72,6 @@ const RECONCILE_BLEND_RAMP_START = 35;
 const RECONCILE_BLEND_RAMP_END = 85;
 const LOCAL_SFX_DEDUP_MS = 320;
 const GO_BANNER_DURATION = 0.75;
-const WALL_SHAKE_THRESHOLD = 110;
 const DRIFT_MIN_LATERAL = 55;
 const DRIFT_MAX_LATERAL = 200;
 
@@ -437,10 +446,7 @@ export class OnlineRaceController {
 
     updateParticles(this.race.particles, dt);
     this.race.announcer = this.announcer.update(dt);
-
-    if (this.race.screenShake > 0) {
-      this.race.screenShake = Math.max(0, this.race.screenShake - dt * 24);
-    }
+    decayScreenShake(this.race, dt);
 
     // 4. Обновление звука двигателя по мгновенному состоянию локальной машины
     if (this.race.countdownTimer > 0) {
@@ -1259,22 +1265,30 @@ export class OnlineRaceController {
 
         case 'wall_hit': {
           spawnSparks(this.race.particles, ev.pos, ev.normal, ev.speed / 160);
-          if (ev.carId === this.localCarId && ev.speed > WALL_SHAKE_THRESHOLD) {
-            this.race.screenShake = Math.max(
-              this.race.screenShake,
-              Math.min(8, ev.speed * 0.025),
+          const isLocal = ev.carId === this.localCarId;
+          if (isLocal && ev.speed > WALL_SHAKE_THRESHOLD) {
+            applyDistanceScreenShake(
+              this.race,
+              ev.pos,
+              computeWallHitShake(ev.speed),
+              true,
             );
           }
           if (ev.destroyed) {
             spawnExplosion(this.race.particles, ev.pos, 1.75);
-            this.race.screenShake = Math.max(this.race.screenShake, 12);
+            applyDistanceScreenShake(
+              this.race,
+              ev.pos,
+              SCREEN_SHAKE_CAR_EXPLOSION,
+              isLocal,
+            );
             this.audio.playExplosion(1.35);
-            if (ev.carId === this.localCarId) {
+            if (isLocal) {
               const car = this.carsById.get(ev.carId);
               this.announcer.announceWrecked(car?.name ?? 'PLAYER');
               this.audio.playVoice('ouch');
             }
-          } else if (ev.carId === this.localCarId && ev.damage >= 8) {
+          } else if (isLocal && ev.damage >= 8) {
             this.audio.playVoice('ouch');
           }
           break;
@@ -1287,34 +1301,36 @@ export class OnlineRaceController {
             ev.normal,
             Math.min(1.6, ev.impactSpeed / 150),
           );
-          if (ev.carAId === this.localCarId || ev.carBId === this.localCarId) {
-            this.race.screenShake = Math.max(
-              this.race.screenShake,
-              Math.min(6, ev.impactSpeed * 0.022),
-            );
-          }
           break;
         }
 
         case 'projectile_hit': {
+          const attacker = this.carsById.get(ev.attackerCarId);
+          const target = ev.targetCarId ? this.carsById.get(ev.targetCarId) : undefined;
+          const isDirectPlayerHit = ev.targetCarId === this.localCarId;
+
           const hitScale = !ev.targetCarId ? 0.9 : ev.projKind === 'mine' ? 1.25 : 1.15;
           spawnExplosion(this.race.particles, ev.pos, hitScale);
-          this.race.screenShake = Math.max(
-            this.race.screenShake,
-            !ev.targetCarId ? 4.5 : ev.projKind === 'mine' ? 8.5 : 7,
-          );
+          const baseShake = !ev.targetCarId
+            ? SCREEN_SHAKE_MISSILE_WALL
+            : ev.projKind === 'mine'
+              ? SCREEN_SHAKE_MINE_HIT
+              : SCREEN_SHAKE_MISSILE_HIT;
+          applyDistanceScreenShake(this.race, ev.pos, baseShake, isDirectPlayerHit);
           this.audio.playExplosion(ev.targetDestroyed ? 1.45 : 0.85);
 
           if (!ev.targetCarId) {
             break;
           }
 
-          const attacker = this.carsById.get(ev.attackerCarId);
-          const target = this.carsById.get(ev.targetCarId);
-
           if (ev.targetDestroyed && target) {
             spawnExplosion(this.race.particles, target.pos, 1.75);
-            this.race.screenShake = Math.max(this.race.screenShake, 12);
+            applyDistanceScreenShake(
+              this.race,
+              target.pos,
+              SCREEN_SHAKE_CAR_EXPLOSION,
+              isDirectPlayerHit,
+            );
             if (attacker && attacker.id !== target.id) {
               this.announcer.announceLightsHimUp(attacker.name, true);
               if (attacker.id === this.localCarId && target.id !== this.localCarId) {

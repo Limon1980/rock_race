@@ -56,8 +56,13 @@ import { createRaceCars } from './entities/CarFactory.ts';
 import { invalidateCarRendererCache, renderCar } from './entities/CarRenderer.ts';
 import { BotAIController } from './entities/botAI.ts';
 import {
+  applyDistanceScreenShake,
   applyWallSpikeDamage,
+  computeWallHitShake,
+  decayScreenShake,
+  SCREEN_SHAKE_MAX,
   updateCarTimersAndRespawn,
+  WALL_SHAKE_THRESHOLD,
 } from './entities/CarDamage.ts';
 import {
   renderAirParticles,
@@ -105,15 +110,43 @@ import {
 export const CANVAS_WIDTH = 960;
 export const CANVAS_HEIGHT = 540;
 
-const CAMERA_SMOOTHING = 6.5;
-const CAMERA_LOOKAHEAD_SEC = 0.24;
-const WALL_SHAKE_THRESHOLD = 110;
+const CAMERA_SMOOTHING = 5.8;
+const CAMERA_LOOKAHEAD_SEC = 0.2;
+const CAMERA_LOOKAHEAD_MAX_DIST = 95;
+const CAMERA_LOOKAHEAD_SMOOTHING = 4.0;
 const START_COUNTDOWN_SEC = 3.0;
 const GO_BANNER_DURATION = 0.75;
 const FINISH_DELAY_SEC = 1.0;
 const FINISH_SLOWMO_SCALE = 0.35;
 const TRACK_TOAST_DURATION_SEC = 2.4;
 const INTERP_TELEPORT_DIST_SQ = 160 * 160;
+
+interface CameraRigState {
+  lookAheadX: number;
+  lookAheadY: number;
+  lastTargetX: number;
+  lastTargetY: number;
+  hasLastTarget: boolean;
+}
+
+function resetCameraLookAhead(rig: CameraRigState): void {
+  rig.lookAheadX = 0;
+  rig.lookAheadY = 0;
+}
+
+function resetCameraRig(rig: CameraRigState, initialPos?: Vec2): void {
+  rig.lookAheadX = 0;
+  rig.lookAheadY = 0;
+  if (initialPos && Number.isFinite(initialPos.x) && Number.isFinite(initialPos.y)) {
+    rig.lastTargetX = initialPos.x;
+    rig.lastTargetY = initialPos.y;
+    rig.hasLastTarget = true;
+  } else {
+    rig.lastTargetX = 0;
+    rig.lastTargetY = 0;
+    rig.hasLastTarget = false;
+  }
+}
 
 // Параметры self-healing восстановления Canvas 2D при потере GPU-контекста
 const CONTEXT_LOST_RECREATE_DELAY_MS = 450;
@@ -512,7 +545,13 @@ function bootstrap(): void {
   const prevCarVisuals = new Map<string, CarVisualSnapshot>();
   const savedCarVisuals = new Map<string, CarVisualSnapshot>();
   const prevCameraPos: Vec2 = { x: 0, y: 0 };
-  let prevCameraZ = 0;
+  const cameraRig: CameraRigState = {
+    lookAheadX: 0,
+    lookAheadY: 0,
+    lastTargetX: 0,
+    lastTargetY: 0,
+    hasLastTarget: false,
+  };
   let hasPrevRaceVisuals = false;
   let currentRenderAlpha = 1;
 
@@ -533,7 +572,7 @@ function bootstrap(): void {
   const syncPrevCameraVisuals = (race: RaceSessionState): void => {
     prevCameraPos.x = race.cameraPos.x;
     prevCameraPos.y = race.cameraPos.y;
-    prevCameraZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
+    race.cameraZ = 0;
     hasPrevRaceVisuals = true;
   };
 
@@ -982,6 +1021,7 @@ function bootstrap(): void {
         gameState.race = controller.race;
         prevCarVisuals.clear();
         savedCarVisuals.clear();
+        resetCameraRig(cameraRig, controller.race.cameraPos);
         syncPrevCameraVisuals(controller.race);
         trackRenderer = new TrackRenderer(controller.race.track, controller.planet.theme);
         hudRenderer = new RaceHudRenderer(controller.race.track);
@@ -1000,6 +1040,7 @@ function bootstrap(): void {
       gameState.race = race;
       prevCarVisuals.clear();
       savedCarVisuals.clear();
+      resetCameraRig(cameraRig, race.cameraPos);
       syncPrevRaceVisuals(race);
       trackRenderer = new TrackRenderer(race.track, planet.theme);
       hudRenderer = new RaceHudRenderer(race.track);
@@ -1026,6 +1067,7 @@ function bootstrap(): void {
       trackToast = null;
       prevCarVisuals.clear();
       savedCarVisuals.clear();
+      resetCameraRig(cameraRig);
       hasPrevRaceVisuals = false;
       audio.stopVoice();
       audio.stopEngine();
@@ -1089,7 +1131,7 @@ function bootstrap(): void {
         syncPrevCameraVisuals(race);
         onlineRaceController.update(dt, onlineLeavePromptOpen);
         // Следим камерой за локально предсказанной машиной на 60 Гц без двойной сетевой задержки
-        updateCamera(race, onlineRaceController.getLocalCar(), dt);
+        updateCamera(race, onlineRaceController.getLocalCar(), dt, cameraRig);
         return;
       }
 
@@ -1143,7 +1185,7 @@ function bootstrap(): void {
 
         audio.updateEngine(0.06, false, false, true);
         race.announcer = announcer.update(dt);
-        updateCamera(race, playerCar, dt);
+        updateCamera(race, playerCar, dt, cameraRig);
         return;
       }
 
@@ -1163,6 +1205,7 @@ function bootstrap(): void {
       for (const car of race.cars) {
         const respawned = updateCarTimersAndRespawn(car, race, simDt);
         if (respawned && car.isPlayer) {
+          resetCameraLookAhead(cameraRig);
           announcer.announce(`${car.name} BACK IN ACTION!`, { ttl: 1.8, priority: 2 });
         }
 
@@ -1195,11 +1238,6 @@ function bootstrap(): void {
           if (physicsEvents.outOfJumpCharges || physicsEvents.outOfNitroCharges) {
             announcer.announceOutOfCharges();
           }
-          // Мягкая тряска только при экстремально жёстком ударе подвески (обычные приземления не дёргают экран)
-          if (physicsEvents.bumpImpact && physicsEvents.bumpImpact > 0.75) {
-            const slamShake = Math.min(1.6, (physicsEvents.bumpImpact - 0.75) * 6.4);
-            race.screenShake = Math.max(race.screenShake, slamShake);
-          }
         }
 
         // Выстрел ракетой вперёд
@@ -1230,7 +1268,7 @@ function bootstrap(): void {
         spawnNitroFlame(race.particles, car);
         spawnDamageSmoke(race.particles, car, simDt);
 
-        // Искры, тряска камеры и микро-урон при сильном ударе о шипастый отбойник
+        // Искры, тряска камеры (только сильный удар игрока > 175) и микро-урон при ударе о шипастый отбойник
         if (physicsEvents.wallHit) {
           if (physicsEvents.wallHitPos && physicsEvents.wallHitNormal) {
             spawnSparks(
@@ -1241,9 +1279,11 @@ function bootstrap(): void {
             );
           }
           if (car.isPlayer && physicsEvents.wallHitSpeed > WALL_SHAKE_THRESHOLD) {
-            race.screenShake = Math.max(
-              race.screenShake,
-              Math.min(8, physicsEvents.wallHitSpeed * 0.025),
+            applyDistanceScreenShake(
+              race,
+              physicsEvents.wallHitPos ?? car.pos,
+              computeWallHitShake(physicsEvents.wallHitSpeed),
+              true,
             );
           }
           const spikeDmg = applyWallSpikeDamage(car, physicsEvents.wallHitSpeed, race);
@@ -1259,7 +1299,7 @@ function bootstrap(): void {
         }
       }
 
-      // 2. Столкновения машина-с-машиной с обменом импульсом по массе и искрами
+      // 2. Столкновения машина-с-машиной с обменом импульсом по массе и искрами (без паразитной тряски камеры)
       const carCollisions = resolveCarCollisions(race.cars);
       for (const col of carCollisions) {
         if (col.impactSpeed > 55) {
@@ -1269,12 +1309,6 @@ function bootstrap(): void {
             col.normal,
             Math.min(1.6, col.impactSpeed / 150),
           );
-          if (col.carAId === playerCar.id || col.carBId === playerCar.id) {
-            race.screenShake = Math.max(
-              race.screenShake,
-              Math.min(6, col.impactSpeed * 0.022),
-            );
-          }
         }
       }
 
@@ -1419,12 +1453,8 @@ function bootstrap(): void {
       // 9. Обновление частиц, комментатора, тряски и камеры
       updateParticles(race.particles, simDt);
       race.announcer = announcer.update(dt);
-
-      if (race.screenShake > 0) {
-        race.screenShake = Math.max(0, race.screenShake - dt * 24);
-      }
-
-      updateCamera(race, playerCar, dt);
+      decayScreenShake(race, dt);
+      updateCamera(race, playerCar, dt, cameraRig);
     },
     render: (gameState, context) => {
       const race = gameState.race;
@@ -1437,10 +1467,10 @@ function bootstrap(): void {
         : 1;
       const onlineCtrl = onlineRaceController;
 
-      // Сохраняем точные физические координаты камеры (и машин в одиночном режиме) до субкадровой подстановки
+      // Сохраняем точные физические 2D-координаты камеры (и машин в одиночном режиме) до субкадровой подстановки
       const savedCamX = race.cameraPos.x;
       const savedCamY = race.cameraPos.y;
-      const savedCamZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
+      race.cameraZ = 0;
 
       if (onlineCtrl !== null) {
         // В онлайн-режиме интерполируем 3 соперников по серверному времени и локальную машину по alpha
@@ -1449,14 +1479,13 @@ function bootstrap(): void {
         captureCarVisuals(race.cars, savedCarVisuals);
       }
 
-      // Временно подставляем интерполированные позиции камеры и машин на время отрисовки кадра
+      // Временно подставляем интерполированные 2D-координаты камеры и машин на время отрисовки кадра
       if (hasPrevRaceVisuals) {
         const camDx = savedCamX - prevCameraPos.x;
         const camDy = savedCamY - prevCameraPos.y;
         if (camDx * camDx + camDy * camDy <= INTERP_TELEPORT_DIST_SQ) {
           race.cameraPos.x = prevCameraPos.x + camDx * alpha;
           race.cameraPos.y = prevCameraPos.y + camDy * alpha;
-          race.cameraZ = prevCameraZ + (savedCamZ - prevCameraZ) * alpha;
         }
 
         if (onlineCtrl === null) {
@@ -1486,17 +1515,17 @@ function bootstrap(): void {
       }
 
       try {
-        const shakeX = race.screenShake > 0
-          ? (Math.random() - 0.5) * 2 * race.screenShake
-          : 0;
-        const shakeY = race.screenShake > 0
-          ? (Math.random() - 0.5) * 2 * race.screenShake
-          : 0;
+        const clampedShake =
+          Number.isFinite(race.screenShake) && race.screenShake > 0
+            ? Math.min(SCREEN_SHAKE_MAX, race.screenShake)
+            : 0;
+        const shakeX = clampedShake > 0 ? (Math.random() - 0.5) * 2 * clampedShake : 0;
+        const shakeY = clampedShake > 0 ? (Math.random() - 0.5) * 2 * clampedShake : 0;
 
-        const cameraZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
+        // Камера никогда не смещается по оси Z — в воздух поднимается только сама машина над тенью
         const renderCenter: Vec2 = {
           x: viewportCenter.x + shakeX,
-          y: viewportCenter.y + cameraZ + shakeY,
+          y: viewportCenter.y + shakeY,
         };
 
         trackRenderer.render(
@@ -1541,7 +1570,7 @@ function bootstrap(): void {
         // Всегда восстанавливаем точные физические координаты, чтобы симуляция не искажалась
         race.cameraPos.x = savedCamX;
         race.cameraPos.y = savedCamY;
-        race.cameraZ = savedCamZ;
+        race.cameraZ = 0;
         if (onlineCtrl !== null) {
           onlineCtrl.restoreLocalCarAfterRender();
         } else {
@@ -1777,24 +1806,86 @@ function bootstrap(): void {
 }
 
 /**
- * Плавное слежение камеры за машиной игрока с лёгким упреждением по вектору скорости.
+ * Абсолютно стабильное 2D-слежение камеры строго за точкой (playerCar.pos.x, playerCar.pos.y)
+ * с отдельно сглаженным и ограниченным упреждением (look-ahead) и полным запретом смещения по оси Z.
  */
-function updateCamera(race: RaceSessionState, playerCar: Car, dt: number): void {
-  const targetCamX = playerCar.pos.x + playerCar.vel.x * CAMERA_LOOKAHEAD_SEC;
-  const targetCamY = playerCar.pos.y + playerCar.vel.y * CAMERA_LOOKAHEAD_SEC;
-  const lerpAlpha = 1 - Math.exp(-CAMERA_SMOOTHING * dt);
+function updateCamera(
+  race: RaceSessionState,
+  playerCar: Car,
+  dt: number,
+  cameraRig: CameraRigState,
+): void {
+  // Камера никогда не смещается по оси Z — в воздух над тенью поднимается только сама машина
+  race.cameraZ = 0;
+
+  if (!Number.isFinite(playerCar.pos.x) || !Number.isFinite(playerCar.pos.y)) {
+    return;
+  }
+
+  const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.05, dt) : 0;
+
+  if (!Number.isFinite(race.cameraPos.x) || !Number.isFinite(race.cameraPos.y)) {
+    race.cameraPos.x = playerCar.pos.x;
+    race.cameraPos.y = playerCar.pos.y;
+    resetCameraRig(cameraRig, race.cameraPos);
+  }
+
+  // При респавне, телепорте или уничтожении машины сбрасываем сглаженное упреждение в (0, 0)
+  if (cameraRig.hasLastTarget) {
+    const jumpDx = playerCar.pos.x - cameraRig.lastTargetX;
+    const jumpDy = playerCar.pos.y - cameraRig.lastTargetY;
+    if (jumpDx * jumpDx + jumpDy * jumpDy > INTERP_TELEPORT_DIST_SQ) {
+      resetCameraLookAhead(cameraRig);
+    }
+  }
+  cameraRig.lastTargetX = playerCar.pos.x;
+  cameraRig.lastTargetY = playerCar.pos.y;
+  cameraRig.hasLastTarget = true;
+
+  let desiredLookX = 0;
+  let desiredLookY = 0;
+
+  if (playerCar.isDestroyed) {
+    resetCameraLookAhead(cameraRig);
+  } else if (race.countdownTimer <= 0) {
+    const vx = Number.isFinite(playerCar.vel.x) ? playerCar.vel.x : 0;
+    const vy = Number.isFinite(playerCar.vel.y) ? playerCar.vel.y : 0;
+    let rawLookX = vx * CAMERA_LOOKAHEAD_SEC;
+    let rawLookY = vy * CAMERA_LOOKAHEAD_SEC;
+    const rawLen = Math.hypot(rawLookX, rawLookY);
+    if (rawLen > CAMERA_LOOKAHEAD_MAX_DIST && rawLen > 0) {
+      const scale = CAMERA_LOOKAHEAD_MAX_DIST / rawLen;
+      rawLookX *= scale;
+      rawLookY *= scale;
+    }
+    desiredLookX = rawLookX;
+    desiredLookY = rawLookY;
+  }
+
+  // Отдельный мягкий экспоненциальный фильтр вектора упреждения гасит рывки скорости при отскоках и сверке
+  if (!Number.isFinite(cameraRig.lookAheadX)) {
+    cameraRig.lookAheadX = 0;
+  }
+  if (!Number.isFinite(cameraRig.lookAheadY)) {
+    cameraRig.lookAheadY = 0;
+  }
+  const lookAlpha = 1 - Math.exp(-CAMERA_LOOKAHEAD_SMOOTHING * safeDt);
+  cameraRig.lookAheadX += (desiredLookX - cameraRig.lookAheadX) * lookAlpha;
+  cameraRig.lookAheadY += (desiredLookY - cameraRig.lookAheadY) * lookAlpha;
+
+  const smoothedLookLen = Math.hypot(cameraRig.lookAheadX, cameraRig.lookAheadY);
+  if (smoothedLookLen > CAMERA_LOOKAHEAD_MAX_DIST && smoothedLookLen > 0) {
+    const clampScale = CAMERA_LOOKAHEAD_MAX_DIST / smoothedLookLen;
+    cameraRig.lookAheadX *= clampScale;
+    cameraRig.lookAheadY *= clampScale;
+  }
+
+  const targetCamX = playerCar.pos.x + cameraRig.lookAheadX;
+  const targetCamY = playerCar.pos.y + cameraRig.lookAheadY;
+  const lerpAlpha = 1 - Math.exp(-CAMERA_SMOOTHING * safeDt);
 
   race.cameraPos.x += (targetCamX - race.cameraPos.x) * lerpAlpha;
   race.cameraPos.y += (targetCamY - race.cameraPos.y) * lerpAlpha;
-
-  // Стабильная по вертикали камера как в оригинале 1994 года:
-  // на всех обычных горках (0..110) и стандартных прыжках cameraZ = 0;
-  // сверхмягкий аварийный сдвиг включается только при экстремальном подлёте z > 130.
-  const excessZ = Math.max(0, playerCar.pos.z - 130);
-  const targetCamZ = Math.min(28, excessZ * 0.45);
-  const currentCamZ = Number.isFinite(race.cameraZ) ? (race.cameraZ as number) : 0;
-  const camZAlpha = 1 - Math.exp(-2.5 * dt);
-  race.cameraZ = currentCamZ + (targetCamZ - currentCamZ) * camZAlpha;
 }
 
 try {

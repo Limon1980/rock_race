@@ -437,7 +437,7 @@ export interface RaceSessionState {
   countdownTimer: number; // 3..2..1..GO перед стартом
   announcer: AnnouncerMessage | null;
   cameraPos: Vec2;
-  cameraZ?: number; // плавное вертикальное слежение камеры за groundZ игрока на высоких эстакадах
+  cameraZ?: number; // фиксированно 0 в гонке (камера никогда не смещается по оси Z; поле оставлено опциональным для совместимости)
   screenShake: number;
   isPaused: boolean;
   finishDelayTimer: number | null; // таймер финишного замедления (0.8..1.2 с) перед открытием RaceResults

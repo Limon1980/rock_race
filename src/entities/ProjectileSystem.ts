@@ -11,6 +11,13 @@ import {
   type WeaponFireResult,
 } from '../physics/combatSim.ts';
 import { spawnExplosion, spawnMissileTrail } from './ParticleSystem.ts';
+import {
+  applyDistanceScreenShake,
+  SCREEN_SHAKE_CAR_EXPLOSION,
+  SCREEN_SHAKE_MINE_HIT,
+  SCREEN_SHAKE_MISSILE_HIT,
+  SCREEN_SHAKE_MISSILE_WALL,
+} from './CarDamage.ts';
 
 export { MINE_ARM_DELAY, MINE_CLEARANCE_Z, MINE_DAMAGE, MISSILE_DAMAGE };
 export type { WeaponFireResult };
@@ -60,23 +67,25 @@ export function updateProjectiles(
 
   const events: ProjectileHitEvent[] = [];
   for (const hit of details) {
+    const target = hit.targetCarId
+      ? race.cars.find((c) => c.id === hit.targetCarId)
+      : undefined;
+    const isDirectPlayerHit = Boolean(target?.isPlayer);
+
     if (hit.hitWall) {
       spawnExplosion(race.particles, hit.pos, 0.9);
-      race.screenShake = Math.max(race.screenShake, 4.5);
+      applyDistanceScreenShake(race, hit.pos, SCREEN_SHAKE_MISSILE_WALL, false);
     } else if (hit.kind === 'missile') {
       spawnExplosion(race.particles, hit.pos, 1.15);
-      race.screenShake = Math.max(race.screenShake, 7);
+      applyDistanceScreenShake(race, hit.pos, SCREEN_SHAKE_MISSILE_HIT, isDirectPlayerHit);
     } else {
       spawnExplosion(race.particles, hit.pos, 1.25);
-      race.screenShake = Math.max(race.screenShake, 8.5);
+      applyDistanceScreenShake(race, hit.pos, SCREEN_SHAKE_MINE_HIT, isDirectPlayerHit);
     }
 
-    if (hit.targetDestroyed && hit.targetCarId) {
-      const target = race.cars.find((c) => c.id === hit.targetCarId);
-      if (target) {
-        spawnExplosion(race.particles, target.pos, 1.75);
-        race.screenShake = Math.max(race.screenShake, 12);
-      }
+    if (hit.targetDestroyed && target) {
+      spawnExplosion(race.particles, target.pos, 1.75);
+      applyDistanceScreenShake(race, target.pos, SCREEN_SHAKE_CAR_EXPLOSION, target.isPlayer);
     }
 
     events.push({
