@@ -115,7 +115,7 @@ const FINISH_SLOWMO_SCALE = 0.35;
 const TRACK_TOAST_DURATION_SEC = 2.4;
 
 // Параметры self-healing восстановления Canvas 2D при потере GPU-контекста
-const CONTEXT_LOST_RECREATE_DELAY_MS = 1200;
+const CONTEXT_LOST_RECREATE_DELAY_MS = 450;
 const CANVAS_RECREATE_COOLDOWN_MS = 3000;
 const CANVAS_MAX_RECREATE_ATTEMPTS = 5;
 const CANVAS_HEALTHY_RESET_MS = 10000;
@@ -364,6 +364,7 @@ function bootstrap(): void {
 
   let pendingOnlineInit: OnlineRaceInit | null = null;
   let onlineRaceController: OnlineRaceController | null = null;
+  let lastOnlineRenderMs: number | null = null;
   let onlineLeavePromptOpen = false;
   let lastRaceWasOnline = false;
 
@@ -780,6 +781,7 @@ function bootstrap(): void {
     onEnter: (gameState) => {
       onlineRaceController?.dispose();
       onlineRaceController = null;
+      lastOnlineRenderMs = null;
       onlineLeavePromptOpen = false;
 
       // Онлайн-режим: авторитетная симуляция на сервере + интерполяция на клиенте
@@ -879,6 +881,7 @@ function bootstrap(): void {
     onExit: () => {
       onlineRaceController?.dispose();
       onlineRaceController = null;
+      lastOnlineRenderMs = null;
       onlineLeavePromptOpen = false;
       trackToast = null;
       audio.stopVoice();
@@ -941,7 +944,6 @@ function bootstrap(): void {
         }
 
         onlineRaceController.update(dt, onlineLeavePromptOpen);
-        updateCamera(onlineRaceController.race, onlineRaceController.getLocalCar(), dt);
         return;
       }
 
@@ -1280,6 +1282,18 @@ function bootstrap(): void {
         return;
       }
 
+      // В онлайн-режиме выполняем интерполяцию и движение камеры строго 1 раз на каждый render-кадр
+      if (onlineRaceController !== null) {
+        const nowMs = performance.now();
+        const renderDt =
+          lastOnlineRenderMs !== null
+            ? Math.min(0.05, Math.max(0, (nowMs - lastOnlineRenderMs) / 1000))
+            : 1 / 60;
+        lastOnlineRenderMs = nowMs;
+        onlineRaceController.interpolateForRender(nowMs);
+        updateCamera(onlineRaceController.race, onlineRaceController.getLocalCar(), renderDt);
+      }
+
       const shakeX = race.screenShake > 0
         ? (Math.random() - 0.5) * 2 * race.screenShake
         : 0;
@@ -1395,6 +1409,7 @@ function bootstrap(): void {
     newCanvas.id = 'game-canvas';
     newCanvas.width = CANVAS_WIDTH;
     newCanvas.height = CANVAS_HEIGHT;
+    newCanvas.style.backgroundColor = '#121216';
     const ariaLabel = oldCanvas.getAttribute('aria-label');
     if (ariaLabel !== null) {
       newCanvas.setAttribute('aria-label', ariaLabel);
@@ -1513,8 +1528,12 @@ function bootstrap(): void {
         recreateAttempts = 0;
       }
 
-      // Сбрасываем базовое состояние контекста и защищаем стек save/restore + clip от утечек при ошибке
+      // Сбрасываем базовое состояние контекста, чтобы ни один экран не протёк параметрами в следующий кадр
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
       ctx.globalAlpha = 1;
       ctx.save();
       try {

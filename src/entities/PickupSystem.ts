@@ -162,6 +162,10 @@ export function renderPickup(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('$', center.x, center.y + 2);
+    // Сбрасываем текстовые и штриховые параметры, чтобы не протекали в соседние рендеры
+    ctx.textAlign = 'start';
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineWidth = 1;
   } else {
     // Бирюзово-зелёный ореол ремкомплекта из кэшированного спрайта
     const glowSprite = getPickupGlowSprite('repair');
@@ -201,5 +205,6 @@ export function renderPickup(
     ctx.beginPath();
     ctx.arc(center.x + 5.8, center.y - 5.8, 1.5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.lineWidth = 1;
   }
 }

@@ -47,8 +47,9 @@
 │   ├── task-23-difficulty-levels-and-smart-bots-done.md # DONE (меню сложности EASY/NORMAL/HARD, сохранение в localStorage/MySQL, объезд/перепрыгивание мин, мягкий rubberbanding, +25% наград на HARD)
 │   ├── task-23b-hard-bot-pace-rebalance-done.md    # DONE (ребаланс прохождения поворотов ботами, дистанционный lookAhead и пиковая локальная кривизна)
 │   ├── task-23c-bot-career-progression-and-balance-done.md # DONE (постепенная карьерная прогрессия машин и апгрейдов ботов по планетам 1..4 и гонкам 1..4)
-│   ├── task-24-figure8-overpass-tracks.md          # TODO (трассы-восьмёрки Figure-8 с разноуровневым мостом-эстакадой, тенью моста, 2-слойным Z-порядком и безопасной физикой/ИИ)
-│   ├── task-25-fps-render-and-particle-optimization.md # TODO (оптимизация FPS: жёсткий лимит 140 частиц O(1), без shadowBlur, батчинг без фрагментации, frustum culling трассы и лёгкий фон/миникарта)
+│   ├── task-24-figure8-overpass-tracks-done.md     # DONE (трассы-восьмёрки Figure-8 с разноуровневым мостом-эстакадой, тенью моста, 2-слойным Z-порядком и безопасной физикой/ИИ)
+│   ├── task-25-fps-render-and-particle-optimization-done.md # DONE (оптимизация FPS: жёсткий лимит 140 частиц O(1), без shadowBlur, батчинг без фрагментации, frustum culling трассы и лёгкий фон/миникарта)
+│   ├── task-25b-online-smoothness-and-graphics-hotfix.md # TODO (хотфикс: удаление ctx.clip() с тени моста от белого экрана, безопасный culling опор, render-кадровая интерполяция онлайна и стабильный джиттер-буфер)
 │   ├── task-26-camera-stability-and-shake-cleanup.md # TODO (стабилизация камеры: полный запрет смещения по Z, плавный 2D-lerp и screenShake только на сильных боевых событиях/ударах)
 │   └── task-27-relief-smoothing-and-straight-ramps.md # TODO (пологий плавный рельеф на 5–6+ сегментов, мягкие кочки без подброса в воздух и 1–2 крупных трамплина строго на прямых)
 ├── public/

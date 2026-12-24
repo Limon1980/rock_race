@@ -565,12 +565,12 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   for (let i = 0; i < totalNodes; i += 6) {
     const node = ribbon[i];
     const side = (i / 6) % 2 === 0 ? -1 : 1;
-    const extraOffset = 58 + ((i * 17) % 34);
+    const extraOffset = 74 + ((i * 17) % 34);
     const worldX = node.center.x + node.rightNormal.x * side * (node.halfWidth + extraOffset);
     const worldY = node.center.y + node.rightNormal.y * side * (node.halfWidth + extraOffset);
 
     const projection = projectPointOnTrack({ x: worldX, y: worldY }, tempTrack);
-    if (projection.distanceToEdge < -42) {
+    if (projection.distanceToEdge < -58) {
       const kind = propPattern[propCounter % propPattern.length];
       props.push({
         id: `${spec.id}-prop-${propCounter}`,
