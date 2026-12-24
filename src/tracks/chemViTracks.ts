@@ -6,6 +6,7 @@ import type {
   TrackBumpKind,
   TrackBumpZone,
   TrackCheckpoint,
+  TrackOverpassSpan,
   TrackPoint,
   TrackProp,
   TrackPropKind,
@@ -66,6 +67,15 @@ export interface ElevationFeature {
   waves?: number;
 }
 
+export interface OverpassProgressSpan {
+  /** Начало верхнего моста в долях длины круга (0..1). */
+  startProgress: number;
+  /** Конец верхнего моста в долях длины круга (0..1). */
+  endProgress: number;
+  /** Базовая высота полотна моста (опционально; по умолчанию вычисляется по centerline). */
+  deckZ?: number;
+}
+
 export interface CircuitTrackSpec {
   id: string;
   name: string;
@@ -79,6 +89,8 @@ export interface CircuitTrackSpec {
   elevationFeatures?: readonly ElevationFeature[];
   pickups: readonly PickupBlueprint[];
   propPattern?: readonly TrackPropKind[];
+  hasOverpass?: boolean;
+  overpassProgressSpans?: readonly OverpassProgressSpan[];
 }
 
 const BASE_SPEC_SUBDIVISIONS = 10;
@@ -317,7 +329,8 @@ function sampleClosedSpline(
  */
 export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   const centerline = sampleClosedSpline(spec.waypoints, SPLINE_SUBDIVISIONS);
-  if (!isTrackClockwise(centerline)) {
+  const isOverpassTrack = spec.hasOverpass === true;
+  if (!isOverpassTrack && !isTrackClockwise(centerline)) {
     throw new Error(`Трасса "${spec.name}" нарушает инвариант CW (isTrackClockwise === false)`);
   }
 
@@ -336,6 +349,46 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   // Применяем декларативный 3D-рельеф непосредственно к плотной сетке centerline до построения ленты
   if (spec.elevationFeatures && spec.elevationFeatures.length > 0) {
     applyElevationFeatures(centerline, arcLengths, totalLength, spec.elevationFeatures);
+  }
+
+  // Преобразуем диапазоны верхнего моста-эстакады в индексы сегментов для трасс-восьмёрок
+  let overpassSpans: TrackOverpassSpan[] | undefined;
+  if (isOverpassTrack && totalLength > 1e-6) {
+    const spans: TrackOverpassSpan[] = [];
+    const progressSpans = spec.overpassProgressSpans ?? [];
+
+    for (const ps of progressSpans) {
+      const startP = clamp01(Math.min(ps.startProgress, ps.endProgress));
+      const endP = clamp01(Math.max(ps.startProgress, ps.endProgress));
+      let startIndex = -1;
+      let endIndex = -1;
+      let sumElev = 0;
+      let elevSamples = 0;
+
+      for (let i = 0; i < totalNodes; i += 1) {
+        const progress = arcLengths[i] / totalLength;
+        if (progress >= startP && progress <= endP) {
+          if (startIndex < 0) {
+            startIndex = i;
+          }
+          endIndex = i;
+          sumElev += centerline[i].elevation;
+          elevSamples += 1;
+        }
+      }
+
+      if (startIndex >= 0 && endIndex >= startIndex) {
+        const computedDeckZ =
+          elevSamples > 0 ? Math.round(sumElev / elevSamples) : 90;
+        const deckZ =
+          typeof ps.deckZ === 'number' && Number.isFinite(ps.deckZ)
+            ? ps.deckZ
+            : computedDeckZ;
+        spans.push({ startIndex, endIndex, deckZ });
+      }
+    }
+
+    overpassSpans = spans;
   }
 
   const ribbon = buildTrackRibbon(centerline);
@@ -501,6 +554,7 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
     pickupSpawns,
     props: [],
     startGrid,
+    ...(isOverpassTrack ? { hasOverpass: true, overpassSpans: overpassSpans ?? [] } : {}),
   };
 
   // Тематический антураж вокруг трассы с проверкой, что ни один проп не залезет на полотно
@@ -538,12 +592,16 @@ export function buildCircuitTrack(spec: CircuitTrackSpec): Track {
   for (const side of [-1, 1]) {
     const fx = startNode.center.x + startNode.rightNormal.x * side * (startNode.halfWidth + 48);
     const fy = startNode.center.y + startNode.rightNormal.y * side * (startNode.halfWidth + 48);
-    props.push({
-      id: `${spec.id}-start-${startPropKind}-${side > 0 ? 'r' : 'l'}`,
-      kind: startPropKind,
-      pos: { x: fx, y: fy, z: startNode.elevation },
-      scale: 1.25,
-    });
+    // Полный 2D-проход без hintSegmentIndex защищает от попадания на другую ветку восьмёрки
+    const startPropProj = projectPointOnTrack({ x: fx, y: fy }, tempTrack);
+    if (startPropProj.distanceToEdge < -24) {
+      props.push({
+        id: `${spec.id}-start-${startPropKind}-${side > 0 ? 'r' : 'l'}`,
+        kind: startPropKind,
+        pos: { x: fx, y: fy, z: startNode.elevation },
+        scale: 1.25,
+      });
+    }
   }
 
   return {

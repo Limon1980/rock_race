@@ -473,12 +473,15 @@ const PARTICLE_CULL_MARGIN = 40;
 
 /**
  * Рисует следы шин (skid) непосредственно на дорожном полотне до рендера объектов.
+ * Опциональные границы [minZ, maxZ) позволяют разделять нижний и верхний слои моста-восьмёрки.
  */
 export function renderGroundSkids(
   ctx: CanvasRenderingContext2D,
   particles: readonly Particle[],
   camera: Vec2,
   viewportCenter: Vec2,
+  minZ = Number.NEGATIVE_INFINITY,
+  maxZ = Number.POSITIVE_INFINITY,
 ): void {
   const minX = -PARTICLE_CULL_MARGIN;
   const maxX = ctx.canvas.width + PARTICLE_CULL_MARGIN;
@@ -488,6 +491,9 @@ export function renderGroundSkids(
   ctx.save();
   for (const p of particles) {
     if (p.kind !== 'skid' || p.size <= 0.1 || !Number.isFinite(p.size)) {
+      continue;
+    }
+    if (p.pos.z < minZ || p.pos.z >= maxZ) {
       continue;
     }
     const screen = worldToIso(p.pos, camera, viewportCenter);

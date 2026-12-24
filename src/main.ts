@@ -1301,7 +1301,8 @@ function bootstrap(): void {
         race.cars,
         renderCar,
         {
-          renderGroundLayer: (c, cam, center) => renderGroundSkids(c, race.particles, cam, center),
+          renderGroundLayer: (c, cam, center, minZ, maxZ) =>
+            renderGroundSkids(c, race.particles, cam, center, minZ, maxZ),
           pickups: race.pickups,
           renderPickupFn: renderPickup,
           projectiles: race.projectiles,

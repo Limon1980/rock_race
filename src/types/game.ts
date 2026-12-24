@@ -213,6 +213,12 @@ export interface PickupSpawn {
   pos: Vec2;
 }
 
+export interface TrackOverpassSpan {
+  startIndex: number; // начальный индекс сегмента верхнего моста (включительно)
+  endIndex: number;   // конечный индекс сегмента верхнего моста (включительно)
+  deckZ: number;      // базовая высота полотна моста (обычно 85..100)
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -227,6 +233,8 @@ export interface Track {
   pickupSpawns: PickupSpawn[];
   props: TrackProp[];
   startGrid: Array<{ pos: Vec2; angle: number }>; // 4 стартовые позиции
+  hasOverpass?: boolean;              // true для трасс-восьмёрок (Figure-8) с мостом-эстакадой
+  overpassSpans?: TrackOverpassSpan[]; // диапазоны сегментов верхнего моста
 }
 
 export interface TrackProjection {
@@ -291,6 +299,7 @@ export interface Projectile {
   ttl: number;      // оставшееся время жизни (сек)
   armDelay: number; // задержка активации (для мин)
   active: boolean;
+  trackSegmentIndex?: number; // кэш сегмента трассы для корректного полёта под/на мосту восьмёрки
 }
 
 export interface Pickup {

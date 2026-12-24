@@ -180,6 +180,12 @@ export function projectPointOnTrack(
 
   if (needFullScan) {
     bestDistSq = Number.POSITIVE_INFINITY;
+    let bestScore = Number.POSITIVE_INFINITY;
+    const rawCurrentZ = options?.currentZ;
+    const useHeightPenalty =
+      typeof rawCurrentZ === 'number' && Number.isFinite(rawCurrentZ);
+    const currentZ = useHeightPenalty ? rawCurrentZ : 0;
+
     for (let i = 0; i < count; i += 1) {
       const p0 = points[i];
       const p1 = points[i + 1 < count ? i + 1 : 0];
@@ -200,7 +206,16 @@ export function projectPointOnTrack(
       const dy = pos.y - cy;
       const distSq = dx * dx + dy * dy;
 
-      if (distSq < bestDistSq) {
+      // При наличии currentZ штрафуем сегменты с другого уровня (для трасс-восьмёрок с мостом)
+      let score = distSq;
+      if (useHeightPenalty) {
+        const segZ = p0.elevation + (p1.elevation - p0.elevation) * t;
+        const dz = segZ - currentZ;
+        score = distSq + dz * dz * 6;
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
         bestDistSq = distSq;
         bestSegmentIndex = i;
         bestT = t;
@@ -512,26 +527,72 @@ export function segmentsIntersect2D(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2): boo
 }
 
 /**
+ * Вычисляет параметры [tA, tB] ∈ [0, 1] точки пересечения двух пересекающихся 2D-отрезков.
+ * Для коллинеарных отрезков возвращает [0.5, 0.5] для оценки средней высоты сегментов.
+ */
+function segmentIntersectionParams2D(
+  a1: Vec2,
+  a2: Vec2,
+  b1: Vec2,
+  b2: Vec2,
+): [number, number] {
+  const rx = a2.x - a1.x;
+  const ry = a2.y - a1.y;
+  const sx = b2.x - b1.x;
+  const sy = b2.y - b1.y;
+  const denom = rx * sy - ry * sx;
+
+  if (Math.abs(denom) <= EPSILON) {
+    return [0.5, 0.5];
+  }
+
+  const qpx = b1.x - a1.x;
+  const qpy = b1.y - a1.y;
+  const tA = clamp((qpx * sy - qpy * sx) / denom, 0, 1);
+  const tB = clamp((qpx * ry - qpy * rx) / denom, 0, 1);
+  return [tA, tB];
+}
+
+/**
  * Считает количество пар несмежных пересекающихся сегментов замкнутого контура.
+ * При заданном minVerticalClearance > 0 игнорирует 2D-пересечения, разделённые по высоте
+ * на величину >= minVerticalClearance (разноуровневый мост трассы-восьмёрки).
  */
 function countClosedContourSelfIntersections(
   contour: readonly Vec2[],
+  elevations?: readonly number[],
+  minVerticalClearance = 0,
 ): { count: number; firstPair: [number, number] | null } {
   const n = contour.length;
   let count = 0;
   let firstPair: [number, number] | null = null;
+  const checkClearance =
+    elevations !== undefined &&
+    elevations.length === n &&
+    Number.isFinite(minVerticalClearance) &&
+    minVerticalClearance > 0;
 
   for (let i = 0; i < n; i += 1) {
+    const iNext = (i + 1) % n;
     const a1 = contour[i];
-    const a2 = contour[(i + 1) % n];
+    const a2 = contour[iNext];
     for (let j = i + 2; j < n; j += 1) {
       // Исключаем смежный стык первого и последнего сегментов
       if (i === 0 && j === n - 1) {
         continue;
       }
+      const jNext = (j + 1) % n;
       const b1 = contour[j];
-      const b2 = contour[(j + 1) % n];
+      const b2 = contour[jNext];
       if (segmentsIntersect2D(a1, a2, b1, b2)) {
+        if (checkClearance) {
+          const [tA, tB] = segmentIntersectionParams2D(a1, a2, b1, b2);
+          const zA = elevations[i] + (elevations[iNext] - elevations[i]) * tA;
+          const zB = elevations[j] + (elevations[jNext] - elevations[j]) * tB;
+          if (Math.abs(zA - zB) >= minVerticalClearance) {
+            continue;
+          }
+        }
         count += 1;
         if (!firstPair) {
           firstPair = [i, j];
@@ -543,6 +604,11 @@ function countClosedContourSelfIntersections(
   return { count, firstPair };
 }
 
+export interface TrackRibbonAnalyzeOptions {
+  /** Минимальный 3D-просвет по оси Z, при котором 2D-пересечение кромок моста считается валидным. */
+  minVerticalClearance?: number;
+}
+
 /**
  * Анализирует геометрию ленты трассы с учётом толщины отбойника:
  * проверяет сжатие/заломы кромок, локальный радиус кривизны и самопересечения контуров.
@@ -550,6 +616,7 @@ function countClosedContourSelfIntersections(
 export function analyzeTrackRibbonGeometry(
   centerline: TrackPoint[],
   barrierOffset = TRACK_BARRIER_OFFSET,
+  options?: TrackRibbonAnalyzeOptions,
 ): TrackRibbonMetrics {
   const ribbon = buildTrackRibbon(centerline);
   const n = ribbon.length;
@@ -656,9 +723,12 @@ export function analyzeTrackRibbonGeometry(
     }
   }
 
-  // 3. Проверка самопересечений внешнего контура левой и правой кромок
-  const leftX = countClosedContourSelfIntersections(leftContour);
-  const rightX = countClosedContourSelfIntersections(rightContour);
+  // 3. Проверка самопересечений внешнего контура левой и правой кромок (с учётом 3D-клиренса моста)
+  const minVerticalClearance = options?.minVerticalClearance ?? 0;
+  const elevations =
+    minVerticalClearance > 0 ? ribbon.map((node) => node.elevation) : undefined;
+  const leftX = countClosedContourSelfIntersections(leftContour, elevations, minVerticalClearance);
+  const rightX = countClosedContourSelfIntersections(rightContour, elevations, minVerticalClearance);
 
   return {
     minEdgeProj,

@@ -290,6 +290,49 @@ export class RaceHudRenderer {
       ctx.lineWidth = 2;
       ctx.stroke();
 
+      // Для трасс-восьмёрок рисуем верхний мост вторым слоем с тёмной обводкой-разрывом,
+      // чтобы пересечение «8» отчётливо читалось поверх нижней ветки
+      if (
+        race.track.hasOverpass &&
+        race.track.overpassSpans &&
+        race.track.overpassSpans.length > 0
+      ) {
+        const ptCount = isoPoints.length;
+        ctx.save();
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'round';
+        for (const span of race.track.overpassSpans) {
+          const fromIdx = Math.max(0, Math.min(ptCount - 1, span.startIndex));
+          const toIdx = Math.max(fromIdx, Math.min(ptCount - 1, span.endIndex));
+          if (toIdx - fromIdx < 1) {
+            continue;
+          }
+
+          ctx.beginPath();
+          ctx.moveTo(
+            isoPoints[fromIdx].x * scale + offsetX,
+            isoPoints[fromIdx].y * scale + offsetY,
+          );
+          for (let i = fromIdx + 1; i <= toIdx; i += 1) {
+            ctx.lineTo(isoPoints[i].x * scale + offsetX, isoPoints[i].y * scale + offsetY);
+          }
+
+          // Тёмная подложка-разрыв (lineWidth + 3) визуально отделяет верхний мост от нижней дороги
+          ctx.strokeStyle = 'rgba(10, 10, 16, 0.94)';
+          ctx.lineWidth = 8;
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.85)';
+          ctx.lineWidth = 5;
+          ctx.stroke();
+
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       // Отметка линии старта/финиша (узел 0)
       const startX = isoPoints[0].x * scale + offsetX;
       const startY = isoPoints[0].y * scale + offsetY;
@@ -297,8 +340,10 @@ export class RaceHudRenderer {
       ctx.fillRect(startX - 2.5, startY - 2.5, 5, 5);
     }
 
-    // Цветные точки машин (игрока рисуем поверх ботов)
-    const drawOrder = [...race.cars].sort((a, b) => Number(a.isPlayer) - Number(b.isPlayer));
+    // Цветные точки машин (машины на верхнем уровне поверх нижних, игрока поверх ботов)
+    const drawOrder = [...race.cars].sort(
+      (a, b) => Number(a.isPlayer) - Number(b.isPlayer) || a.pos.z - b.pos.z,
+    );
     for (const car of drawOrder) {
       if (car.isDestroyed) {
         continue;

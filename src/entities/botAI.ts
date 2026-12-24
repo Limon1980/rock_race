@@ -708,6 +708,9 @@ export class BotAIController {
       if (other.id === bot.id || other.isDestroyed) {
         continue;
       }
+      if (Math.abs(other.pos.z - bot.pos.z) > 28) {
+        continue;
+      }
       const dx = other.pos.x - bot.pos.x;
       const dy = other.pos.y - bot.pos.y;
       const dist = Math.hypot(dx, dy);
@@ -747,6 +750,10 @@ export class BotAIController {
 
     for (const proj of race.projectiles) {
       if (!proj.active || proj.kind !== 'mine' || proj.armDelay > 0.15) {
+        continue;
+      }
+      // Игнорируем мины, лежащие на другом уровне моста-восьмёрки
+      if (Math.abs(proj.pos.z - bot.pos.z) > 26) {
         continue;
       }
       const dx = proj.pos.x - bot.pos.x;

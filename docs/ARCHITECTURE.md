@@ -46,8 +46,11 @@
 │   ├── task-22-planet-car-progression-and-traits-done.md # DONE (привязка 4 планет к 4 классам машин, iceGrip/rampBoost/hoverSmoothness/turnSpeedRetention, бейджи в гараже и перебаланс цен $0/$14k/$26k/$42k)
 │   ├── task-23-difficulty-levels-and-smart-bots-done.md # DONE (меню сложности EASY/NORMAL/HARD, сохранение в localStorage/MySQL, объезд/перепрыгивание мин, мягкий rubberbanding, +25% наград на HARD)
 │   ├── task-23b-hard-bot-pace-rebalance-done.md    # DONE (ребаланс прохождения поворотов ботами, дистанционный lookAhead и пиковая локальная кривизна)
-│   ├── task-23c-bot-career-progression-and-balance.md # TODO (постепенная карьерная прогрессия машин и апгрейдов ботов по планетам 1..4 и гонкам 1..4, привязка к классу планеты и сложности EASY/NORMAL/HARD)
-│   └── task-24-figure8-overpass-tracks.md          # TODO (трассы-восьмёрки Figure-8 с разноуровневым мостом-эстакадой, тенью моста, 2-слойным Z-порядком и безопасной физикой/ИИ)
+│   ├── task-23c-bot-career-progression-and-balance-done.md # DONE (постепенная карьерная прогрессия машин и апгрейдов ботов по планетам 1..4 и гонкам 1..4)
+│   ├── task-24-figure8-overpass-tracks.md          # TODO (трассы-восьмёрки Figure-8 с разноуровневым мостом-эстакадой, тенью моста, 2-слойным Z-порядком и безопасной физикой/ИИ)
+│   ├── task-25-fps-render-and-particle-optimization.md # TODO (оптимизация FPS: жёсткий лимит 140 частиц O(1), без shadowBlur, батчинг без фрагментации, frustum culling трассы и лёгкий фон/миникарта)
+│   ├── task-26-camera-stability-and-shake-cleanup.md # TODO (стабилизация камеры: полный запрет смещения по Z, плавный 2D-lerp и screenShake только на сильных боевых событиях/ударах)
+│   └── task-27-relief-smoothing-and-straight-ramps.md # TODO (пологий плавный рельеф на 5–6+ сегментов, мягкие кочки без подброса в воздух и 1–2 крупных трамплина строго на прямых)
 ├── public/
 │   └── audio/
 │       ├── music/          # 6 MP3-треков гоночного саундтрека
@@ -613,7 +616,7 @@ export interface RaceSessionState {
   countdownTimer: number;      // 3..2..1..GO перед стартом
   announcer: AnnouncerMessage | null;
   cameraPos: Vec2;
-  cameraZ?: number;            // плавное вертикальное слежение камеры за groundZ игрока на высоких эстакадах (task-21b)
+  cameraZ?: number;            // фиксированно 0 в гонке (камера никогда не прыгает по оси Z, task-26; поле оставлено опциональным для совместимости)
   screenShake: number;
   isPaused: boolean;
   finishDelayTimer: number | null; // таймер финишного замедления (0.8..1.2 с) перед открытием RaceResults

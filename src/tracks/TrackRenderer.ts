@@ -27,7 +27,13 @@ export interface DepthRenderable {
 }
 
 export interface TrackRenderExtras {
-  renderGroundLayer?: (ctx: CanvasRenderingContext2D, camera: Vec2, viewportCenter: Vec2) => void;
+  renderGroundLayer?: (
+    ctx: CanvasRenderingContext2D,
+    camera: Vec2,
+    viewportCenter: Vec2,
+    minZ?: number,
+    maxZ?: number,
+  ) => void;
   depthItems?: readonly DepthRenderable[];
   pickups?: readonly Pickup[];
   renderPickupFn?: (
@@ -378,6 +384,16 @@ export class TrackRenderer {
   private readonly ribbon: TrackRibbonNode[];
   private readonly theme: PlanetVisualTheme;
   private readonly pillarFloorZ: number;
+  // Предвычисленные данные двухслойного рендера для трасс-восьмёрок (Figure-8)
+  private readonly hasOverpass: boolean;
+  private readonly bridgeDeckThresholdZ: number;
+  private readonly isOverpassSegment: Uint8Array;
+  private readonly suppressedPillarNodes: Uint8Array;
+  private readonly forcedPillarNodes: Uint8Array;
+  private readonly overpassPillarFrontMask: Uint8Array;
+  private readonly underpassLowerSegments: number[] = [];
+  private readonly bridgeShadowSegments: number[] = [];
+  private readonly lowerCrossingZ: number;
   // 5-ступенчатая светотень склонов (0 = крутой спуск .. 2 = ровный .. 4 = крутой подъём)
   private readonly segmentShadeBuckets: Uint8Array;
   // Линии перегибов на стыке у узла i: 1 = выпуклый гребень, -1 = вогнутая лощина, 0 = нет
@@ -433,6 +449,8 @@ export class TrackRenderer {
   private readonly depthQueue: DepthQueueEntry[] = [];
   private readonly visibleSegmentIndices: number[] = [];
   private readonly visiblePillarIndices: number[] = [];
+  private readonly visibleOverpassSegmentIndices: number[] = [];
+  private readonly visibleOverpassFrontPillars: number[] = [];
   private readonly asphaltBuckets: number[][] = Array.from({ length: 10 }, () => []);
   private readonly barrierTopBuckets: number[][] = Array.from({ length: 5 }, () => []);
 
@@ -635,6 +653,194 @@ export class TrackRenderer {
       ).groundZ;
       return [backZ, frontZ] as const;
     });
+
+    // Предвычисление слоёв, тени и безопасных опор для трасс-восьмёрок (hasOverpass)
+    const spans = track.overpassSpans ?? [];
+    this.hasOverpass = track.hasOverpass === true && spans.length > 0 && count >= 3;
+    this.isOverpassSegment = new Uint8Array(count);
+    this.suppressedPillarNodes = new Uint8Array(count);
+    this.forcedPillarNodes = new Uint8Array(count);
+    this.overpassPillarFrontMask = new Uint8Array(count);
+
+    let computedThresholdZ = 50;
+    let computedLowerZ = 0;
+
+    if (this.hasOverpass) {
+      let minDeckZ = Number.POSITIVE_INFINITY;
+      for (const span of spans) {
+        if (Number.isFinite(span.deckZ) && span.deckZ < minDeckZ) {
+          minDeckZ = span.deckZ;
+        }
+      }
+      if (!Number.isFinite(minDeckZ)) {
+        minDeckZ = 90;
+      }
+      // Порог ровно посередине между нижним проездом (~0) и полотном моста (85..100)
+      computedThresholdZ = Math.max(44, Math.min(58, Math.round(minDeckZ * 0.54)));
+
+      // 1. Помечаем все сегменты overpassSpans и связно расширяем на верхнюю часть пандусов (>= thresholdZ)
+      for (const span of spans) {
+        const s0 = Math.max(0, Math.min(count - 1, span.startIndex));
+        const s1 = Math.max(s0, Math.min(count - 1, span.endIndex));
+        for (let i = s0; i <= s1; i += 1) {
+          this.isOverpassSegment[i] = 1;
+        }
+
+        // Связное расширение назад по подъёму до порога bridgeDeckThresholdZ
+        let back = (s0 - 1 + count) % count;
+        for (let guard = 0; guard < count; guard += 1) {
+          if (this.isOverpassSegment[back] === 1) {
+            break;
+          }
+          const next = (back + 1) % count;
+          const midElev = (this.ribbon[back].elevation + this.ribbon[next].elevation) * 0.5;
+          if (midElev < computedThresholdZ) {
+            break;
+          }
+          this.isOverpassSegment[back] = 1;
+          back = (back - 1 + count) % count;
+        }
+
+        // Связное расширение вперёд по спуску до порога bridgeDeckThresholdZ
+        let fwd = (s1 + 1) % count;
+        for (let guard = 0; guard < count; guard += 1) {
+          if (this.isOverpassSegment[fwd] === 1) {
+            break;
+          }
+          const next = (fwd + 1) % count;
+          const midElev = (this.ribbon[fwd].elevation + this.ribbon[next].elevation) * 0.5;
+          if (midElev < computedThresholdZ) {
+            break;
+          }
+          this.isOverpassSegment[fwd] = 1;
+          fwd = (fwd + 1) % count;
+        }
+      }
+
+      // 2. Определяем зону перекрёстка: нижние сегменты под мостом и верхние сегменты, отбрасывающие тень
+      const underpassLowerSet = new Set<number>();
+      const bridgeShadowSet = new Set<number>();
+
+      for (let i = 0; i < count; i += 1) {
+        if (this.isOverpassSegment[i] !== 1) {
+          continue;
+        }
+        const hi = this.ribbon[i];
+        for (let j = 0; j < count; j += 1) {
+          if (this.isOverpassSegment[j] !== 0) {
+            continue;
+          }
+          const lo = this.ribbon[j];
+          const dist = Math.hypot(hi.center.x - lo.center.x, hi.center.y - lo.center.y);
+          if (dist <= hi.halfWidth + lo.halfWidth + 140) {
+            underpassLowerSet.add(j);
+            bridgeShadowSet.add(i);
+          }
+        }
+      }
+
+      // Расширяем наборы на ±2 соседних сегмента для чистого клипа и ровного края тени
+      const expandSet = (source: Set<number>, requiredMask: 0 | 1): number[] => {
+        const expanded = new Set<number>(source);
+        for (const idx of source) {
+          for (let d = -2; d <= 2; d += 1) {
+            const k = (idx + d + count) % count;
+            if (this.isOverpassSegment[k] === requiredMask) {
+              expanded.add(k);
+            }
+          }
+        }
+        return Array.from(expanded).sort((a, b) => a - b);
+      };
+
+      const lowerSegs = expandSet(underpassLowerSet, 0);
+      const shadowSegs = expandSet(bridgeShadowSet, 1);
+      this.underpassLowerSegments.push(...lowerSegs);
+      this.bridgeShadowSegments.push(...shadowSegs);
+
+      if (lowerSegs.length > 0) {
+        let sumZ = 0;
+        for (const j of lowerSegs) {
+          sumZ += this.ribbon[j].elevation;
+        }
+        computedLowerZ = sumZ / lowerSegs.length;
+      }
+
+      // 3. Подавляем колонны верхнего моста, попадающие на полотно нижней ветки, и ставим крайние опоры
+      for (let i = 0; i < count; i += 1) {
+        if (this.isOverpassSegment[i] !== 1) {
+          continue;
+        }
+        const node = this.ribbon[i];
+        const nearSide = this.segmentNearSide[i];
+        const edge = nearSide < 0 ? node.left : node.right;
+        const px = edge.x - node.rightNormal.x * nearSide * PILLAR_INSET;
+        const py = edge.y - node.rightNormal.y * nearSide * PILLAR_INSET;
+
+        let hitsLowerRoad = false;
+        let nearestLowerDistSq = Number.POSITIVE_INFINITY;
+        let nearestLowerDepth = 0;
+
+        for (let j = 0; j < count; j += 1) {
+          if (this.isOverpassSegment[j] !== 0) {
+            continue;
+          }
+          const lo0 = this.ribbon[j];
+          const lo1 = this.ribbon[(j + 1) % count];
+          const segX = lo1.center.x - lo0.center.x;
+          const segY = lo1.center.y - lo0.center.y;
+          const segLenSq = segX * segX + segY * segY;
+          let t = 0;
+          if (segLenSq > 1e-6) {
+            const rawT = ((px - lo0.center.x) * segX + (py - lo0.center.y) * segY) / segLenSq;
+            t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+          }
+          const cx = lo0.center.x + segX * t;
+          const cy = lo0.center.y + segY * t;
+          const dx = px - cx;
+          const dy = py - cy;
+          const distSq = dx * dx + dy * dy;
+
+          if (distSq < nearestLowerDistSq) {
+            nearestLowerDistSq = distSq;
+            nearestLowerDepth = cx + cy;
+          }
+
+          const lowerHalfW = lo0.halfWidth + (lo1.halfWidth - lo0.halfWidth) * t;
+          const forbiddenRadius = lowerHalfW + 32;
+          if (distSq <= forbiddenRadius * forbiddenRadius) {
+            hitsLowerRoad = true;
+          }
+        }
+
+        if (hitsLowerRoad) {
+          this.suppressedPillarNodes[i] = 1;
+        } else {
+          // Передние опоры (ближе к камере, чем нижняя дорога) рисуются в Проходе 2,
+          // задние опоры (дальше от камеры) — в Проходе 1 ДО нижнего полотна
+          const pillarDepth = px + py;
+          this.overpassPillarFrontMask[i] = pillarDepth > nearestLowerDepth + 8 ? 1 : 0;
+        }
+      }
+
+      // Принудительно ставим симметричные крайние опоры сразу по краям пролёта над нижней дорогой
+      for (let i = 0; i < count; i += 1) {
+        if (this.isOverpassSegment[i] !== 1 || this.suppressedPillarNodes[i] === 1) {
+          continue;
+        }
+        const prev = (i - 1 + count) % count;
+        const next = (i + 1) % count;
+        if (
+          (this.isOverpassSegment[prev] === 1 && this.suppressedPillarNodes[prev] === 1) ||
+          (this.isOverpassSegment[next] === 1 && this.suppressedPillarNodes[next] === 1)
+        ) {
+          this.forcedPillarNodes[i] = 1;
+        }
+      }
+    }
+
+    this.bridgeDeckThresholdZ = computedThresholdZ;
+    this.lowerCrossingZ = computedLowerZ;
   }
 
   /**
@@ -656,6 +862,8 @@ export class TrackRenderer {
 
   /**
    * Выполняет полную отрисовку трассы, объектов и машин с Painter's Algorithm по глубине.
+   * Для трасс-восьмёрок (hasOverpass) использует двухслойный 3D-проход:
+   * Слой 1 (нижняя дорога + тень моста + нижние машины) -> Слой 2 (верхний мост + верхние машины).
    */
   public render(
     ctx: CanvasRenderingContext2D,
@@ -676,26 +884,156 @@ export class TrackRenderer {
     const height = ctx.canvas.height;
 
     this.renderIndustrialBackground(ctx, camera, viewportCenter, width, height);
-    this.renderTrackDeckAndSurface(ctx, camera, viewportCenter, width, height);
-    this.renderStartFinishLine(ctx, camera, viewportCenter, width, height);
-    this.renderRamps(ctx, camera, viewportCenter, width, height);
 
-    // Наземные эффекты (следы шин) рисуются непосредственно на полотне
-    if (extras?.renderGroundLayer) {
-      extras.renderGroundLayer(ctx, camera, viewportCenter);
+    if (!this.hasOverpass) {
+      // Быстрый однослойный путь для обычных кольцевых трасс (без накладных расходов)
+      this.renderTrackDeckAndSurface(ctx, camera, viewportCenter, width, height);
+      this.renderStartFinishLine(ctx, camera, viewportCenter, width, height);
+      this.renderRamps(ctx, camera, viewportCenter, width, height, 'all');
+
+      if (extras?.renderGroundLayer) {
+        extras.renderGroundLayer(ctx, camera, viewportCenter);
+      }
+
+      this.renderDepthPass(
+        ctx,
+        this.visibleSegmentIndices,
+        'all',
+        camera,
+        viewportCenter,
+        width,
+        height,
+        timeSec,
+        cars,
+        renderCarFn,
+        extras,
+      );
+      return;
     }
 
-    // Собираем отбойники, пропсы, машины и боевые объекты в переиспользуемую очередь глубины
+    // Двухслойный 3D-проход для трасс-восьмёрок (Figure-8) с мостом-эстакадой
+    const camX = camera.x;
+    const camY = camera.y;
+    const vpX = viewportCenter.x;
+    const vpY = viewportCenter.y;
+    this.collectVisibleSegmentsSplit(camX, camY, vpX, vpY, width, height);
+
+    // Проход 1: нижний уровень полотна, задние опоры, тень моста и все нижние сущности
+    this.renderDeckSegmentsBatched(
+      ctx,
+      this.visibleSegmentIndices,
+      this.visiblePillarIndices,
+      camX,
+      camY,
+      vpX,
+      vpY,
+    );
+    this.renderOverpassShadowOnLowerDeck(ctx, camX, camY, vpX, vpY);
+    this.renderStartFinishLine(ctx, camera, viewportCenter, width, height);
+    this.renderRamps(ctx, camera, viewportCenter, width, height, 'lower');
+
+    if (extras?.renderGroundLayer) {
+      extras.renderGroundLayer(
+        ctx,
+        camera,
+        viewportCenter,
+        Number.NEGATIVE_INFINITY,
+        this.bridgeDeckThresholdZ,
+      );
+    }
+
+    this.renderDepthPass(
+      ctx,
+      this.visibleSegmentIndices,
+      'lower',
+      camera,
+      viewportCenter,
+      width,
+      height,
+      timeSec,
+      cars,
+      renderCarFn,
+      extras,
+    );
+
+    // Проход 2: верхний мост-эстакада (передние опоры, полотно, шипастые борта и верхние сущности)
+    if (
+      this.visibleOverpassSegmentIndices.length > 0 ||
+      this.visibleOverpassFrontPillars.length > 0
+    ) {
+      this.renderDeckSegmentsBatched(
+        ctx,
+        this.visibleOverpassSegmentIndices,
+        this.visibleOverpassFrontPillars,
+        camX,
+        camY,
+        vpX,
+        vpY,
+      );
+    }
+    this.renderRamps(ctx, camera, viewportCenter, width, height, 'upper');
+
+    if (extras?.renderGroundLayer) {
+      extras.renderGroundLayer(
+        ctx,
+        camera,
+        viewportCenter,
+        this.bridgeDeckThresholdZ,
+        Number.POSITIVE_INFINITY,
+      );
+    }
+
+    this.renderDepthPass(
+      ctx,
+      this.visibleOverpassSegmentIndices,
+      'upper',
+      camera,
+      viewportCenter,
+      width,
+      height,
+      timeSec,
+      cars,
+      renderCarFn,
+      extras,
+    );
+  }
+
+  private matchesLayerZ(z: number, layer: 'all' | 'lower' | 'upper'): boolean {
+    if (layer === 'all') {
+      return true;
+    }
+    return layer === 'upper' ? z >= this.bridgeDeckThresholdZ : z < this.bridgeDeckThresholdZ;
+  }
+
+  private renderDepthPass(
+    ctx: CanvasRenderingContext2D,
+    barrierSegments: readonly number[],
+    layer: 'all' | 'lower' | 'upper',
+    camera: Vec2,
+    viewportCenter: Vec2,
+    width: number,
+    height: number,
+    timeSec: number,
+    cars: readonly Car[],
+    renderCarFn: (
+      ctx: CanvasRenderingContext2D,
+      car: Car,
+      camera: Vec2,
+      viewportCenter: Vec2,
+      timeSec?: number,
+    ) => void,
+    extras?: TrackRenderExtras,
+  ): void {
     const queue = this.depthQueue;
     queue.length = 0;
 
-    this.collectBarrierSegments(queue);
-    this.collectProps(queue, camera, viewportCenter, width, height);
+    this.collectBarrierSegments(queue, barrierSegments);
+    this.collectProps(queue, camera, viewportCenter, width, height, layer);
 
     if (extras?.pickups && extras.renderPickupFn) {
       for (let i = 0; i < extras.pickups.length; i += 1) {
         const pickup = extras.pickups[i];
-        if (!pickup.active) {
+        if (!pickup.active || !this.matchesLayerZ(pickup.groundZ, layer)) {
           continue;
         }
         const screen = world2DToIso(pickup.pos, camera, viewportCenter, pickup.groundZ);
@@ -716,6 +1054,11 @@ export class TrackRenderer {
         if (!proj.active) {
           continue;
         }
+        // Ракета летит на groundZ + 11, поэтому корректируем порог разделения уровней
+        const projLayerZ = proj.kind === 'missile' ? proj.pos.z - 8 : proj.pos.z;
+        if (!this.matchesLayerZ(projLayerZ, layer)) {
+          continue;
+        }
         const screen = worldToIso(proj.pos, camera, viewportCenter);
         if (!isNearViewport(screen, width, height, ENTITY_CULL_MARGIN)) {
           continue;
@@ -732,7 +1075,7 @@ export class TrackRenderer {
     if (extras?.particles && extras.renderParticleFn) {
       for (let i = 0; i < extras.particles.length; i += 1) {
         const particle = extras.particles[i];
-        if (particle.kind === 'skid') {
+        if (particle.kind === 'skid' || !this.matchesLayerZ(particle.pos.z, layer)) {
           continue;
         }
         const screen = worldToIso(particle.pos, camera, viewportCenter);
@@ -747,7 +1090,7 @@ export class TrackRenderer {
       }
     }
 
-    if (extras?.depthItems) {
+    if (extras?.depthItems && layer !== 'upper') {
       for (let i = 0; i < extras.depthItems.length; i += 1) {
         const item = extras.depthItems[i];
         queue.push({
@@ -761,7 +1104,10 @@ export class TrackRenderer {
     for (let i = 0; i < cars.length; i += 1) {
       const car = cars[i];
       if (!car.isDestroyed) {
-        // Небольшая поправка по высоте гарантирует, что летящая машина рисуется поверх наземных мин
+        // Опираемся на car.groundZ: машина, прыгнувшая под мостом, остаётся ПОД мостом
+        if (!this.matchesLayerZ(car.groundZ, layer)) {
+          continue;
+        }
         const altitudeBias = Math.max(0, car.pos.z - car.groundZ) * 0.15;
         queue.push({
           kind: 'car',
@@ -769,6 +1115,10 @@ export class TrackRenderer {
           car,
         });
       }
+    }
+
+    if (queue.length === 0) {
+      return;
     }
 
     queue.sort((a, b) => a.depth - b.depth);
@@ -1004,6 +1354,155 @@ export class TrackRenderer {
   }
 
   /**
+   * Для трасс-восьмёрок (hasOverpass) за один проход собирает видимые сегменты и опоры,
+   * разделяя их на нижний уровень и верхний мост-эстакаду, и проецирует узлы 1 раз за кадр.
+   */
+  private collectVisibleSegmentsSplit(
+    camX: number,
+    camY: number,
+    vpX: number,
+    vpY: number,
+    width: number,
+    height: number,
+  ): void {
+    const count = this.ribbon.length;
+    this.renderFrameId += 1;
+    if (this.renderFrameId >= 0xfffffffe) {
+      this.nodeProjectedFrame.fill(0);
+      this.renderFrameId = 1;
+    }
+
+    const lowerSegs = this.visibleSegmentIndices;
+    const lowerPillars = this.visiblePillarIndices;
+    const upperSegs = this.visibleOverpassSegmentIndices;
+    const upperFrontPillars = this.visibleOverpassFrontPillars;
+    lowerSegs.length = 0;
+    lowerPillars.length = 0;
+    upperSegs.length = 0;
+    upperFrontPillars.length = 0;
+
+    if (count < 2) {
+      return;
+    }
+
+    for (let i = 0; i < count; i += 1) {
+      const a = this.ribbon[i];
+      const dx = a.center.x - camX;
+      const dy = a.center.y - camY;
+      const sx = vpX + (dx - dy) * ISO_SCALE_X;
+      const sy = vpY + (dx + dy) * ISO_SCALE_Y - a.elevation * ISO_SCALE_Z;
+      if (!isNearViewportXY(sx, sy, width, height)) {
+        continue;
+      }
+
+      const next = i + 1 < count ? i + 1 : 0;
+      this.ensureNodeProjected(i, camX, camY, vpX, vpY);
+      this.ensureNodeProjected(next, camX, camY, vpX, vpY);
+
+      if (this.isOverpassSegment[i] === 1) {
+        upperSegs.push(i);
+        const wantPillar =
+          this.suppressedPillarNodes[i] === 0 &&
+          (i % PILLAR_NODE_STEP === 0 || this.forcedPillarNodes[i] === 1);
+        if (wantPillar) {
+          if (this.overpassPillarFrontMask[i] === 1) {
+            upperFrontPillars.push(i);
+          } else {
+            // Задние опоры моста рисуются до нижнего полотна для честной 3D-окклюзии
+            lowerPillars.push(i);
+          }
+        }
+      } else {
+        lowerSegs.push(i);
+        if (i % PILLAR_NODE_STEP === 0) {
+          lowerPillars.push(i);
+        }
+      }
+    }
+  }
+
+  /**
+   * Рисует полупрозрачную тёмную тень верхнего моста строго поверх нижнего асфальта
+   * в зоне перекрёстка (клип по видимым нижним сегментам под мостом).
+   */
+  private renderOverpassShadowOnLowerDeck(
+    ctx: CanvasRenderingContext2D,
+    camX: number,
+    camY: number,
+    vpX: number,
+    vpY: number,
+  ): void {
+    const lowerSegs = this.underpassLowerSegments;
+    const shadowSegs = this.bridgeShadowSegments;
+    if (lowerSegs.length === 0 || shadowSegs.length === 0) {
+      return;
+    }
+
+    const frameId = this.renderFrameId;
+    const count = this.ribbon.length;
+    let hasVisibleLower = false;
+    for (let k = 0; k < lowerSegs.length; k += 1) {
+      const idx = lowerSegs[k];
+      if (this.nodeProjectedFrame[idx] === frameId) {
+        hasVisibleLower = true;
+        break;
+      }
+    }
+    if (!hasVisibleLower) {
+      return;
+    }
+
+    const leftX = this.nodeLeftX;
+    const leftY = this.nodeLeftY;
+    const rightX = this.nodeRightX;
+    const rightY = this.nodeRightY;
+
+    ctx.save();
+    ctx.beginPath();
+    for (let k = 0; k < lowerSegs.length; k += 1) {
+      const i = lowerSegs[k];
+      const next = i + 1 < count ? i + 1 : 0;
+      this.ensureNodeProjected(i, camX, camY, vpX, vpY);
+      this.ensureNodeProjected(next, camX, camY, vpX, vpY);
+      ctx.moveTo(leftX[i], leftY[i]);
+      ctx.lineTo(rightX[i], rightY[i]);
+      ctx.lineTo(rightX[next], rightY[next]);
+      ctx.lineTo(leftX[next], leftY[next]);
+      ctx.closePath();
+    }
+    ctx.clip();
+
+    // Проецируем контур верхнего моста на высоту нижней дороги со смещением от света сверху-слева
+    const baseY = vpY - this.lowerCrossingZ * ISO_SCALE_Z;
+    const shadowShiftX = 18;
+    const shadowShiftY = 12;
+
+    ctx.beginPath();
+    for (let k = 0; k < shadowSegs.length; k += 1) {
+      const i = shadowSegs[k];
+      const next = i + 1 < count ? i + 1 : 0;
+
+      const l0x = this.worldLeftOuterX[i] + shadowShiftX - camX;
+      const l0y = this.worldLeftOuterY[i] + shadowShiftY - camY;
+      const r0x = this.worldRightOuterX[i] + shadowShiftX - camX;
+      const r0y = this.worldRightOuterY[i] + shadowShiftY - camY;
+      const r1x = this.worldRightOuterX[next] + shadowShiftX - camX;
+      const r1y = this.worldRightOuterY[next] + shadowShiftY - camY;
+      const l1x = this.worldLeftOuterX[next] + shadowShiftX - camX;
+      const l1y = this.worldLeftOuterY[next] + shadowShiftY - camY;
+
+      ctx.moveTo(vpX + (l0x - l0y) * ISO_SCALE_X, baseY + (l0x + l0y) * ISO_SCALE_Y);
+      ctx.lineTo(vpX + (r0x - r0y) * ISO_SCALE_X, baseY + (r0x + r0y) * ISO_SCALE_Y);
+      ctx.lineTo(vpX + (r1x - r1y) * ISO_SCALE_X, baseY + (r1x + r1y) * ISO_SCALE_Y);
+      ctx.lineTo(vpX + (l1x - l1y) * ISO_SCALE_X, baseY + (l1x + l1y) * ISO_SCALE_Y);
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /**
    * Рисует объёмную эстакаду батчами (~30 draw calls вместо >500) с сохранением
    * цилиндрических колонн-опор, толстого торца плиты, 5-ступенчатой светотени асфальта,
    * кромок безопасности, осевой разметки и контрастных линий рёбер на перегибах.
@@ -1053,7 +1552,23 @@ export class TrackRenderer {
       }
     }
 
-    if (visible.length === 0) {
+    this.renderDeckSegmentsBatched(ctx, visible, pillars, camX, camY, vpX, vpY);
+  }
+
+  /**
+   * Рисует произвольный набор видимых сегментов полотна и опор батчами (единый движок для 1- и 2-слойного рендера).
+   */
+  private renderDeckSegmentsBatched(
+    ctx: CanvasRenderingContext2D,
+    visible: readonly number[],
+    pillars: number[],
+    camX: number,
+    camY: number,
+    vpX: number,
+    vpY: number,
+  ): void {
+    const count = this.ribbon.length;
+    if (visible.length === 0 && pillars.length === 0) {
       return;
     }
 
@@ -1075,6 +1590,10 @@ export class TrackRenderer {
         vpX,
         vpY,
       );
+    }
+
+    if (visible.length === 0) {
+      return;
     }
 
     const leftX = this.nodeLeftX;
@@ -1371,11 +1890,15 @@ export class TrackRenderer {
     viewportCenter: Vec2,
     width: number,
     height: number,
+    layer: 'all' | 'lower' | 'upper' = 'all',
   ): void {
     for (let i = 0; i < this.track.ramps.length; i += 1) {
       const ramp = this.track.ramps[i];
       const ends = this.rampBaseZEnds[i] ?? ([0, 0] as const);
       const midZ = (ends[0] + ends[1]) * 0.5;
+      if (!this.matchesLayerZ(midZ, layer)) {
+        continue;
+      }
       const centerIso = world2DToIso(ramp.pos, camera, viewportCenter, midZ);
       if (!isNearViewport(centerIso, width, height)) {
         continue;
@@ -1494,8 +2017,10 @@ export class TrackRenderer {
    * Добавляет видимые сегменты шипастых отбойников в очередь сортировки по глубине
    * с предвычисленными значениями глубины (без повторной геометрии на кадр).
    */
-  private collectBarrierSegments(queue: DepthQueueEntry[]): void {
-    const visible = this.visibleSegmentIndices;
+  private collectBarrierSegments(
+    queue: DepthQueueEntry[],
+    visible: readonly number[],
+  ): void {
     const leftDepths = this.barrierLeftDepths;
     const rightDepths = this.barrierRightDepths;
 
@@ -1726,9 +2251,13 @@ export class TrackRenderer {
     viewportCenter: Vec2,
     width: number,
     height: number,
+    layer: 'all' | 'lower' | 'upper' = 'all',
   ): void {
     for (let i = 0; i < this.track.props.length; i += 1) {
       const prop = this.track.props[i];
+      if (!this.matchesLayerZ(prop.pos.z, layer)) {
+        continue;
+      }
       const screen = worldToIso(prop.pos, camera, viewportCenter);
       if (!isNearViewport(screen, width, height)) {
         continue;

@@ -39,7 +39,7 @@ export function createPickupsForTrack(track: Track): Pickup[] {
 export function updatePickupsPure(
   cars: Car[],
   pickups: Pickup[],
-  track: Track,
+  _track: Track,
 ): PickupCollectedDetail[] {
   const collected: PickupCollectedDetail[] = [];
 
@@ -60,9 +60,8 @@ export function updatePickupsPure(
         continue;
       }
 
-      // Небольшой допуск по высоте, чтобы пикап можно было подхватить на невысоком прыжке
-      const altitude = car.pos.z - car.groundZ;
-      if (altitude > PICKUP_MAX_ALTITUDE_Z) {
+      // Двусторонняя проверка высоты: нельзя подобрать пикап с другого уровня моста-восьмёрки
+      if (Math.abs(car.pos.z - pickup.groundZ) > PICKUP_MAX_ALTITUDE_Z) {
         continue;
       }
 
@@ -76,13 +75,12 @@ export function updatePickupsPure(
       pickup.active = false;
       pickup.respawnOnLap = car.lap + 1;
 
-      const proj = projectPointOnTrack(pickup.pos, track);
       collected.push({
         carId: car.id,
         kind: pickup.kind,
         value: pickup.value,
         pos: { x: pickup.pos.x, y: pickup.pos.y },
-        groundZ: proj.groundZ,
+        groundZ: pickup.groundZ,
       });
       break;
     }

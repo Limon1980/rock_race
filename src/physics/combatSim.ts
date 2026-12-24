@@ -135,6 +135,8 @@ export function updateCarTimersAndRespawnPure(
   let spawnX = track.startGrid[0]?.pos.x ?? 0;
   let spawnY = track.startGrid[0]?.pos.y ?? 0;
   let spawnAngle = track.startGrid[0]?.angle ?? 0;
+  let spawnHintSegment: number | undefined;
+  let spawnExpectedZ: number | undefined;
 
   if (checkpoints.length > 0) {
     const lastPassedIndex =
@@ -143,9 +145,40 @@ export function updateCarTimersAndRespawnPure(
     spawnX = cp.pos.x;
     spawnY = cp.pos.y;
     spawnAngle = Math.atan2(cp.normal.y, cp.normal.x);
+
+    // На трассах-восьмёрках однозначно определяем сегмент и высоту чекпоинта по направлению створа cp.normal
+    const pts = track.centerline;
+    const n = pts.length;
+    if (n >= 2) {
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < n; i += 1) {
+        const p0 = pts[i];
+        const p1 = pts[i + 1 < n ? i + 1 : 0];
+        const sx = p1.x - p0.x;
+        const sy = p1.y - p0.y;
+        const sLen = Math.hypot(sx, sy);
+        if (sLen > 1e-4) {
+          const align = (sx * cp.normal.x + sy * cp.normal.y) / sLen;
+          if (align < 0.45) {
+            continue;
+          }
+        }
+        const dx = p0.x - spawnX;
+        const dy = p0.y - spawnY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          spawnHintSegment = i;
+          spawnExpectedZ = p0.elevation;
+        }
+      }
+    }
   }
 
-  const projection = projectPointOnTrack({ x: spawnX, y: spawnY }, track);
+  const projection = projectPointOnTrack({ x: spawnX, y: spawnY }, track, {
+    hintSegmentIndex: spawnHintSegment,
+    currentZ: spawnExpectedZ,
+  });
   car.pos.x = projection.closestPoint.x;
   car.pos.y = projection.closestPoint.y;
   car.pos.z = projection.groundZ;
@@ -213,6 +246,7 @@ export function tryFireMissilePure(
     ttl: MISSILE_TTL,
     armDelay: 0,
     active: true,
+    trackSegmentIndex: car.trackSegmentIndex,
   };
 
   projectiles.push(projectile);
@@ -266,6 +300,7 @@ export function tryDropMinePure(
     ttl: MINE_TTL,
     armDelay: MINE_ARM_DELAY,
     active: true,
+    trackSegmentIndex: projection.segmentIndex,
   };
 
   projectiles.push(projectile);
@@ -308,7 +343,12 @@ export function updateProjectilesPure(
       proj.pos.z += proj.vel.z * dt;
 
       // Столкновение ракеты с отбойником и адаптация высоты полёта к рельефу полотна
-      const wallProj = projectPointOnTrack({ x: proj.pos.x, y: proj.pos.y }, track);
+      // Передаём trackSegmentIndex и currentZ, чтобы ракета под мостом не врезалась в борт верхнего моста
+      const wallProj = projectPointOnTrack({ x: proj.pos.x, y: proj.pos.y }, track, {
+        hintSegmentIndex: proj.trackSegmentIndex,
+        currentZ: proj.pos.z,
+      });
+      proj.trackSegmentIndex = wallProj.segmentIndex;
       const targetZ = wallProj.groundZ + 11;
       proj.pos.z += (targetZ - proj.pos.z) * Math.min(1, dt * 14);
       if (wallProj.distanceToEdge <= 5) {
@@ -378,9 +418,10 @@ export function updateProjectilesPure(
         continue;
       }
 
-      // Ключевая механика 2.5D: при высоте >= 14 над полотном мина безопасно перелетается
+      // Ключевая механика 2.5D и разноуровневого моста:
+      // при высоте >= 14 над миной она перелетается, а машина ПОД мостом (<= -18) не задевает мину НА мосту
       const clearanceZ = target.pos.z - proj.pos.z;
-      if (clearanceZ >= MINE_CLEARANCE_Z) {
+      if (clearanceZ >= MINE_CLEARANCE_Z || clearanceZ <= -18) {
         continue;
       }
 
