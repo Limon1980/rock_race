@@ -59,7 +59,7 @@ function getAirBladeGlowSprite(): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const gCtx = canvas.getContext('2d');
+  const gCtx = canvas.getContext('2d', { willReadFrequently: true });
   if (!gCtx) {
     return null;
   }

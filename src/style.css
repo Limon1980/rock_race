@@ -30,7 +30,6 @@ body {
   width: min(100vw, calc(100vh * 16 / 9));
   height: min(100vh, calc(100vw * 9 / 16));
   border: 2px solid #443535;
-  box-shadow: 0 0 36px rgba(255, 110, 20, 0.22);
   background-color: #121216;
   image-rendering: pixelated;
 }

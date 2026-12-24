@@ -64,7 +64,7 @@ function createIconSprite(drawFn: (ctx: CanvasRenderingContext2D) => void): HTML
   const canvas = document.createElement('canvas');
   canvas.width = ICON_SPRITE_SIZE;
   canvas.height = ICON_SPRITE_SIZE;
-  const gCtx = canvas.getContext('2d');
+  const gCtx = canvas.getContext('2d', { willReadFrequently: true });
   if (!gCtx) {
     return null;
   }

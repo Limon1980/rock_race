@@ -382,7 +382,7 @@ export class RaceHudRenderer {
     const canvas = document.createElement('canvas');
     canvas.width = this.minimapBox.w;
     canvas.height = this.minimapBox.h;
-    const bgCtx = canvas.getContext('2d');
+    const bgCtx = canvas.getContext('2d', { willReadFrequently: true });
     if (!bgCtx) {
       return null;
     }

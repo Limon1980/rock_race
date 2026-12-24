@@ -545,7 +545,7 @@ export class GarageScreen {
     const sprite = document.createElement('canvas');
     sprite.width = size;
     sprite.height = size;
-    const sCtx = sprite.getContext('2d');
+    const sCtx = sprite.getContext('2d', { willReadFrequently: true });
     if (!sCtx) {
       return null;
     }
@@ -627,7 +627,7 @@ export class GarageScreen {
     const canvas = document.createElement('canvas');
     canvas.width = this.canvasWidth;
     canvas.height = this.canvasHeight;
-    const bgCtx = canvas.getContext('2d');
+    const bgCtx = canvas.getContext('2d', { willReadFrequently: true });
     if (!bgCtx) {
       return null;
     }
