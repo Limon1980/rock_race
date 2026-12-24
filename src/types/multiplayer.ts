@@ -115,6 +115,7 @@ export interface CarSnapshot {
   kills: number;
   moneyCollected: number;
   ammo: CarAmmo;
+  lastInputSeq?: number; // последний обработанный сервером seq ввода для Client-Side Prediction
 }
 
 export interface ProjectileSnapshot {

@@ -704,29 +704,31 @@ export class GarageScreen {
       inset: true,
     });
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(bayX + 2, bayY + 2, bayW - 4, bayH - 4);
-    ctx.clip();
+    const innerLeft = bayX + 2;
+    const innerTop = bayY + 2;
+    const innerRight = bayX + bayW - 2;
+    const innerBottom = bayY + bayH - 2;
 
-    // Индустриальная металлическая решётка на задней стенке
+    // Индустриальная металлическая решётка на задней стенке (математически в пределах отсека, без клиппинга Canvas)
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let gx = bayX + 16; gx < bayX + bayW; gx += 16) {
+    for (let gx = bayX + 16; gx < innerRight; gx += 16) {
       ctx.moveTo(gx, bayY + 14);
-      ctx.lineTo(gx, bayY + bayH);
+      ctx.lineTo(gx, innerBottom);
     }
-    for (let gy = bayY + 24; gy < bayY + bayH; gy += 16) {
-      ctx.moveTo(bayX, gy);
-      ctx.lineTo(bayX + bayW, gy);
+    for (let gy = bayY + 24; gy < innerBottom; gy += 16) {
+      ctx.moveTo(innerLeft, gy);
+      ctx.lineTo(innerRight, gy);
     }
     ctx.stroke();
 
-    // Верхняя балка прожекторов и 3 направленных конуса света
+    // Верхняя балка прожекторов и 3 направленных конуса света (геометрия строго внутри innerLeft..innerRight)
     const podiumX = 198;
     const podiumY = 216;
     const lampXs = [bayX + 52, podiumX, bayX + bayW - 52];
+    const coneTopY = Math.max(innerTop, bayY + 10);
+    const coneBotY = Math.min(innerBottom, podiumY + 52);
 
     for (let i = 0; i < lampXs.length; i += 1) {
       const lx = lampXs[i];
@@ -742,19 +744,21 @@ export class GarageScreen {
         coneGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
       }
 
+      const botRightX = Math.min(innerRight, podiumX + (isCenter ? 78 : (i === 0 ? 40 : 108)));
+      const botLeftX = Math.max(innerLeft, podiumX - (isCenter ? 78 : (i === 0 ? 108 : 40)));
       ctx.fillStyle = coneGrad;
       ctx.beginPath();
-      ctx.moveTo(lx - 6, bayY + 10);
-      ctx.lineTo(lx + 6, bayY + 10);
-      ctx.lineTo(podiumX + (isCenter ? 78 : (i === 0 ? 40 : 108)), podiumY + 52);
-      ctx.lineTo(podiumX - (isCenter ? 78 : (i === 0 ? 108 : 40)), podiumY + 52);
+      ctx.moveTo(Math.max(innerLeft, lx - 6), coneTopY);
+      ctx.lineTo(Math.min(innerRight, lx + 6), coneTopY);
+      ctx.lineTo(botRightX, coneBotY);
+      ctx.lineTo(botLeftX, coneBotY);
       ctx.closePath();
       ctx.fill();
     }
 
     // Металлическая балка со светильниками сверху
     ctx.fillStyle = '#252a38';
-    ctx.fillRect(bayX + 2, bayY + 2, bayW - 4, 10);
+    ctx.fillRect(innerLeft, innerTop, bayW - 4, 10);
     for (let i = 0; i < lampXs.length; i += 1) {
       const lx = lampXs[i];
       ctx.fillStyle = '#475569';
@@ -801,8 +805,6 @@ export class GarageScreen {
     ctx.beginPath();
     ctx.ellipse(podiumX, podiumCy, rx * 0.68, ry * 0.68, 0, 0, Math.PI * 2);
     ctx.stroke();
-
-    ctx.restore();
 
     // 4. Статическая правая панель статов
     this.drawBeveledPanel(ctx, 626, 94, 310, 138, {
@@ -1016,7 +1018,7 @@ export class GarageScreen {
   }
 
   /**
-   * Рисует диагональную жёлто-чёрную полосу безопасности без ctx.clip(),
+   * Рисует диагональную жёлто-чёрную полосу безопасности без клиппинга Canvas,
    * аналитически обрезая каждую наклонную полосу по горизонтальным границам [x, x + w].
    */
   private drawHazardStripe(
@@ -1367,12 +1369,8 @@ export class GarageScreen {
     const ry = 34;
     const statusRingColor = isActive ? '#ffd633' : isOwned ? '#38bdf8' : '#94a3b8';
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(bayX + 2, bayY + 2, bayW - 4, bayH - 4);
-    ctx.clip();
-
-    // Вращающиеся радиальные сегментные метки (синхронно с углом машины)
+    // Вращающиеся радиальные сегментные метки, кольцо и 3D-машина полностью помещаются
+    // внутри ниши 248×176 — рисуем напрямую без аппаратного клиппинга на 60 Гц
     const turntableAngle = this.elapsedTime * 0.75 + 0.55;
     ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
     ctx.lineWidth = 1.4;
@@ -1403,7 +1401,10 @@ export class GarageScreen {
     });
     ctx.restore();
 
-    ctx.restore(); // конец clip отсека подиума
+    // Чёткая рамка отсека поверх без клиппинга
+    ctx.strokeStyle = '#3a3f52';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bayX, bayY, bayW, bayH);
 
     // Стрелки переключения машин < и >
     this.drawMetallicButton(ctx, this.carPrevRect, {

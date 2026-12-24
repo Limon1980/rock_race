@@ -93,6 +93,7 @@ const ENTITY_CULL_MARGIN = 64;
 const CREASE_SLOPE_DELTA = 0.065;
 const OVERPASS_SHADOW_SHIFT_X = 18;
 const OVERPASS_SHADOW_SHIFT_Y = 12;
+const MAX_OVERPASS_SHADOW_QUADS = 12;
 
 // Направленный свет сверху-слева для 5-ступенчатой светотени 3D-склонов эстакады
 const LIGHT_DIR_LEN = Math.hypot(-0.55, -0.35, 0.76);
@@ -352,128 +353,6 @@ function isNearViewport(
   return isNearViewportXY(pt.x, pt.y, width, height, margin);
 }
 
-interface ShadowPolyVertex {
-  x: number;
-  y: number;
-  z: number;
-}
-
-/**
- * Вычисляет удвоенную ориентированную площадь 2D-многоугольника.
- */
-function signedArea2D(poly: readonly Vec2[]): number {
-  let area2 = 0;
-  const n = poly.length;
-  for (let i = 0; i < n; i += 1) {
-    const a = poly[i];
-    const b = poly[(i + 1) % n];
-    area2 += a.x * b.y - b.x * a.y;
-  }
-  return area2;
-}
-
-/**
- * Приводит 2D-многоугольник к единой положительной ориентации (signedArea2D > 0),
- * чтобы алгоритм Сазерленда–Ходжмана и nonzero-заливка работали без самопогашения.
- */
-function ensurePositiveWinding(poly: readonly Vec2[]): Vec2[] {
-  const copy = poly.map((p) => ({ x: p.x, y: p.y }));
-  if (signedArea2D(copy) < 0) {
-    copy.reverse();
-  }
-  return copy;
-}
-
-/**
- * Разбивает четырёхугольник на 1 выпуклый многоугольник (или 2 треугольника при невыпуклости).
- */
-function toConvexPositivePolys(quad: readonly [Vec2, Vec2, Vec2, Vec2]): Vec2[][] {
-  const q = ensurePositiveWinding(quad);
-  let isConvex = true;
-  for (let i = 0; i < 4; i += 1) {
-    const a = q[i];
-    const b = q[(i + 1) & 3];
-    const c = q[(i + 2) & 3];
-    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    if (cross < -1e-4) {
-      isConvex = false;
-      break;
-    }
-  }
-  if (isConvex && signedArea2D(q) > 1e-2) {
-    return [q];
-  }
-
-  const tris: Vec2[][] = [];
-  const t1 = ensurePositiveWinding([q[0], q[1], q[2]]);
-  if (signedArea2D(t1) > 1e-2) {
-    tris.push(t1);
-  }
-  const t2 = ensurePositiveWinding([q[0], q[2], q[3]]);
-  if (signedArea2D(t2) > 1e-2) {
-    tris.push(t2);
-  }
-  return tris;
-}
-
-/**
- * Геометрическое отсечение 2D-многоугольника subject выпуклым clip (Сазерленд–Ходжман).
- * Позволяет предвычислять точную тень моста на нижнем полотне без аппаратного клиппинга Canvas.
- */
-function clipPolygonConvex2D(subject: readonly Vec2[], clip: readonly Vec2[]): Vec2[] {
-  let output: Vec2[] = subject.map((p) => ({ x: p.x, y: p.y }));
-  const clipCount = clip.length;
-  if (clipCount < 3 || output.length < 3) {
-    return [];
-  }
-
-  for (let c = 0; c < clipCount; c += 1) {
-    if (output.length < 3) {
-      return [];
-    }
-    const edgeA = clip[c];
-    const edgeB = clip[(c + 1) % clipCount];
-    const edgeX = edgeB.x - edgeA.x;
-    const edgeY = edgeB.y - edgeA.y;
-
-    const input = output;
-    output = [];
-
-    const inCount = input.length;
-    for (let i = 0; i < inCount; i += 1) {
-      const prev = input[(i + inCount - 1) % inCount];
-      const curr = input[i];
-      const prevCross = edgeX * (prev.y - edgeA.y) - edgeY * (prev.x - edgeA.x);
-      const currCross = edgeX * (curr.y - edgeA.y) - edgeY * (curr.x - edgeA.x);
-      const prevInside = prevCross >= -1e-6;
-      const currInside = currCross >= -1e-6;
-
-      if (currInside) {
-        if (!prevInside) {
-          const denom = prevCross - currCross;
-          const t = Math.abs(denom) > 1e-9 ? prevCross / denom : 0;
-          output.push({
-            x: prev.x + (curr.x - prev.x) * t,
-            y: prev.y + (curr.y - prev.y) * t,
-          });
-        }
-        output.push(curr);
-      } else if (prevInside) {
-        const denom = prevCross - currCross;
-        const t = Math.abs(denom) > 1e-9 ? prevCross / denom : 0;
-        output.push({
-          x: prev.x + (curr.x - prev.x) * t,
-          y: prev.y + (curr.y - prev.y) * t,
-        });
-      }
-    }
-  }
-
-  return output.length >= 3 && Math.abs(signedArea2D(output)) > 1e-2
-    ? ensurePositiveWinding(output)
-    : [];
-}
-
 /**
  * Рисует многоугольник по массиву экранных точек.
  */
@@ -523,8 +402,7 @@ export class TrackRenderer {
   private readonly suppressedPillarNodes: Uint8Array;
   private readonly forcedPillarNodes: Uint8Array;
   private readonly overpassPillarFrontMask: Uint8Array;
-  private readonly underpassLowerSegments: number[] = [];
-  private readonly overpassShadowPolygons: ShadowPolyVertex[][] = [];
+  private readonly overpassShadowSegments: number[] = [];
   private readonly nodeNearViewport: Uint8Array;
   // 5-ступенчатая светотень склонов (0 = крутой спуск .. 2 = ровный .. 4 = крутой подъём)
   private readonly segmentShadeBuckets: Uint8Array;
@@ -887,79 +765,75 @@ export class TrackRenderer {
 
       const lowerSegs = expandSet(underpassLowerSet, 0);
       const shadowSegs = expandSet(bridgeShadowSet, 1);
-      this.underpassLowerSegments.push(...lowerSegs);
 
-      // Предвычисляем 2D-полигоны пересечения тени верхнего моста с полотном нижней ветки
-      // методом Сазерленда–Ходжмана (1 fill на кадр, без аппаратного клиппинга)
+      // Отбираем только компактный набор нижних сегментов (<= 12), чей центр реально лежит
+      // под смещённой проекцией верхнего моста — каждый рисуется 1 простым квадом строго в границах полотна
+      const matchedLower: Array<{ idx: number; distSq: number }> = [];
       for (let ls = 0; ls < lowerSegs.length; ls += 1) {
         const j = lowerSegs[ls];
         const nextJ = (j + 1) % count;
         const loA = this.ribbon[j];
         const loB = this.ribbon[nextJ];
-        const lowerQuad: [Vec2, Vec2, Vec2, Vec2] = [loA.left, loA.right, loB.right, loB.left];
-        const loMinX = Math.min(loA.left.x, loA.right.x, loB.right.x, loB.left.x);
-        const loMaxX = Math.max(loA.left.x, loA.right.x, loB.right.x, loB.left.x);
-        const loMinY = Math.min(loA.left.y, loA.right.y, loB.right.y, loB.left.y);
-        const loMaxY = Math.max(loA.left.y, loA.right.y, loB.right.y, loB.left.y);
-        const lowerConvexClips = toConvexPositivePolys(lowerQuad);
-        if (lowerConvexClips.length === 0) {
-          continue;
-        }
+        const midX = (loA.center.x + loB.center.x) * 0.5;
+        const midY = (loA.center.y + loB.center.y) * 0.5;
+        const loZ = (loA.elevation + loB.elevation) * 0.5;
 
-        const segDx = loB.center.x - loA.center.x;
-        const segDy = loB.center.y - loA.center.y;
-        const segLenSq = segDx * segDx + segDy * segDy;
+        let bestDistSq = Number.POSITIVE_INFINITY;
+        let underBridge = false;
 
         for (let ss = 0; ss < shadowSegs.length; ss += 1) {
           const i = shadowSegs[ss];
           const nextI = (i + 1) % count;
-
-          const p0x = this.worldLeftOuterX[i] + OVERPASS_SHADOW_SHIFT_X;
-          const p0y = this.worldLeftOuterY[i] + OVERPASS_SHADOW_SHIFT_Y;
-          const p1x = this.worldRightOuterX[i] + OVERPASS_SHADOW_SHIFT_X;
-          const p1y = this.worldRightOuterY[i] + OVERPASS_SHADOW_SHIFT_Y;
-          const p2x = this.worldRightOuterX[nextI] + OVERPASS_SHADOW_SHIFT_X;
-          const p2y = this.worldRightOuterY[nextI] + OVERPASS_SHADOW_SHIFT_Y;
-          const p3x = this.worldLeftOuterX[nextI] + OVERPASS_SHADOW_SHIFT_X;
-          const p3y = this.worldLeftOuterY[nextI] + OVERPASS_SHADOW_SHIFT_Y;
-
-          // Быстрый AABB-отсев непересекающихся пар сегментов
-          if (
-            Math.max(p0x, p1x, p2x, p3x) < loMinX ||
-            Math.min(p0x, p1x, p2x, p3x) > loMaxX ||
-            Math.max(p0y, p1y, p2y, p3y) < loMinY ||
-            Math.min(p0y, p1y, p2y, p3y) > loMaxY
-          ) {
+          const hiA = this.ribbon[i];
+          const hiB = this.ribbon[nextI];
+          // Исключаем соседние участки на одном и том же пандусе — тень отбрасывает только пролёт выше порога моста
+          const hiZ = (hiA.elevation + hiB.elevation) * 0.5;
+          if (hiZ - loZ < computedThresholdZ) {
             continue;
           }
 
-          const bridgePoly = ensurePositiveWinding([
-            { x: p0x, y: p0y },
-            { x: p1x, y: p1y },
-            { x: p2x, y: p2y },
-            { x: p3x, y: p3y },
-          ]);
+          const ax = hiA.center.x + OVERPASS_SHADOW_SHIFT_X;
+          const ay = hiA.center.y + OVERPASS_SHADOW_SHIFT_Y;
+          const bx = hiB.center.x + OVERPASS_SHADOW_SHIFT_X;
+          const by = hiB.center.y + OVERPASS_SHADOW_SHIFT_Y;
+          const segX = bx - ax;
+          const segY = by - ay;
+          const segLenSq = segX * segX + segY * segY;
 
-          for (let c = 0; c < lowerConvexClips.length; c += 1) {
-            const clipped = clipPolygonConvex2D(bridgePoly, lowerConvexClips[c]);
-            if (clipped.length < 3) {
-              continue;
+          let t = 0.5;
+          if (segLenSq > 1e-6) {
+            const rawT = ((midX - ax) * segX + (midY - ay) * segY) / segLenSq;
+            t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
+          }
+
+          const cx = ax + segX * t;
+          const cy = ay + segY * t;
+          const dx = midX - cx;
+          const dy = midY - cy;
+          const distSq = dx * dx + dy * dy;
+          const bridgeHalfW =
+            hiA.halfWidth + (hiB.halfWidth - hiA.halfWidth) * t + BARRIER_THICKNESS;
+
+          if (distSq <= bridgeHalfW * bridgeHalfW) {
+            underBridge = true;
+            if (distSq < bestDistSq) {
+              bestDistSq = distSq;
             }
-            const poly3D: ShadowPolyVertex[] = clipped.map((pt) => {
-              let t = 0.5;
-              if (segLenSq > 1e-6) {
-                const rawT = ((pt.x - loA.center.x) * segDx + (pt.y - loA.center.y) * segDy) / segLenSq;
-                t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
-              }
-              return {
-                x: pt.x,
-                y: pt.y,
-                z: loA.elevation + (loB.elevation - loA.elevation) * t,
-              };
-            });
-            this.overpassShadowPolygons.push(poly3D);
           }
         }
+
+        if (underBridge) {
+          matchedLower.push({ idx: j, distSq: bestDistSq });
+        }
+      }
+
+      if (matchedLower.length > MAX_OVERPASS_SHADOW_QUADS) {
+        matchedLower.sort((a, b) => a.distSq - b.distSq);
+        matchedLower.length = MAX_OVERPASS_SHADOW_QUADS;
+      }
+      matchedLower.sort((a, b) => a.idx - b.idx);
+      for (let m = 0; m < matchedLower.length; m += 1) {
+        this.overpassShadowSegments.push(matchedLower[m].idx);
       }
 
       // 3. Подавляем колонны верхнего моста, попадающие на полотно нижней ветки, и ставим крайние опоры
@@ -1123,7 +997,7 @@ export class TrackRenderer {
       vpX,
       vpY,
     );
-    this.renderOverpassShadowOnLowerDeck(ctx, camX, camY, vpX, vpY);
+    this.renderOverpassShadowOnLowerDeck(ctx);
     this.renderStartFinishLine(ctx, camera, viewportCenter, width, height);
     this.renderRamps(ctx, camera, viewportCenter, width, height, 'lower');
 
@@ -1686,58 +1560,43 @@ export class TrackRenderer {
   }
 
   /**
-   * Рисует полупрозрачную тёмную тень верхнего моста строго поверх нижнего асфальта
-   * по предвычисленным 2D-полигонам пересечения за 1 draw call (без клиппинга и save/restore).
+   * Рисует компактную полупрозрачную тень верхнего моста строго на нижнем полотне
+   * из <= 12 простых непересекающихся квадов (без клиппинга и сложных составных полигонов).
    */
-  private renderOverpassShadowOnLowerDeck(
-    ctx: CanvasRenderingContext2D,
-    camX: number,
-    camY: number,
-    vpX: number,
-    vpY: number,
-  ): void {
-    const lowerSegs = this.underpassLowerSegments;
-    const polys = this.overpassShadowPolygons;
-    if (lowerSegs.length === 0 || polys.length === 0) {
+  private renderOverpassShadowOnLowerDeck(ctx: CanvasRenderingContext2D): void {
+    const shadowSegs = this.overpassShadowSegments;
+    const segCount = shadowSegs.length;
+    if (segCount === 0) {
       return;
     }
 
+    const count = this.ribbon.length;
     const frameId = this.renderFrameId;
-    let hasVisibleLower = false;
-    for (let k = 0; k < lowerSegs.length; k += 1) {
-      const idx = lowerSegs[k];
-      if (this.nodeProjectedFrame[idx] === frameId) {
-        hasVisibleLower = true;
-        break;
-      }
-    }
-    if (!hasVisibleLower) {
-      return;
-    }
+    const leftX = this.nodeLeftX;
+    const leftY = this.nodeLeftY;
+    const rightX = this.nodeRightX;
+    const rightY = this.nodeRightY;
 
+    let hasAny = false;
     ctx.beginPath();
-    for (let p = 0; p < polys.length; p += 1) {
-      const poly = polys[p];
-      const v0 = poly[0];
-      const dx0 = v0.x - camX;
-      const dy0 = v0.y - camY;
-      ctx.moveTo(
-        vpX + (dx0 - dy0) * ISO_SCALE_X,
-        vpY + (dx0 + dy0) * ISO_SCALE_Y - v0.z * ISO_SCALE_Z,
-      );
-      for (let k = 1; k < poly.length; k += 1) {
-        const vk = poly[k];
-        const dx = vk.x - camX;
-        const dy = vk.y - camY;
-        ctx.lineTo(
-          vpX + (dx - dy) * ISO_SCALE_X,
-          vpY + (dx + dy) * ISO_SCALE_Y - vk.z * ISO_SCALE_Z,
-        );
+    for (let k = 0; k < segCount; k += 1) {
+      const j = shadowSegs[k];
+      const nextJ = j + 1 < count ? j + 1 : 0;
+      if (this.nodeProjectedFrame[j] !== frameId || this.nodeProjectedFrame[nextJ] !== frameId) {
+        continue;
       }
+      hasAny = true;
+      ctx.moveTo(leftX[j], leftY[j]);
+      ctx.lineTo(rightX[j], rightY[j]);
+      ctx.lineTo(rightX[nextJ], rightY[nextJ]);
+      ctx.lineTo(leftX[nextJ], leftY[nextJ]);
       ctx.closePath();
     }
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.44)';
-    ctx.fill();
+
+    if (hasAny) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+      ctx.fill();
+    }
   }
 
   /**

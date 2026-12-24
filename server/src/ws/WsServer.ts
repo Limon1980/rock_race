@@ -18,7 +18,7 @@ const WS_PATH = '/ws';
 const MAX_PAYLOAD_BYTES = 16 * 1024;
 const AUTH_TIMEOUT_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
-const RATE_LIMIT_MAX_MSG_PER_SEC = 60;
+const RATE_LIMIT_MAX_MSG_PER_SEC = 120;
 const RATE_LIMIT_WINDOW_MS = 1_000;
 
 const VALID_HERO_IDS = new Set<HeroId>(['jake', 'tarquin', 'katarina', 'cyberhawk']);
@@ -190,7 +190,7 @@ function parseClientWsMessage(raw: string): ClientWsMessage | null {
 
 /**
  * WebSocket-сервер комнат и онлайн-лобби Rock n' Roll Racing (`/ws`).
- * Реализует авторизацию по токену, heartbeat ping/pong (25 с), rate limit (60 msg/s)
+ * Реализует авторизацию по токену, heartbeat ping/pong (25 с), rate limit (120 msg/s)
  * и маршрутизацию всех команд лобби.
  */
 export class WsServer {

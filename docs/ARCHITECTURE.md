@@ -49,7 +49,8 @@
 │   ├── task-23c-bot-career-progression-and-balance-done.md # DONE (постепенная карьерная прогрессия машин и апгрейдов ботов по планетам 1..4 и гонкам 1..4)
 │   ├── task-24-figure8-overpass-tracks-done.md     # DONE (трассы-восьмёрки Figure-8 с разноуровневым мостом-эстакадой, тенью моста, 2-слойным Z-порядком и безопасной физикой/ИИ)
 │   ├── task-25-fps-render-and-particle-optimization-done.md # DONE (оптимизация FPS: жёсткий лимит 140 частиц O(1), без shadowBlur, батчинг без фрагментации, frustum culling трассы и лёгкий фон/миникарта)
-│   ├── task-25b-online-smoothness-and-graphics-hotfix.md # TODO (хотфикс: удаление ctx.clip() с тени моста от белого экрана, безопасный culling опор, render-кадровая интерполяция онлайна и стабильный джиттер-буфер)
+│   ├── task-25b-online-smoothness-and-graphics-hotfix-done.md # DONE (хотфикс: удаление ctx.clip() с тени моста, безопасный culling опор, render-кадровая интерполяция онлайна и стабильный джиттер-буфер)
+│   ├── task-25c-gpu-crash-fix-and-online-prediction.md # TODO (CPU-растеризатор willReadFrequently от GPU-крашей и белого экрана всей вкладки, удаление ctx.clip в Гараже, упрощение тени моста + Client-Side Prediction 0 мс для управления в онлайне)
 │   ├── task-26-camera-stability-and-shake-cleanup.md # TODO (стабилизация камеры: полный запрет смещения по Z, плавный 2D-lerp и screenShake только на сильных боевых событиях/ударах)
 │   └── task-27-relief-smoothing-and-straight-ramps.md # TODO (пологий плавный рельеф на 5–6+ сегментов, мягкие кочки без подброса в воздух и 1–2 крупных трамплина строго на прямых)
 ├── public/
@@ -878,6 +879,7 @@ export interface CarSnapshot {
   kills: number;
   moneyCollected: number;
   ammo: CarAmmo;
+  lastInputSeq?: number; // последний обработанный сервером seq ввода для Client-Side Prediction (task-25c)
 }
 
 export interface ProjectileSnapshot {

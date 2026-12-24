@@ -306,8 +306,9 @@ function bootstrap(): void {
   canvas.width = CANVAS_WIDTH;
   canvas.height = CANVAS_HEIGHT;
 
-  // Стандартный 2D-контекст без { alpha: false } исключает форматный конфликт с RGBA offscreen-кэшами
-  const initialCtx = canvas.getContext('2d');
+  // Программный 2D-растеризатор Skia (willReadFrequently: true) для 960×540
+  // полностью исключает краши GPU-процесса Chromium ANGLE D3D11 и белые вспышки вкладки
+  const initialCtx = canvas.getContext('2d', { willReadFrequently: true });
   if (!initialCtx) {
     throw new Error('Браузер не поддерживает 2D-контекст HTML5 Canvas');
   }
@@ -364,7 +365,6 @@ function bootstrap(): void {
 
   let pendingOnlineInit: OnlineRaceInit | null = null;
   let onlineRaceController: OnlineRaceController | null = null;
-  let lastOnlineRenderMs: number | null = null;
   let onlineLeavePromptOpen = false;
   let lastRaceWasOnline = false;
 
@@ -781,7 +781,6 @@ function bootstrap(): void {
     onEnter: (gameState) => {
       onlineRaceController?.dispose();
       onlineRaceController = null;
-      lastOnlineRenderMs = null;
       onlineLeavePromptOpen = false;
 
       // Онлайн-режим: авторитетная симуляция на сервере + интерполяция на клиенте
@@ -881,7 +880,6 @@ function bootstrap(): void {
     onExit: () => {
       onlineRaceController?.dispose();
       onlineRaceController = null;
-      lastOnlineRenderMs = null;
       onlineLeavePromptOpen = false;
       trackToast = null;
       audio.stopVoice();
@@ -944,6 +942,8 @@ function bootstrap(): void {
         }
 
         onlineRaceController.update(dt, onlineLeavePromptOpen);
+        // Следим камерой за локально предсказанной машиной на 60 Гц без двойной сетевой задержки
+        updateCamera(race, onlineRaceController.getLocalCar(), dt);
         return;
       }
 
@@ -1282,16 +1282,10 @@ function bootstrap(): void {
         return;
       }
 
-      // В онлайн-режиме выполняем интерполяцию и движение камеры строго 1 раз на каждый render-кадр
+      // В онлайн-режиме интерполируем 3 соперников, снаряды и пикапы 1 раз на каждый render-кадр
+      // (локальная машина и камера уже обновлены в реальном времени через Client-Side Prediction)
       if (onlineRaceController !== null) {
-        const nowMs = performance.now();
-        const renderDt =
-          lastOnlineRenderMs !== null
-            ? Math.min(0.05, Math.max(0, (nowMs - lastOnlineRenderMs) / 1000))
-            : 1 / 60;
-        lastOnlineRenderMs = nowMs;
-        onlineRaceController.interpolateForRender(nowMs);
-        updateCamera(onlineRaceController.race, onlineRaceController.getLocalCar(), renderDt);
+        onlineRaceController.interpolateForRender(performance.now());
       }
 
       const shakeX = race.screenShake > 0
@@ -1420,7 +1414,7 @@ function bootstrap(): void {
 
     oldCanvas.replaceWith(newCanvas);
 
-    const newCtx = newCanvas.getContext('2d');
+    const newCtx = newCanvas.getContext('2d', { willReadFrequently: true });
     if (!newCtx) {
       attachCanvasContextListeners(newCanvas);
       canvas = newCanvas;

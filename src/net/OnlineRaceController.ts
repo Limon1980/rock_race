@@ -19,6 +19,7 @@ import type { InputManager } from '../core/InputManager.ts';
 import { getPlanetByIndex } from '../tracks/planets.ts';
 import { createTrackForPlanet } from '../tracks/trackCatalog.ts';
 import { projectPointOnTrack } from '../tracks/trackGeometry.ts';
+import { stepCarPhysics } from '../physics/carPhysics.ts';
 import { createPickupsForTrack } from '../physics/pickupSim.ts';
 import { MINE_RADIUS, MISSILE_RADIUS } from '../physics/combatSim.ts';
 import { createCar } from '../entities/CarFactory.ts';
@@ -34,7 +35,7 @@ import {
 } from '../entities/ParticleSystem.ts';
 import type { WsClient, WsConnectionStatus } from './WsClient.ts';
 
-const INTERP_DELAY_MS = 115;
+const INTERP_DELAY_MS = 100;
 const MAX_EXTRAPOLATION_SEC = 0.1; // <= 100 мс при джиттере сети
 const MAX_SNAPSHOT_BUFFER = 14;
 const CLOCK_OFFSET_RESET_THRESHOLD_MS = 500;
@@ -47,7 +48,15 @@ const OVERPASS_EXTRAP_Z_TOLERANCE = 35;
 const START_GRID_MISMATCH_DIST = 300;
 const GRAVITY = 640;
 const TELEPORT_DIST_SQ = 180 * 180;
-const INPUT_SEND_INTERVAL_SEC = 0.05; // 20 Гц при удержании газа/поворота
+const INPUT_SEND_INTERVAL_SEC = 0.033; // 30 Гц + немедленная отправка при изменении клавиш/действий
+const MAX_PENDING_INPUTS = 45; // <= 0.75 с неподтверждённых шагов 60 Гц
+const RECONCILE_HARD_SNAP_DIST = 110;
+const RECONCILE_HARD_SNAP_Z_DIFF = 35;
+const RECONCILE_SOFT_DIST = 3.5;
+const RECONCILE_SOFT_ANGLE = 0.04;
+const RECONCILE_SOFT_Z = 6;
+const RECONCILE_BLEND_FACTOR = 0.28;
+const LOCAL_SFX_DEDUP_MS = 320;
 const GO_BANNER_DURATION = 0.75;
 const WALL_SHAKE_THRESHOLD = 110;
 const DRIFT_MIN_LATERAL = 55;
@@ -68,6 +77,12 @@ interface TimedSnapshot {
   serverTimeMs: number;
   receivedAtMs: number;
   snapshot: RaceSnapshot;
+}
+
+interface PendingInputFrame {
+  seq: number;
+  dt: number;
+  controls: ControlState;
 }
 
 export interface OnlineRaceCallbacks {
@@ -93,8 +108,9 @@ function lerp(a: number, b: number, t: number): number {
 /**
  * Клиентский контроллер онлайн-заезда:
  * - принимает race_snapshot (20 Гц) и race_events от сервера через WsClient;
- * - отправляет локальный ControlState с защёлкой одиночных команд (edge + 20 Гц);
- * - выполняет плавную интерполяцию всех 4 машин на 60 Гц (с кратчайшей дугой угла и защитой от телепорта);
+ * - отправляет локальный ControlState с защёлкой одиночных команд (edge + 30 Гц);
+ * - выполняет Client-Side Prediction + Server Reconciliation для локальной машины (0 мс задержки);
+ * - выполняет плавную интерполяцию 3 машин соперников (INTERP_DELAY_MS = 100 мс), снарядов и пикапов;
  * - генерирует локальные частицы, тряску экрана, SFX и реплики комментатора Ларри.
  */
 export class OnlineRaceController {
@@ -118,16 +134,24 @@ export class OnlineRaceController {
   private readonly visualOffsets = new Map<string, Vec3>();
   private readonly lastHintUpdateTick = new Map<string, number>();
   private readonly initialLocalStartPos: Vec2;
+  private readonly pendingInputs: PendingInputFrame[] = [];
+  private readonly reconcileCar: Car;
+  private readonly prevLocalPos: Vec3;
 
   private clockOffsetMs: number | null = null;
   private lastRenderServerTime = Number.NEGATIVE_INFINITY;
   private lastInterpolateNowMs: number | null = null;
   private wasExtrapolating = false;
   private hasAppliedFirstSnapshot = false;
+  private hasReconciledLocalOnce = false;
+  private serverSupportsInputSeq = false;
   private trackMismatchWarned = false;
   private lastReceivedTick = -1;
   private inputSeq = 0;
   private inputSendTimer = 0;
+  private lastLocalDriftIntensity = 0;
+  private lastLocalPredictedNitroMs = -Infinity;
+  private lastLocalPredictedJumpMs = -Infinity;
   private lastSentContinuous = {
     accelerate: false,
     brake: false,
@@ -184,6 +208,15 @@ export class OnlineRaceController {
 
     const localCar = this.carsById.get(init.localCarId) ?? cars[0];
     this.initialLocalStartPos = { x: localCar.pos.x, y: localCar.pos.y };
+    this.prevLocalPos = { x: localCar.pos.x, y: localCar.pos.y, z: localCar.pos.z };
+    // Переиспользуемая рабочая копия локальной машины для Server Reconciliation (0 аллокаций на снапшот)
+    this.reconcileCar = {
+      ...localCar,
+      pos: { x: localCar.pos.x, y: localCar.pos.y, z: localCar.pos.z },
+      vel: { x: localCar.vel.x, y: localCar.vel.y, z: localCar.vel.z },
+      stats: { ...localCar.stats },
+      ammo: { ...localCar.ammo },
+    };
 
     this.race = {
       track,
@@ -246,7 +279,10 @@ export class OnlineRaceController {
   }
 
   /**
-   * Вызывается на каждом фиксированном шаге 60 Гц (ввод, частицы, комментатор, тряска и звук).
+   * Вызывается на каждом фиксированном шаге 60 Гц:
+   * - отправляет ввод на сервер;
+   * - выполняет мгновенный локальный шаг физики (Client-Side Prediction) для машины игрока;
+   * - обновляет частицы, комментатора, тряску камеры и звук двигателя.
    */
   public update(dt: number, suppressInput = false): void {
     if (this.disposed) {
@@ -257,16 +293,59 @@ export class OnlineRaceController {
       this.goBannerTimer = Math.max(0, this.goBannerTimer - dt);
     }
 
-    // 1. Сбор и отправка локального управления на сервер
-    this.pumpInput(dt, suppressInput);
+    // 1. Сбор и отправка локального управления на сервер (edge + 30 Гц)
+    const predictControls = this.pumpInput(dt, suppressInput);
 
-    // 2. Локальные визуальные частицы (дрифт, нитро, дым повреждений, шлейф ракет)
+    // 2. Client-Side Prediction для локальной машины игрока (0 мс задержки управления)
+    const localCar = this.getLocalCar();
+    this.lastLocalDriftIntensity = 0;
+
+    if (this.race.countdownTimer <= 0 && !localCar.isDestroyed) {
+      this.prevLocalPos.x = localCar.pos.x;
+      this.prevLocalPos.y = localCar.pos.y;
+      this.prevLocalPos.z = localCar.pos.z;
+
+      if (!localCar.finished) {
+        const phys = stepCarPhysics(localCar, predictControls, this.race.track, dt);
+        localCar.ammo.nitro = Math.max(0, localCar.ammo.nitro);
+        localCar.ammo.jumps = Math.max(0, localCar.ammo.jumps);
+        this.lastLocalDriftIntensity = phys.driftIntensity;
+
+        const nowMs = performance.now();
+        if (phys.nitroActivated) {
+          this.lastLocalPredictedNitroMs = nowMs;
+          this.audio.playNitro();
+        }
+        if (phys.jumped || phys.rampLaunch || (phys.crestLaunch && localCar.vel.z > 120)) {
+          this.lastLocalPredictedJumpMs = nowMs;
+          this.audio.playJump();
+        }
+
+        this.pendingInputs.push({
+          seq: this.inputSeq,
+          dt,
+          controls: predictControls,
+        });
+        if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
+          this.pendingInputs.splice(0, this.pendingInputs.length - MAX_PENDING_INPUTS);
+        }
+      } else {
+        // Плавный выкат после финиша на 60 Гц (совпадает с COAST_CONTROLS на сервере)
+        const phys = stepCarPhysics(localCar, COAST_CONTROLS, this.race.track, dt);
+        this.lastLocalDriftIntensity = phys.driftIntensity;
+      }
+    }
+
+    // 3. Локальные визуальные частицы (дрифт, нитро, дым повреждений, шлейф ракет)
     if (this.race.countdownTimer <= 0) {
       for (const car of this.race.cars) {
         if (car.isDestroyed) {
           continue;
         }
-        const driftIntensity = this.estimateDriftIntensity(car);
+        const driftIntensity =
+          car.id === this.localCarId
+            ? this.lastLocalDriftIntensity
+            : this.estimateDriftIntensity(car);
         spawnDriftParticles(this.race.particles, car, driftIntensity);
         spawnNitroFlame(this.race.particles, car);
         spawnDamageSmoke(this.race.particles, car, dt);
@@ -286,8 +365,7 @@ export class OnlineRaceController {
       this.race.screenShake = Math.max(0, this.race.screenShake - dt * 24);
     }
 
-    // 4. Обновление звука двигателя по локальной машине
-    const localCar = this.getLocalCar();
+    // 4. Обновление звука двигателя по мгновенному состоянию локальной машины
     if (this.race.countdownTimer > 0) {
       this.audio.updateEngine(0.06, false, false, true);
     } else {
@@ -302,10 +380,22 @@ export class OnlineRaceController {
     }
   }
 
-  private pumpInput(dt: number, suppressInput: boolean): void {
+  private pumpInput(dt: number, suppressInput: boolean): ControlState {
     const localCar = this.getLocalCar();
     const locked = suppressInput || localCar.finished || this.race.countdownTimer > 0;
     const raw = locked ? COAST_CONTROLS : this.input.getControlState();
+
+    // Управление для локального предсказания (снаряды создаёт только авторитетный сервер)
+    const predictControls: ControlState = {
+      accelerate: raw.accelerate,
+      brake: raw.brake,
+      turnLeft: raw.turnLeft,
+      turnRight: raw.turnRight,
+      fireMissile: false,
+      dropMine: false,
+      useNitro: raw.useNitro,
+      jump: raw.jump,
+    };
 
     // Подсказка комментатора при попытке использовать пустой слот боезапаса
     if (!locked && !localCar.isDestroyed) {
@@ -344,16 +434,18 @@ export class OnlineRaceController {
       this.latchedActions.useNitro ||
       this.latchedActions.jump;
 
-    const anyHeld = raw.accelerate || raw.brake || raw.turnLeft || raw.turnRight;
+    // Пока идёт активный заезд, шлём heartbeat-пакеты 30 Гц даже на выкате,
+    // чтобы lastInputSeq продвигался монотонно и окно pendingInputs точно соответствовало RTT
+    const activeHeartbeat = !locked && !localCar.isDestroyed;
 
     this.inputSendTimer += dt;
     const shouldSend =
       continuousChanged ||
       hasLatched ||
-      (anyHeld && this.inputSendTimer >= INPUT_SEND_INTERVAL_SEC);
+      (activeHeartbeat && this.inputSendTimer >= INPUT_SEND_INTERVAL_SEC);
 
     if (!shouldSend) {
-      return;
+      return predictControls;
     }
 
     this.inputSendTimer = 0;
@@ -386,6 +478,8 @@ export class OnlineRaceController {
       seq: this.inputSeq,
       controls,
     });
+
+    return predictControls;
   }
 
   private reportTrackMismatch(details: string, bannerSubtext: string): void {
@@ -439,11 +533,15 @@ export class OnlineRaceController {
     const isExtrapolating = count > 1 && renderServerTime >= latest.serverTimeMs;
     const modeChanged = this.hasAppliedFirstSnapshot && isExtrapolating !== this.wasExtrapolating;
 
-    // 1. Интерполяция / ограниченная экстраполяция машин строго по монотонной серверной шкале
+    // 1. Интерполяция / ограниченная экстраполяция 3 машин соперников (локальную машину НЕ трогаем)
     if (count === 1 || renderServerTime <= this.snapshotBuffer[0].serverTimeMs) {
       const target = this.snapshotBuffer[0].snapshot;
       for (let i = 0; i < target.cars.length; i += 1) {
-        this.applyCarSnapshotDirect(target.cars[i], 0, renderDt, offsetDecay, modeChanged);
+        const snap = target.cars[i];
+        if (snap.id === this.localCarId) {
+          continue;
+        }
+        this.applyCarSnapshotDirect(snap, 0, renderDt, offsetDecay, modeChanged);
       }
       this.syncProjectiles(target, 0);
     } else if (isExtrapolating) {
@@ -453,8 +551,12 @@ export class OnlineRaceController {
         (renderServerTime - latest.serverTimeMs) / 1000,
       );
       for (let i = 0; i < latest.snapshot.cars.length; i += 1) {
+        const snap = latest.snapshot.cars[i];
+        if (snap.id === this.localCarId) {
+          continue;
+        }
         this.applyCarSnapshotDirect(
-          latest.snapshot.cars[i],
+          snap,
           extrapSec,
           renderDt,
           offsetDecay,
@@ -490,6 +592,9 @@ export class OnlineRaceController {
 
       for (let i = 0; i < next.snapshot.cars.length; i += 1) {
         const nextSnap = next.snapshot.cars[i];
+        if (nextSnap.id === this.localCarId) {
+          continue;
+        }
         const prevSnap = prevCarMap.get(nextSnap.id);
         if (!prevSnap) {
           this.applyCarSnapshotDirect(nextSnap, 0, renderDt, offsetDecay, modeChanged);
@@ -722,6 +827,196 @@ export class OnlineRaceController {
     }
   }
 
+  /**
+   * Мгновенная серверная сверка (Server Reconciliation) локальной машины при приходе нового снапшота:
+   * - применяет авторитетные дискретные поля (hp, lap, rank, ammo, finished, isDestroyed);
+   * - отбрасывает подтверждённые кадры pendingInputs <= lastInputSeq и перепроигрывает оставшиеся;
+   * - мягко подтягивает локальную позицию при расхождении >= 3.5 ед. без микро-дёрганья и рывков.
+   */
+  private reconcileLocalCar(snapshot: RaceSnapshot): void {
+    this.race.elapsedTime = snapshot.elapsedTime;
+    this.race.countdownTimer = snapshot.countdownTimer;
+    this.finishGraceTimer = snapshot.finishGraceTimer;
+
+    let localSnap: CarSnapshot | undefined;
+    for (let i = 0; i < snapshot.cars.length; i += 1) {
+      if (snapshot.cars[i].id === this.localCarId) {
+        localSnap = snapshot.cars[i];
+        break;
+      }
+    }
+    if (!localSnap) {
+      return;
+    }
+
+    const localCar = this.getLocalCar();
+    const wasDestroyed = localCar.isDestroyed;
+    const wasFinished = localCar.finished;
+
+    // Авторитетные дискретные поля всегда принимаем напрямую с сервера
+    localCar.hp = localSnap.hp;
+    localCar.fireCooldown = localSnap.fireCooldown;
+    localCar.invulnerableTimer = localSnap.invulnerableTimer;
+    localCar.respawnTimer = localSnap.respawnTimer;
+    localCar.isDestroyed = localSnap.isDestroyed;
+    localCar.lap = localSnap.lap;
+    localCar.nextCheckpointIndex = localSnap.nextCheckpointIndex;
+    localCar.rank = localSnap.rank;
+    localCar.finished = localSnap.finished;
+    localCar.finishTime = localSnap.finishTime;
+    localCar.kills = localSnap.kills;
+    localCar.moneyCollected = localSnap.moneyCollected;
+    localCar.ammo.missiles = Math.max(0, localSnap.ammo.missiles);
+    localCar.ammo.mines = Math.max(0, localSnap.ammo.mines);
+
+    const mustHardReset =
+      !this.hasReconciledLocalOnce ||
+      localSnap.isDestroyed ||
+      (wasDestroyed && !localSnap.isDestroyed) ||
+      (!wasFinished && localSnap.finished) ||
+      snapshot.countdownTimer > 0;
+
+    if (mustHardReset) {
+      this.hasReconciledLocalOnce = true;
+      this.pendingInputs.length = 0;
+      localCar.pos.x = localSnap.x;
+      localCar.pos.y = localSnap.y;
+      localCar.pos.z = Math.max(localSnap.groundZ, localSnap.z);
+      localCar.vel.x = localSnap.vx;
+      localCar.vel.y = localSnap.vy;
+      localCar.vel.z = localSnap.vz;
+      localCar.angle = localSnap.angle;
+      localCar.pitch = localSnap.pitch;
+      localCar.groundZ = localSnap.groundZ;
+      localCar.isAirborne = localSnap.isAirborne;
+      localCar.nitroTimer = localSnap.nitroTimer;
+      localCar.ammo.nitro = Math.max(0, localSnap.ammo.nitro);
+      localCar.ammo.jumps = Math.max(0, localSnap.ammo.jumps);
+      localCar.crestCooldown = 0;
+
+      const proj = projectPointOnTrack({ x: localSnap.x, y: localSnap.y }, this.race.track, {
+        hintSegmentIndex: localCar.trackSegmentIndex,
+        currentZ: localSnap.z,
+      });
+      localCar.trackSegmentIndex = proj.segmentIndex;
+
+      this.prevLocalPos.x = localCar.pos.x;
+      this.prevLocalPos.y = localCar.pos.y;
+      this.prevLocalPos.z = localCar.pos.z;
+      return;
+    }
+
+    // 1. Очищаем подтверждённые сервером кадры ввода из очереди pendingInputs
+    if (localSnap.lastInputSeq !== undefined) {
+      this.serverSupportsInputSeq = true;
+      const ackSeq = localSnap.lastInputSeq;
+      let keepFrom = 0;
+      while (keepFrom < this.pendingInputs.length && this.pendingInputs[keepFrom].seq <= ackSeq) {
+        keepFrom += 1;
+      }
+      if (keepFrom > 0) {
+        this.pendingInputs.splice(0, keepFrom);
+      }
+    } else if (!this.serverSupportsInputSeq && this.pendingInputs.length > 0) {
+      // Обратная совместимость при работе со старым сервером без lastInputSeq
+      const pingMs = this.wsClient.getPingMs();
+      const maxFallbackFrames = Math.max(
+        1,
+        Math.min(12, Math.round((pingMs !== null && pingMs > 0 ? pingMs : 50) / 16.67)),
+      );
+      if (this.pendingInputs.length > maxFallbackFrames) {
+        this.pendingInputs.splice(0, this.pendingInputs.length - maxFallbackFrames);
+      }
+    }
+
+    if (localSnap.finished) {
+      this.pendingInputs.length = 0;
+    }
+
+    // 2. Перепроигрываем неподтверждённые кадры на переиспользуемой копии reconcileCar
+    const rc = this.reconcileCar;
+    rc.pos.x = localSnap.x;
+    rc.pos.y = localSnap.y;
+    rc.pos.z = Math.max(localSnap.groundZ, localSnap.z);
+    rc.vel.x = localSnap.vx;
+    rc.vel.y = localSnap.vy;
+    rc.vel.z = localSnap.vz;
+    rc.angle = localSnap.angle;
+    rc.pitch = localSnap.pitch;
+    rc.groundZ = localSnap.groundZ;
+    rc.isAirborne = localSnap.isAirborne;
+    rc.nitroTimer = localSnap.nitroTimer;
+    rc.isDestroyed = false;
+    rc.crestCooldown = localCar.crestCooldown ?? 0;
+    rc.ammo.missiles = Math.max(0, localSnap.ammo.missiles);
+    rc.ammo.mines = Math.max(0, localSnap.ammo.mines);
+    rc.ammo.nitro = Math.max(0, localSnap.ammo.nitro);
+    rc.ammo.jumps = Math.max(0, localSnap.ammo.jumps);
+
+    const snapProj = projectPointOnTrack({ x: localSnap.x, y: localSnap.y }, this.race.track, {
+      hintSegmentIndex: localCar.trackSegmentIndex,
+      currentZ: localSnap.z,
+    });
+    rc.trackSegmentIndex = snapProj.segmentIndex;
+
+    for (let i = 0; i < this.pendingInputs.length; i += 1) {
+      const entry = this.pendingInputs[i];
+      stepCarPhysics(rc, entry.controls, this.race.track, entry.dt);
+    }
+
+    // Всегда синхронизируем расходуемые заряды нитро и прыжка с учётом перепроигранного окна
+    localCar.ammo.nitro = Math.max(0, rc.ammo.nitro);
+    localCar.ammo.jumps = Math.max(0, rc.ammo.jumps);
+
+    // 3. Оцениваем расхождение и применяем мягкую или жёсткую коррекцию
+    const errX = rc.pos.x - localCar.pos.x;
+    const errY = rc.pos.y - localCar.pos.y;
+    const errZ = rc.pos.z - localCar.pos.z;
+    const errAngle = normalizeAngle(rc.angle - localCar.angle);
+    const errDist = Math.hypot(errX, errY);
+    const groundZDiff = Math.abs(rc.groundZ - localCar.groundZ);
+
+    if (errDist > RECONCILE_HARD_SNAP_DIST || groundZDiff > RECONCILE_HARD_SNAP_Z_DIFF) {
+      // Жёсткий десинк, телепорт или расхождение уровней на восьмёрке — мгновенно принимаем авторитет
+      localCar.pos.x = rc.pos.x;
+      localCar.pos.y = rc.pos.y;
+      localCar.pos.z = Math.max(rc.groundZ, rc.pos.z);
+      localCar.vel.x = rc.vel.x;
+      localCar.vel.y = rc.vel.y;
+      localCar.vel.z = rc.vel.z;
+      localCar.angle = rc.angle;
+      localCar.pitch = rc.pitch;
+      localCar.groundZ = rc.groundZ;
+      localCar.isAirborne = rc.isAirborne;
+      localCar.nitroTimer = rc.nitroTimer;
+      localCar.trackSegmentIndex = rc.trackSegmentIndex;
+      localCar.crestCooldown = rc.crestCooldown;
+    } else if (
+      errDist >= RECONCILE_SOFT_DIST ||
+      Math.abs(errAngle) > RECONCILE_SOFT_ANGLE ||
+      Math.abs(errZ) > RECONCILE_SOFT_Z
+    ) {
+      // Мягкая подтяжка (коэффициент 0.28) устраняет дрейф и последствия таранов за ~100 мс без рывков
+      const k = RECONCILE_BLEND_FACTOR;
+      localCar.pos.x += errX * k;
+      localCar.pos.y += errY * k;
+      localCar.vel.x += (rc.vel.x - localCar.vel.x) * k;
+      localCar.vel.y += (rc.vel.y - localCar.vel.y) * k;
+      localCar.vel.z += (rc.vel.z - localCar.vel.z) * k;
+      localCar.angle = normalizeAngle(localCar.angle + errAngle * k);
+      localCar.pitch += (rc.pitch - localCar.pitch) * k;
+      localCar.groundZ += (rc.groundZ - localCar.groundZ) * k;
+      localCar.pos.z = Math.max(localCar.groundZ, localCar.pos.z + errZ * k);
+      localCar.nitroTimer = rc.nitroTimer;
+      localCar.isAirborne = rc.isAirborne;
+      if (errDist > 30) {
+        localCar.trackSegmentIndex = rc.trackSegmentIndex;
+      }
+    } else if (Math.abs(rc.nitroTimer - localCar.nitroTimer) > 0.12) {
+      localCar.nitroTimer = rc.nitroTimer;
+    }
+  }
+
   private applyCarDiscreteFields(car: Car, snap: CarSnapshot): void {
     car.isAirborne = snap.isAirborne;
     car.hp = snap.hp;
@@ -814,6 +1109,7 @@ export class OnlineRaceController {
       switch (ev.kind) {
         case 'countdown_tick': {
           if (ev.digit === 0) {
+            this.race.countdownTimer = 0;
             this.goBannerTimer = GO_BANNER_DURATION;
             this.audio.playCountdown(true);
             this.announcer.announceStart();
@@ -838,14 +1134,20 @@ export class OnlineRaceController {
         }
 
         case 'car_nitro': {
-          if (ev.carId === this.localCarId) {
+          if (
+            ev.carId === this.localCarId &&
+            performance.now() - this.lastLocalPredictedNitroMs >= LOCAL_SFX_DEDUP_MS
+          ) {
             this.audio.playNitro();
           }
           break;
         }
 
         case 'car_jump': {
-          if (ev.carId === this.localCarId) {
+          if (
+            ev.carId === this.localCarId &&
+            performance.now() - this.lastLocalPredictedJumpMs >= LOCAL_SFX_DEDUP_MS
+          ) {
             this.audio.playJump();
           }
           break;
@@ -1037,6 +1339,9 @@ export class OnlineRaceController {
           }
         }
       }
+
+      // Мгновенная серверная сверка локальной машины без ожидания буфера INTERP_DELAY_MS
+      this.reconcileLocalCar(msg.snapshot);
 
       this.snapshotBuffer.push({
         serverTimeMs,

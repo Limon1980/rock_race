@@ -67,6 +67,7 @@ const COAST_CONTROLS: ControlState = {
 
 interface PlayerInputBuffer {
   lastSeq: number;
+  lastAppliedSeq: number;
   continuous: {
     accelerate: boolean;
     brake: boolean;
@@ -164,7 +165,8 @@ export class RoomRaceEngine {
       if (entry.playerId !== null && !entry.isBot) {
         this.playerIdByCarId.set(entry.id, entry.playerId);
         this.inputsByPlayerId.set(entry.playerId, {
-          lastSeq: -1,
+          lastSeq: 0,
+          lastAppliedSeq: 0,
           continuous: {
             accelerate: false,
             brake: false,
@@ -525,6 +527,8 @@ export class RoomRaceEngine {
       return COAST_CONTROLS;
     }
 
+    slot.lastAppliedSeq = slot.lastSeq;
+
     const controls: ControlState = {
       accelerate: slot.continuous.accelerate,
       brake: slot.continuous.brake,
@@ -597,38 +601,43 @@ export class RoomRaceEngine {
   }
 
   private buildSnapshot(): RaceSnapshot {
-    const cars: CarSnapshot[] = this.race.cars.map((car) => ({
-      id: car.id,
-      x: round1(car.pos.x),
-      y: round1(car.pos.y),
-      z: round1(car.pos.z),
-      vx: round1(car.vel.x),
-      vy: round1(car.vel.y),
-      vz: round1(car.vel.z),
-      angle: round3(car.angle),
-      pitch: round3(car.pitch),
-      groundZ: round1(car.groundZ),
-      isAirborne: car.isAirborne,
-      hp: Math.round(car.hp),
-      nitroTimer: round2(car.nitroTimer),
-      fireCooldown: round2(car.fireCooldown),
-      invulnerableTimer: round2(car.invulnerableTimer),
-      respawnTimer: round2(car.respawnTimer),
-      isDestroyed: car.isDestroyed,
-      lap: car.lap,
-      nextCheckpointIndex: car.nextCheckpointIndex,
-      rank: car.rank,
-      finished: car.finished,
-      finishTime: car.finishTime !== null ? round2(car.finishTime) : null,
-      kills: car.kills,
-      moneyCollected: Math.round(car.moneyCollected),
-      ammo: {
-        missiles: car.ammo.missiles,
-        mines: car.ammo.mines,
-        nitro: car.ammo.nitro,
-        jumps: car.ammo.jumps,
-      },
-    }));
+    const cars: CarSnapshot[] = this.race.cars.map((car) => {
+      const playerId = this.playerIdByCarId.get(car.id);
+      const inputSlot = playerId !== undefined ? this.inputsByPlayerId.get(playerId) : undefined;
+      return {
+        id: car.id,
+        x: round1(car.pos.x),
+        y: round1(car.pos.y),
+        z: round1(car.pos.z),
+        vx: round1(car.vel.x),
+        vy: round1(car.vel.y),
+        vz: round1(car.vel.z),
+        angle: round3(car.angle),
+        pitch: round3(car.pitch),
+        groundZ: round1(car.groundZ),
+        isAirborne: car.isAirborne,
+        hp: Math.round(car.hp),
+        nitroTimer: round2(car.nitroTimer),
+        fireCooldown: round2(car.fireCooldown),
+        invulnerableTimer: round2(car.invulnerableTimer),
+        respawnTimer: round2(car.respawnTimer),
+        isDestroyed: car.isDestroyed,
+        lap: car.lap,
+        nextCheckpointIndex: car.nextCheckpointIndex,
+        rank: car.rank,
+        finished: car.finished,
+        finishTime: car.finishTime !== null ? round2(car.finishTime) : null,
+        kills: car.kills,
+        moneyCollected: Math.round(car.moneyCollected),
+        ammo: {
+          missiles: car.ammo.missiles,
+          mines: car.ammo.mines,
+          nitro: car.ammo.nitro,
+          jumps: car.ammo.jumps,
+        },
+        ...(inputSlot !== undefined ? { lastInputSeq: inputSlot.lastAppliedSeq } : {}),
+      };
+    });
 
     const projectiles: ProjectileSnapshot[] = [];
     for (const proj of this.race.projectiles) {
