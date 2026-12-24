@@ -1,22 +1,70 @@
-import type { Car, Particle, PickupKind, Projectile, Vec2, Vec3 } from '../types/index.ts';
-import { worldToIso } from '../tracks/isoProjection.ts';
+import type { Car, Particle, ParticleKind, PickupKind, Projectile, Vec2, Vec3 } from '../types/index.ts';
+import { ISO_SCALE_X, ISO_SCALE_Y, ISO_SCALE_Z } from '../tracks/isoProjection.ts';
 import { getCarExhaustLocalPorts } from './CarRenderer.ts';
 
-const MAX_PARTICLES = 360;
+// Жёсткий потолок частиц на сцену для стабильных 60 FPS на встроенных GPU
+const MAX_PARTICLES = 140;
 const SPARK_GRAVITY = 420;
+const DRIFT_SPAWN_INTERVAL = 3;
+const PARTICLE_CULL_MARGIN = 36;
+const SKID_ALPHA_LEVELS = [0.18, 0.32, 0.45] as const;
+
+// Счётчик тиков дрифта на машину (WeakMap не удерживает завершённые гонки в памяти)
+const driftTickByCar = new WeakMap<Car, number>();
+
+// Переиспользуемые плоские буферы координат (sx, sy, w, h) для батчинга следов шин в <= 3 draw calls
+const skidBucketCoords: [number[], number[], number[]] = [[], [], []];
+
+function isLowPriorityParticle(kind: ParticleKind): boolean {
+  return kind === 'skid' || kind === 'smoke';
+}
 
 /**
- * Добавляет частицу в пул с ограничением максимального числа для стабильных 60 FPS.
+ * Добавляет частицу в пул с жёстким лимитом MAX_PARTICLES = 140 без O(N)-сдвига Array.shift().
+ * Боевые эффекты (explosion/flame/spark) имеют приоритет и никогда не вытесняются следами/дымом дрифта.
  */
 function pushParticle(particles: Particle[], particle: Particle): void {
-  if (particles.length >= MAX_PARTICLES) {
-    particles.shift();
+  const len = particles.length;
+  if (len < MAX_PARTICLES) {
+    particles.push(particle);
+    return;
   }
-  particles.push(particle);
+
+  let oldestLowIdx = -1;
+  let oldestLowLife = Number.POSITIVE_INFINITY;
+  let oldestAnyIdx = -1;
+  let oldestAnyLife = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < len; i += 1) {
+    const existing = particles[i];
+    if (existing.life < oldestAnyLife) {
+      oldestAnyLife = existing.life;
+      oldestAnyIdx = i;
+    }
+    if (isLowPriorityParticle(existing.kind) && existing.life < oldestLowLife) {
+      oldestLowLife = existing.life;
+      oldestLowIdx = i;
+    }
+  }
+
+  // Низкоприоритетные частицы дрифта вытесняют только старейший skid/smoke или пропускаются
+  if (isLowPriorityParticle(particle.kind)) {
+    if (oldestLowIdx >= 0) {
+      particles[oldestLowIdx] = particle;
+    }
+    return;
+  }
+
+  // Боевые частицы (explosion/flame/spark) сначала вытесняют старейший skid/smoke, иначе — старейшую частицу
+  const victimIdx = oldestLowIdx >= 0 ? oldestLowIdx : oldestAnyIdx;
+  if (victimIdx >= 0) {
+    particles[victimIdx] = particle;
+  }
 }
 
 /**
  * Генерирует следы шин и облачка дыма из-под задних колёс при дрифте.
+ * Спавн прорежен до 1 раза в 3 тика (~20 Гц), чтобы 4 дрифтующие машины не исчерпывали лимит пула.
  */
 export function spawnDriftParticles(
   particles: Particle[],
@@ -27,8 +75,15 @@ export function spawnDriftParticles(
     return;
   }
 
+  const nextTick = (driftTickByCar.get(car) ?? 0) + 1;
+  driftTickByCar.set(car, nextTick);
+  if (nextTick % DRIFT_SPAWN_INTERVAL !== 0) {
+    return;
+  }
+
   const cosA = Math.cos(car.angle);
   const sinA = Math.sin(car.angle);
+  const smokeWheelSide: -1 | 1 = ((nextTick / DRIFT_SPAWN_INTERVAL) & 1) === 0 ? -1 : 1;
 
   for (const side of [-1, 1] as const) {
     const lx = -14;
@@ -36,20 +91,21 @@ export function spawnDriftParticles(
     const wx = car.pos.x + lx * cosA - ly * sinA;
     const wy = car.pos.y + lx * sinA + ly * cosA;
 
-    // Чёрный след шины на полотне
+    // Чёрный след шины на полотне (укороченный TTL 0.85 с)
     pushParticle(particles, {
       kind: 'skid',
       pos: { x: wx, y: wy, z: car.groundZ + 0.4 },
       vel: { x: 0, y: 0, z: 0 },
       size: 4.5 + driftIntensity * 2.5,
       color: '#111116',
-      alpha: Math.min(0.55, 0.25 + driftIntensity * 0.3),
-      life: 1.4,
-      maxLife: 1.4,
+      alpha: Math.min(0.45, 0.22 + driftIntensity * 0.25),
+      life: 0.85,
+      maxLife: 0.85,
     });
 
-    // Дым из-под колёс с вероятностью, зависящей от силы заноса
-    if (Math.random() < 0.35 + driftIntensity * 0.5) {
+    // Дым из-под одного заднего колеса по очереди (компактный TTL 0.35..0.48 с)
+    if (side === smokeWheelSide && Math.random() < 0.42 + driftIntensity * 0.45) {
+      const smokeLife = 0.35 + Math.random() * 0.13;
       pushParticle(particles, {
         kind: 'smoke',
         pos: {
@@ -62,11 +118,11 @@ export function spawnDriftParticles(
           y: (Math.random() - 0.5) * 28 - sinA * 18,
           z: 18 + Math.random() * 18,
         },
-        size: 5 + Math.random() * 4 + driftIntensity * 3,
+        size: 4.8 + Math.random() * 3.2 + driftIntensity * 2.5,
         color: '#b8bcc8',
-        alpha: 0.48,
-        life: 0.45 + Math.random() * 0.2,
-        maxLife: 0.65,
+        alpha: 0.46,
+        life: smokeLife,
+        maxLife: 0.48,
       });
     }
   }
@@ -292,9 +348,9 @@ export function spawnMissileTrail(particles: Particle[], projectile: Projectile)
  * Генерирует многослойный взрыв (вспышка, огненные клубы, дым, искры).
  */
 export function spawnExplosion(particles: Particle[], pos: Vec3, scale = 1): void {
-  const fireCount = Math.round(14 * scale);
-  const smokeCount = Math.round(10 * scale);
-  const sparkCount = Math.round(14 * scale);
+  const fireCount = Math.max(4, Math.round(9 * scale));
+  const smokeCount = Math.max(3, Math.round(6 * scale));
+  const sparkCount = Math.max(4, Math.round(8 * scale));
 
   // Яркая центральная вспышка
   pushParticle(particles, {
@@ -418,7 +474,7 @@ export function spawnPickupBurst(
 }
 
 /**
- * Обновляет физику и время жизни всех частиц, удаляя истекшие.
+ * Обновляет физику и время жизни всех частиц, удаляя истекшие за O(1) (swap-and-pop).
  */
 export function updateParticles(particles: Particle[], dt: number): void {
   if (!Number.isFinite(dt) || dt <= 0) {
@@ -430,7 +486,11 @@ export function updateParticles(particles: Particle[], dt: number): void {
     p.life -= dt;
 
     if (p.life <= 0) {
-      particles.splice(i, 1);
+      const last = particles.length - 1;
+      if (i !== last) {
+        particles[i] = particles[last];
+      }
+      particles.pop();
       continue;
     }
 
@@ -469,11 +529,10 @@ export function updateParticles(particles: Particle[], dt: number): void {
   }
 }
 
-const PARTICLE_CULL_MARGIN = 40;
-
 /**
- * Рисует следы шин (skid) непосредственно на дорожном полотне до рендера объектов.
- * Опциональные границы [minZ, maxZ) позволяют разделять нижний и верхний слои моста-восьмёрки.
+ * Рисует следы шин (skid) непосредственно на дорожном полотне батчами по 3 уровням прозрачности
+ * (максимум 3 draw calls вместо 50–120 ellipse, без ctx.save()/restore() и аллокаций Vec2).
+ * Опциональные границы [minZ, maxZ) разделяют нижний и верхний слои моста-восьмёрки.
  */
 export function renderGroundSkids(
   ctx: CanvasRenderingContext2D,
@@ -488,30 +547,143 @@ export function renderGroundSkids(
   const minY = -PARTICLE_CULL_MARGIN;
   const maxY = ctx.canvas.height + PARTICLE_CULL_MARGIN;
 
-  ctx.save();
-  for (const p of particles) {
+  const camX = camera.x;
+  const camY = camera.y;
+  const vpX = viewportCenter.x;
+  const vpY = viewportCenter.y;
+
+  const b0 = skidBucketCoords[0];
+  const b1 = skidBucketCoords[1];
+  const b2 = skidBucketCoords[2];
+  b0.length = 0;
+  b1.length = 0;
+  b2.length = 0;
+
+  for (let i = 0; i < particles.length; i += 1) {
+    const p = particles[i];
     if (p.kind !== 'skid' || p.size <= 0.1 || !Number.isFinite(p.size)) {
       continue;
     }
     if (p.pos.z < minZ || p.pos.z >= maxZ) {
       continue;
     }
-    const screen = worldToIso(p.pos, camera, viewportCenter);
-    if (screen.x < minX || screen.x > maxX || screen.y < minY || screen.y > maxY) {
+
+    const dx = p.pos.x - camX;
+    const dy = p.pos.y - camY;
+    const sx = vpX + (dx - dy) * ISO_SCALE_X;
+    const sy = vpY + (dx + dy) * ISO_SCALE_Y - p.pos.z * ISO_SCALE_Z;
+    if (sx < minX || sx > maxX || sy < minY || sy > maxY) {
       continue;
     }
-    ctx.globalAlpha = p.alpha;
-    ctx.fillStyle = p.color;
+
+    const w = p.size * 1.9;
+    const h = p.size * 1.05;
+    const bucket = p.alpha < 0.25 ? b0 : p.alpha < 0.38 ? b1 : b2;
+    bucket.push(sx - w * 0.5, sy - h * 0.5, w, h);
+  }
+
+  if (b0.length === 0 && b1.length === 0 && b2.length === 0) {
+    return;
+  }
+
+  const prevAlpha = ctx.globalAlpha;
+  ctx.fillStyle = '#111116';
+
+  for (let b = 0; b < 3; b += 1) {
+    const coords = skidBucketCoords[b];
+    if (coords.length === 0) {
+      continue;
+    }
+    ctx.globalAlpha = prevAlpha * SKID_ALPHA_LEVELS[b];
     ctx.beginPath();
-    ctx.ellipse(screen.x, screen.y, p.size, p.size * 0.55, 0, 0, Math.PI * 2);
+    for (let k = 0; k < coords.length; k += 4) {
+      ctx.rect(coords[k], coords[k + 1], coords[k + 2], coords[k + 3]);
+    }
     ctx.fill();
   }
-  ctx.restore();
+
+  ctx.globalAlpha = prevAlpha;
+}
+
+/**
+ * Рисует все воздушные частицы (дым, пламя, взрывы, искры) единым лёгким проходом
+ * после твёрдой геометрии, чтобы не дробить батчи отбойников в TrackRenderer.
+ * Работает без ctx.save()/restore(), без размытия теней, градиентов и обводок.
+ */
+export function renderAirParticles(
+  ctx: CanvasRenderingContext2D,
+  particles: readonly Particle[],
+  camera: Vec2,
+  viewportCenter: Vec2,
+  minZ = Number.NEGATIVE_INFINITY,
+  maxZ = Number.POSITIVE_INFINITY,
+): void {
+  const len = particles.length;
+  if (len === 0) {
+    return;
+  }
+
+  const minX = -PARTICLE_CULL_MARGIN;
+  const maxX = ctx.canvas.width + PARTICLE_CULL_MARGIN;
+  const minY = -PARTICLE_CULL_MARGIN;
+  const maxY = ctx.canvas.height + PARTICLE_CULL_MARGIN;
+
+  const camX = camera.x;
+  const camY = camera.y;
+  const vpX = viewportCenter.x;
+  const vpY = viewportCenter.y;
+
+  const prevAlpha = ctx.globalAlpha;
+  let lastColor = '';
+
+  for (let i = 0; i < len; i += 1) {
+    const p = particles[i];
+    if (p.kind === 'skid' || p.size <= 0.1 || !Number.isFinite(p.size)) {
+      continue;
+    }
+    if (p.pos.z < minZ || p.pos.z >= maxZ) {
+      continue;
+    }
+
+    const dx = p.pos.x - camX;
+    const dy = p.pos.y - camY;
+    const sx = vpX + (dx - dy) * ISO_SCALE_X;
+    const sy = vpY + (dx + dy) * ISO_SCALE_Y - p.pos.z * ISO_SCALE_Z;
+    if (sx < minX || sx > maxX || sy < minY || sy > maxY) {
+      continue;
+    }
+
+    const alpha = p.alpha <= 0 ? 0 : p.alpha >= 1 ? 1 : p.alpha;
+    if (alpha <= 0.01) {
+      continue;
+    }
+
+    ctx.globalAlpha = prevAlpha * alpha;
+    if (p.color !== lastColor) {
+      ctx.fillStyle = p.color;
+      lastColor = p.color;
+    }
+
+    if (p.kind === 'spark') {
+      const half = p.size * 0.5;
+      ctx.fillRect(sx - half, sy - half, p.size, p.size);
+    } else if (p.kind === 'flame' || p.size <= 6) {
+      const side = Math.max(2, p.size * 1.7);
+      const half = side * 0.5;
+      ctx.fillRect(sx - half, sy - half, side, side);
+    } else {
+      ctx.beginPath();
+      ctx.arc(sx, sy, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.globalAlpha = prevAlpha;
 }
 
 /**
  * Рисует одну воздушную частицу (дым, пламя, взрыв, искра) в изометрической проекции.
- * Работает без ctx.save()/restore() для экономии до 360 переключений стека контекста за кадр.
+ * Сохранена для обратной совместимости; для основного гоночного рендера используется renderAirParticles().
  */
 export function renderParticle(
   ctx: CanvasRenderingContext2D,
@@ -519,34 +691,37 @@ export function renderParticle(
   camera: Vec2,
   viewportCenter: Vec2,
 ): void {
-  if (particle.kind === 'skid') {
+  if (particle.kind === 'skid' || particle.size <= 0.1 || !Number.isFinite(particle.size)) {
     return;
   }
 
-  const screen = worldToIso(particle.pos, camera, viewportCenter);
+  const dx = particle.pos.x - camera.x;
+  const dy = particle.pos.y - camera.y;
+  const sx = viewportCenter.x + (dx - dy) * ISO_SCALE_X;
+  const sy = viewportCenter.y + (dx + dy) * ISO_SCALE_Y - particle.pos.z * ISO_SCALE_Z;
   if (
-    screen.x < -PARTICLE_CULL_MARGIN ||
-    screen.x > ctx.canvas.width + PARTICLE_CULL_MARGIN ||
-    screen.y < -PARTICLE_CULL_MARGIN ||
-    screen.y > ctx.canvas.height + PARTICLE_CULL_MARGIN
+    sx < -PARTICLE_CULL_MARGIN ||
+    sx > ctx.canvas.width + PARTICLE_CULL_MARGIN ||
+    sy < -PARTICLE_CULL_MARGIN ||
+    sy > ctx.canvas.height + PARTICLE_CULL_MARGIN
   ) {
     return;
   }
 
   const prevAlpha = ctx.globalAlpha;
-  ctx.globalAlpha = Math.max(0, Math.min(1, particle.alpha));
+  ctx.globalAlpha = prevAlpha * Math.max(0, Math.min(1, particle.alpha));
   ctx.fillStyle = particle.color;
 
   if (particle.kind === 'spark') {
-    ctx.fillRect(
-      screen.x - particle.size * 0.5,
-      screen.y - particle.size * 0.5,
-      particle.size,
-      particle.size,
-    );
+    const half = particle.size * 0.5;
+    ctx.fillRect(sx - half, sy - half, particle.size, particle.size);
+  } else if (particle.kind === 'flame' || particle.size <= 6) {
+    const side = Math.max(2, particle.size * 1.7);
+    const half = side * 0.5;
+    ctx.fillRect(sx - half, sy - half, side, side);
   } else {
     ctx.beginPath();
-    ctx.arc(screen.x, screen.y, Math.max(1, particle.size), 0, Math.PI * 2);
+    ctx.arc(sx, sy, particle.size, 0, Math.PI * 2);
     ctx.fill();
   }
 

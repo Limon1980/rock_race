@@ -93,9 +93,12 @@ function buildMinimapGeometry(
  */
 export class RaceHudRenderer {
   private readonly minimapBox = { x: 14, y: 12, w: 126, h: 102 };
+  private readonly track: Track;
   private readonly minimap: MinimapBounds;
+  private minimapBgCanvas: HTMLCanvasElement | null = null;
 
   constructor(track: Track) {
+    this.track = track;
     this.minimap = buildMinimapGeometry(
       track,
       this.minimapBox.x,
@@ -103,6 +106,13 @@ export class RaceHudRenderer {
       this.minimapBox.w,
       this.minimapBox.h,
     );
+  }
+
+  /**
+   * Сбрасывает offscreen-кэш статической подложки миникарты (при потере/восстановлении Canvas).
+   */
+  public invalidateCache(): void {
+    this.minimapBgCanvas = null;
   }
 
   /**
@@ -197,6 +207,10 @@ export class RaceHudRenderer {
     canvasHeight: number,
     isOnline = false,
   ): void {
+    // Выставляем выравнивание текста один раз до цикла вместо поштучного ctx.save()/restore()
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
     for (const car of race.cars) {
       if (car.isDestroyed) {
         continue;
@@ -227,9 +241,6 @@ export class RaceHudRenderer {
       const rankText = RANK_LABELS[car.rank];
       const shortName = car.name.length > 10 ? `${car.name.slice(0, 9)}.` : car.name;
       const label = isOnline ? `${rankText} ${shortName}` : rankText;
-      ctx.save();
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
       ctx.font = car.isPlayer
         ? isOnline
           ? 'bold 13px "Courier New", monospace'
@@ -257,110 +268,187 @@ export class RaceHudRenderer {
       ctx.strokeStyle = '#0c0a0f';
       ctx.lineWidth = 1.2;
       ctx.stroke();
-      ctx.restore();
     }
   }
 
-  private renderMinimap(ctx: CanvasRenderingContext2D, race: RaceSessionState): void {
+  /**
+   * Рисует статическую подложку, рамку, контур трассы (включая мост Figure-8) и отметку старта.
+   */
+  private drawMinimapStaticLayer(
+    targetCtx: CanvasRenderingContext2D,
+    originX: number,
+    originY: number,
+  ): void {
     const { x, y, w, h } = this.minimapBox;
     const { isoPoints, scale, offsetX, offsetY } = this.minimap;
+    const shiftX = originX - x;
+    const shiftY = originY - y;
 
     // Полупрозрачная тёмная рамка в ретро-стиле
-    ctx.fillStyle = 'rgba(10, 10, 16, 0.72)';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(255, 184, 51, 0.65)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x, y, w, h);
+    targetCtx.fillStyle = 'rgba(10, 10, 16, 0.72)';
+    targetCtx.fillRect(originX, originY, w, h);
+    targetCtx.strokeStyle = 'rgba(255, 184, 51, 0.65)';
+    targetCtx.lineWidth = 2;
+    targetCtx.strokeRect(originX + 1, originY + 1, w - 2, h - 2);
 
-    if (isoPoints.length >= 2) {
-      ctx.beginPath();
-      ctx.moveTo(isoPoints[0].x * scale + offsetX, isoPoints[0].y * scale + offsetY);
-      for (let i = 1; i < isoPoints.length; i += 1) {
-        ctx.lineTo(isoPoints[i].x * scale + offsetX, isoPoints[i].y * scale + offsetY);
-      }
-      ctx.closePath();
-
-      // Подложка полотна и светлый контур трассы
-      ctx.strokeStyle = 'rgba(120, 128, 148, 0.55)';
-      ctx.lineWidth = 5;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-
-      ctx.strokeStyle = '#d8dee9';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Для трасс-восьмёрок рисуем верхний мост вторым слоем с тёмной обводкой-разрывом,
-      // чтобы пересечение «8» отчётливо читалось поверх нижней ветки
-      if (
-        race.track.hasOverpass &&
-        race.track.overpassSpans &&
-        race.track.overpassSpans.length > 0
-      ) {
-        const ptCount = isoPoints.length;
-        ctx.save();
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'round';
-        for (const span of race.track.overpassSpans) {
-          const fromIdx = Math.max(0, Math.min(ptCount - 1, span.startIndex));
-          const toIdx = Math.max(fromIdx, Math.min(ptCount - 1, span.endIndex));
-          if (toIdx - fromIdx < 1) {
-            continue;
-          }
-
-          ctx.beginPath();
-          ctx.moveTo(
-            isoPoints[fromIdx].x * scale + offsetX,
-            isoPoints[fromIdx].y * scale + offsetY,
-          );
-          for (let i = fromIdx + 1; i <= toIdx; i += 1) {
-            ctx.lineTo(isoPoints[i].x * scale + offsetX, isoPoints[i].y * scale + offsetY);
-          }
-
-          // Тёмная подложка-разрыв (lineWidth + 3) визуально отделяет верхний мост от нижней дороги
-          ctx.strokeStyle = 'rgba(10, 10, 16, 0.94)';
-          ctx.lineWidth = 8;
-          ctx.stroke();
-
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.85)';
-          ctx.lineWidth = 5;
-          ctx.stroke();
-
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2.4;
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // Отметка линии старта/финиша (узел 0)
-      const startX = isoPoints[0].x * scale + offsetX;
-      const startY = isoPoints[0].y * scale + offsetY;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(startX - 2.5, startY - 2.5, 5, 5);
+    if (isoPoints.length < 2) {
+      return;
     }
 
-    // Цветные точки машин (машины на верхнем уровне поверх нижних, игрока поверх ботов)
-    const drawOrder = [...race.cars].sort(
-      (a, b) => Number(a.isPlayer) - Number(b.isPlayer) || a.pos.z - b.pos.z,
+    targetCtx.beginPath();
+    targetCtx.moveTo(
+      isoPoints[0].x * scale + offsetX + shiftX,
+      isoPoints[0].y * scale + offsetY + shiftY,
     );
-    for (const car of drawOrder) {
-      if (car.isDestroyed) {
-        continue;
+    for (let i = 1; i < isoPoints.length; i += 1) {
+      targetCtx.lineTo(
+        isoPoints[i].x * scale + offsetX + shiftX,
+        isoPoints[i].y * scale + offsetY + shiftY,
+      );
+    }
+    targetCtx.closePath();
+
+    // Подложка полотна и светлый контур трассы
+    targetCtx.strokeStyle = 'rgba(120, 128, 148, 0.55)';
+    targetCtx.lineWidth = 5;
+    targetCtx.lineJoin = 'round';
+    targetCtx.stroke();
+
+    targetCtx.strokeStyle = '#d8dee9';
+    targetCtx.lineWidth = 2;
+    targetCtx.stroke();
+
+    // Для трасс-восьмёрок рисуем верхний мост вторым слоем с тёмной обводкой-разрывом
+    if (
+      this.track.hasOverpass &&
+      this.track.overpassSpans &&
+      this.track.overpassSpans.length > 0
+    ) {
+      const ptCount = isoPoints.length;
+      targetCtx.lineCap = 'butt';
+      targetCtx.lineJoin = 'round';
+      for (const span of this.track.overpassSpans) {
+        const fromIdx = Math.max(0, Math.min(ptCount - 1, span.startIndex));
+        const toIdx = Math.max(fromIdx, Math.min(ptCount - 1, span.endIndex));
+        if (toIdx - fromIdx < 1) {
+          continue;
+        }
+
+        targetCtx.beginPath();
+        targetCtx.moveTo(
+          isoPoints[fromIdx].x * scale + offsetX + shiftX,
+          isoPoints[fromIdx].y * scale + offsetY + shiftY,
+        );
+        for (let i = fromIdx + 1; i <= toIdx; i += 1) {
+          targetCtx.lineTo(
+            isoPoints[i].x * scale + offsetX + shiftX,
+            isoPoints[i].y * scale + offsetY + shiftY,
+          );
+        }
+
+        // Тёмная подложка-разрыв (lineWidth + 3) визуально отделяет верхний мост от нижней дороги
+        targetCtx.strokeStyle = 'rgba(10, 10, 16, 0.94)';
+        targetCtx.lineWidth = 8;
+        targetCtx.stroke();
+
+        targetCtx.strokeStyle = 'rgba(148, 163, 184, 0.85)';
+        targetCtx.lineWidth = 5;
+        targetCtx.stroke();
+
+        targetCtx.strokeStyle = '#ffffff';
+        targetCtx.lineWidth = 2.4;
+        targetCtx.stroke();
       }
-      const iso = rawIso(car.pos.x, car.pos.y);
-      const mx = iso.x * scale + offsetX;
-      const my = iso.y * scale + offsetY;
-      const palette = CAR_COLOR_PALETTES[car.color];
+    }
 
-      ctx.beginPath();
-      ctx.arc(mx, my, car.isPlayer ? 4.4 : 3.4, 0, Math.PI * 2);
-      ctx.fillStyle = palette.minimapDot;
-      ctx.fill();
+    // Отметка линии старта/финиша (узел 0)
+    const startX = isoPoints[0].x * scale + offsetX + shiftX;
+    const startY = isoPoints[0].y * scale + offsetY + shiftY;
+    targetCtx.fillStyle = '#ffffff';
+    targetCtx.fillRect(startX - 2.5, startY - 2.5, 5, 5);
+  }
 
-      ctx.strokeStyle = car.isPlayer ? '#ffffff' : '#0c0c12';
-      ctx.lineWidth = car.isPlayer ? 1.8 : 1.1;
-      ctx.stroke();
+  /**
+   * Лениво строит offscreen-кэш статической подложки миникарты 126×102 (1 drawImage на кадр).
+   */
+  private getMinimapBgCanvas(): HTMLCanvasElement | null {
+    if (this.minimapBgCanvas) {
+      return this.minimapBgCanvas;
+    }
+    if (typeof document === 'undefined') {
+      return null;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = this.minimapBox.w;
+    canvas.height = this.minimapBox.h;
+    const bgCtx = canvas.getContext('2d');
+    if (!bgCtx) {
+      return null;
+    }
+
+    this.drawMinimapStaticLayer(bgCtx, 0, 0);
+    this.minimapBgCanvas = canvas;
+    return canvas;
+  }
+
+  private drawMinimapCarDot(ctx: CanvasRenderingContext2D, car: Car): void {
+    const { scale, offsetX, offsetY } = this.minimap;
+    const isoX = (car.pos.x - car.pos.y) * ISO_SCALE_X;
+    const isoY = (car.pos.x + car.pos.y) * ISO_SCALE_Y;
+    const mx = isoX * scale + offsetX;
+    const my = isoY * scale + offsetY;
+    const palette = CAR_COLOR_PALETTES[car.color];
+
+    ctx.beginPath();
+    ctx.arc(mx, my, car.isPlayer ? 4.4 : 3.4, 0, Math.PI * 2);
+    ctx.fillStyle = palette.minimapDot;
+    ctx.fill();
+
+    ctx.strokeStyle = car.isPlayer ? '#ffffff' : '#0c0c12';
+    ctx.lineWidth = car.isPlayer ? 1.8 : 1.1;
+    ctx.stroke();
+  }
+
+  private renderMinimap(ctx: CanvasRenderingContext2D, race: RaceSessionState): void {
+    const { x, y } = this.minimapBox;
+    const bgCanvas = this.getMinimapBgCanvas();
+    if (bgCanvas) {
+      ctx.drawImage(bgCanvas, x, y);
+    } else {
+      this.drawMinimapStaticLayer(ctx, x, y);
+    }
+
+    // Точки машин в 2 коротких прохода (сначала боты, затем игрок) — без аллокации [...race.cars].sort()
+    const cars = race.cars;
+    if (this.track.hasOverpass) {
+      // На трассах-восьмёрках сохраняем порядок Z (нижние боты -> верхние боты -> игрок) без аллокаций
+      for (let i = 0; i < cars.length; i += 1) {
+        const car = cars[i];
+        if (!car.isDestroyed && !car.isPlayer && car.pos.z < 50) {
+          this.drawMinimapCarDot(ctx, car);
+        }
+      }
+      for (let i = 0; i < cars.length; i += 1) {
+        const car = cars[i];
+        if (!car.isDestroyed && !car.isPlayer && car.pos.z >= 50) {
+          this.drawMinimapCarDot(ctx, car);
+        }
+      }
+    } else {
+      for (let i = 0; i < cars.length; i += 1) {
+        const car = cars[i];
+        if (!car.isDestroyed && !car.isPlayer) {
+          this.drawMinimapCarDot(ctx, car);
+        }
+      }
+    }
+
+    for (let i = 0; i < cars.length; i += 1) {
+      const car = cars[i];
+      if (!car.isDestroyed && car.isPlayer) {
+        this.drawMinimapCarDot(ctx, car);
+      }
     }
   }
 
@@ -405,11 +493,11 @@ export class RaceHudRenderer {
       ctx.lineWidth = slot.active ? 2.2 : 1.6;
       ctx.strokeRect(sx, sy, slotW, slotH);
 
-      // Иконка спецсредства слева в ячейке
-      ctx.save();
+      // Иконка спецсредства слева в ячейке (без ctx.save()/restore())
       ctx.globalAlpha = isEmpty ? 0.4 : 1;
       this.drawAmmoIcon(ctx, slot.kind, sx + 17, sy + 20);
-      ctx.restore();
+      ctx.globalAlpha = 1;
+      ctx.lineCap = 'butt';
 
       // Цифра оставшихся зарядов справа
       ctx.textAlign = 'right';
@@ -453,16 +541,18 @@ export class RaceHudRenderer {
       ctx.arc(cx - 8, cy + 8, 2.8, 0, Math.PI * 2);
       ctx.fill();
     } else if (kind === 'mine') {
-      // Шипастая мина
+      // Шипастая мина (единый батч шипов)
       ctx.strokeStyle = '#cbd5e1';
       ctx.lineWidth = 1.6;
+      ctx.beginPath();
       for (let i = 0; i < 6; i += 1) {
         const a = (i / 6) * Math.PI * 2;
-        ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(a) * 4, cy + Math.sin(a) * 4);
-        ctx.lineTo(cx + Math.cos(a) * 10, cy + Math.sin(a) * 10);
-        ctx.stroke();
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        ctx.moveTo(cx + cosA * 4, cy + sinA * 4);
+        ctx.lineTo(cx + cosA * 10, cy + sinA * 10);
       }
+      ctx.stroke();
       ctx.fillStyle = '#475569';
       ctx.beginPath();
       ctx.arc(cx, cy, 6, 0, Math.PI * 2);

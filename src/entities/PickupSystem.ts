@@ -124,8 +124,7 @@ export function renderPickup(
     viewportCenter,
   );
 
-  ctx.save();
-  // Тень на полотне
+  // Тень на полотне (без ctx.save()/restore() для экономии переключений состояния контекста)
   ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
   ctx.beginPath();
   ctx.ellipse(shadow.x, shadow.y, 11, 5.5, 0, 0, Math.PI * 2);
@@ -192,6 +191,7 @@ export function renderPickup(
     ctx.moveTo(center.x - 4.5, center.y + 4.5);
     ctx.lineTo(center.x + 4.5, center.y - 4.5);
     ctx.stroke();
+    ctx.lineCap = 'butt';
 
     ctx.fillStyle = '#e6f4f1';
     ctx.beginPath();
@@ -202,6 +202,4 @@ export function renderPickup(
     ctx.arc(center.x + 5.8, center.y - 5.8, 1.5, 0, Math.PI * 2);
     ctx.fill();
   }
-
-  ctx.restore();
 }

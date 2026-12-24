@@ -119,8 +119,7 @@ export function renderProjectile(
     const isArmed = proj.armDelay <= 0;
     const blinkOn = Math.floor(timeSec * 10) % 2 === 0;
 
-    ctx.save();
-    // Тень под миной
+    // Тень под миной (без ctx.save()/restore())
     ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
     ctx.beginPath();
     ctx.ellipse(screen.x, screen.y + 2, 12, 6.5, 0, 0, Math.PI * 2);
@@ -135,16 +134,18 @@ export function renderProjectile(
     ctx.fill();
     ctx.stroke();
 
-    // Металлические шипы по кругу
+    // Металлические шипы по кругу (единый батч)
     ctx.strokeStyle = '#cfd4de';
     ctx.lineWidth = 1.6;
+    ctx.beginPath();
     for (let i = 0; i < 6; i += 1) {
       const a = (i / 6) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.moveTo(screen.x + Math.cos(a) * 6, screen.y + Math.sin(a) * 3.2);
-      ctx.lineTo(screen.x + Math.cos(a) * 12, screen.y + Math.sin(a) * 6.4);
-      ctx.stroke();
+      const cosA = Math.cos(a);
+      const sinA = Math.sin(a);
+      ctx.moveTo(screen.x + cosA * 6, screen.y + sinA * 3.2);
+      ctx.lineTo(screen.x + cosA * 12, screen.y + sinA * 6.4);
     }
+    ctx.stroke();
 
     // Индикатор взведения в центре
     ctx.fillStyle = isArmed
@@ -153,7 +154,6 @@ export function renderProjectile(
     ctx.beginPath();
     ctx.arc(screen.x, screen.y - 1.5, 3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
     return;
   }
 
@@ -181,8 +181,7 @@ export function renderProjectile(
     viewportCenter,
   );
 
-  ctx.save();
-  // Тень ракеты на полотне
+  // Тень ракеты на полотне (без ctx.save()/restore())
   ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
   ctx.beginPath();
   ctx.ellipse(shadow.x, shadow.y, 7, 3.5, 0, 0, Math.PI * 2);
@@ -196,6 +195,7 @@ export function renderProjectile(
   ctx.moveTo(tail.x, tail.y);
   ctx.lineTo(nose.x, nose.y);
   ctx.stroke();
+  ctx.lineCap = 'butt';
 
   // Красная боеголовка
   ctx.fillStyle = '#ff3b30';
@@ -208,5 +208,4 @@ export function renderProjectile(
   ctx.beginPath();
   ctx.arc(tail.x, tail.y, 3.0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.restore();
 }

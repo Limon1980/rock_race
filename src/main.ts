@@ -60,8 +60,8 @@ import {
   updateCarTimersAndRespawn,
 } from './entities/CarDamage.ts';
 import {
+  renderAirParticles,
   renderGroundSkids,
-  renderParticle,
   spawnDamageSmoke,
   spawnDriftParticles,
   spawnNitroFlame,
@@ -1308,7 +1308,7 @@ function bootstrap(): void {
           projectiles: race.projectiles,
           renderProjectileFn: renderProjectile,
           particles: race.particles,
-          renderParticleFn: renderParticle,
+          renderAirParticlesFn: renderAirParticles,
         },
       );
 
@@ -1334,9 +1334,10 @@ function bootstrap(): void {
     },
   });
 
-  // Единая инвалидация всех 7 offscreen/градиентных кэшей при восстановлении или пересоздании Canvas
+  // Единая инвалидация всех 8 offscreen/градиентных кэшей при восстановлении или пересоздании Canvas
   const invalidateAllRenderCaches = (): void => {
     trackRenderer?.invalidateCache();
+    hudRenderer?.invalidateCache();
     garageScreen.invalidateCache();
     invalidateTrackGlowCache();
     invalidatePickupGlowCache();

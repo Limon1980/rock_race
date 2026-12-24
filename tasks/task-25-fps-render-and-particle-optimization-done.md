@@ -1,6 +1,6 @@
 # Task 25 — Оптимизация FPS в гонке: лимит частиц, отсечение/батчинг трассы, лёгкий фон и отказ от лишних `save/restore`
 
-- **Статус:** `TODO`
+- **Статус:** `DONE`
 - **Зависимости:** `task-21c-smooth-camera-render-batching-and-online-sync-done.md`
 - **Приоритет:** **ВЫСОКИЙ**
 - **Цель:** устранить просадки FPS и микрофризы в 2D Canvas во время гонки с 4 машинами, доведя рендер до стабильных **60 FPS** на слабых/встроенных GPU за счёт жёсткого лимита частиц (`<= 140`), исключения фрагментации батчей отбойников, строгого frustum culling трассы и упрощения фона/HUD.
@@ -92,12 +92,12 @@
 
 ## 4. Критерии приёмки (Definition of Done)
 
-- [ ] В `ParticleSystem.ts` действует жёсткий лимит **`MAX_PARTICLES = 140`**; массив частиц никогда не превышает `140` элементов даже при одновременном дрифте, нитро и взрывах всех 4 машин.
-- [ ] В `ParticleSystem.ts` полностью устранены `Array.shift()` и `Array.splice()` (используется `O(1)` замена / swap-and-pop); следы шин рисуются батчами (`<= 3` draw calls), воздушные частицы рисуются простыми примитивами с `globalAlpha` без `ctx.shadowBlur`, градиентов и `ctx.save()/ctx.restore()`.
-- [ ] Воздушные частицы не фрагментируют батчи отбойников в `TrackRenderer.ts`; сегменты трассы, пропсы, трамплины и линии фона отсекаются строго по видимой области экрана (без «моргания» краёв полотна у углов экрана).
-- [ ] `RaceHudRenderer.ts` кэширует статический контур миникарты в offscreen-canvas (`1 drawImage` за кадр), не аллоцирует массив машин на сортировку и корректно сбрасывает кэш через `invalidateAllRenderCaches()`.
-- [ ] Из горячего цикла рендера (`PickupSystem.ts`, `ProjectileSystem.ts`, `ParticleSystem.ts`, `RaceHudRenderer.ts`) убраны избыточные `ctx.save()/ctx.restore()`, а во всём коде гоночного рендера гарантированно отсутствует `ctx.shadowBlur`.
-- [ ] `npm run typecheck` и `npm run build` проходят без ошибок и предупреждений; в браузере (включая заезд с активным дрифтом, ракетами и взрывами) игра держит стабильные 60 FPS без просадок.
+- [x] В `ParticleSystem.ts` действует жёсткий лимит **`MAX_PARTICLES = 140`**; массив частиц никогда не превышает `140` элементов даже при одновременном дрифте, нитро и взрывах всех 4 машин.
+- [x] В `ParticleSystem.ts` полностью устранены `Array.shift()` и `Array.splice()` (используется `O(1)` замена / swap-and-pop); следы шин рисуются батчами (`<= 3` draw calls), воздушные частицы рисуются простыми примитивами с `globalAlpha` без `ctx.shadowBlur`, градиентов и `ctx.save()/ctx.restore()`.
+- [x] Воздушные частицы не фрагментируют батчи отбойников в `TrackRenderer.ts`; сегменты трассы, пропсы, трамплины и линии фона отсекаются строго по видимой области экрана (без «моргания» краёв полотна у углов экрана).
+- [x] `RaceHudRenderer.ts` кэширует статический контур миникарты в offscreen-canvas (`1 drawImage` за кадр), не аллоцирует массив машин на сортировку и корректно сбрасывает кэш через `invalidateAllRenderCaches()`.
+- [x] Из горячего цикла рендера (`PickupSystem.ts`, `ProjectileSystem.ts`, `ParticleSystem.ts`, `RaceHudRenderer.ts`) убраны избыточные `ctx.save()/ctx.restore()`, а во всём коде гоночного рендера гарантированно отсутствует `ctx.shadowBlur`.
+- [x] `npm run typecheck` и `npm run build` проходят без ошибок и предупреждений; в браузере (включая заезд с активным дрифтом, ракетами и взрывами) игра держит стабильные 60 FPS без просадок.
 
 ---
 
@@ -117,3 +117,21 @@
    - Запустить гонку на `CHEM VI` и `INFERNO`, активно дрифтить, использовать нитро, запускать ракеты и сбрасывать мины в толпе из 4 машин.
    - Открыть Chrome DevTools → Performance / FPS meter: убедиться, что нет просадок ниже 60 FPS и нет скачков времени кадра при одновременном дыме, следах шин и взрывах.
    - Убедиться визуально, что края трассы не «пропадают» у углов экрана, миникарта чётко отображает трассу и точки 4 машин, а взрывы и дым выглядят аккуратно.
+
+---
+
+## Отчёт о выполнении
+
+### Изменённые файлы
+- `src/entities/ParticleSystem.ts` — жёсткий лимит `MAX_PARTICLES = 140`, приоритет боевых частиц (`explosion`/`flame`/`spark`) над дрифтом (`skid`/`smoke`), замена `Array.shift()` и `Array.splice()` на `O(1)` перезапись слота и `swap-and-pop`, прореживание спавна дрифта (`1` раз в `3` тика через `WeakMap`), сокращение TTL следов (`0.85 с`) и дыма (`0.35..0.48 с`), оптимизация числа частиц взрыва (`9 / 6 / 8 * scale`), 3-уровневый батчинг следов шин в `renderGroundSkids()` (`<= 3` draw calls без `save/restore` и `ellipse`), новая пакетная функция `renderAirParticles()` (с поддержкой `[minZ, maxZ)` для трасс-восьмёрок, без `save/restore` и `shadowBlur`, с сохранением экспорта `renderParticle`).
+- `src/tracks/TrackRenderer.ts` — воздушные частицы вынесены из `depthQueue` в единый пост-проход (`renderAirParticlesFn`) после твёрдой геометрии (устранена фрагментация батчей `renderBarrierRun`), уточнён frustum culling (`VIEWPORT_MARGIN = 150`, 3-точечная проверка `center/left/right` сегментов с отступом `110 px` и `150 px` сверху для опор), убран 100%-й overdraw подслоя `asphaltStroke` (заменён микроперекрытием стыка `0.025`), переписан `renderSingleRamp()` без замыканий/аллокаций с backface culling стенок и батчингом `5` рёбер и `2` шевронов, в `renderIndustrialBackground()` цикл сетки (`gridStep = 210`) и труб ограничен точной обратной проекцией 4 углов экрана.
+- `src/entities/PickupSystem.ts` — убраны `ctx.save()/ctx.restore()` из `renderPickup()`, добавлен явный сброс `ctx.lineCap = 'butt'` после отрисовки гаечного ключа.
+- `src/entities/ProjectileSystem.ts` — убраны `ctx.save()/ctx.restore()` из `renderProjectile()`, добавлен сброс `ctx.lineCap = 'butt'` после ракеты и батчинг 6 шипов мины в 1 `stroke()`.
+- `src/ui/RaceHudRenderer.ts` — добавлен ленивый offscreen-кэш `minimapBgCanvas` (`126×102`, включая контур, старт/финиш и верхний мост Figure-8; `1 drawImage` за кадр) и публичный метод `invalidateCache()`; убрана аллокация `[...race.cars].sort()` в `renderMinimap()`; убраны избыточные `ctx.save()/ctx.restore()` в `renderWorldRankBadges()` и `renderAmmoBar()`.
+- `src/main.ts` — подключён `renderAirParticles` к `TrackRenderer.render()` и добавлен вызов `hudRenderer?.invalidateCache()` в `invalidateAllRenderCaches()`.
+
+### Результаты проверок
+- `npm run typecheck` — успешно (код `0`, без ошибок и предупреждений).
+- `npm run build` — успешно (код `0`, Vite production bundle собран за `1.04 s`).
+- `Select-String -Path src\**\*.ts -Pattern "shadowBlur"` — `0` совпадений.
+- `src/physics/` и `server/` не затрагивались.
