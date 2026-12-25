@@ -31,6 +31,27 @@ export interface ControlState {
   jump: boolean;
 }
 
+export interface VirtualDriveInput {
+  accelerate: boolean;
+  brake: boolean;
+  turnLeft: boolean;
+  turnRight: boolean;
+}
+
+export type VirtualActionKey = 'fireMissile' | 'dropMine' | 'useNitro' | 'jump';
+
+export interface TouchControlsSettings {
+  autoGas: boolean;
+}
+
+export interface TouchHudSyncState {
+  ammo: CarAmmo;
+  nitroActive: boolean;
+  isAirborne: boolean;
+  isMuted: boolean;
+  isPaused: boolean;
+}
+
 // ============================================================================
 // 4.2 Машины, классы, апгрейды и боезапас
 // ============================================================================

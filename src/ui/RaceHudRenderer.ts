@@ -12,6 +12,23 @@ export interface TrackToastState {
   ttl: number;
 }
 
+export interface HudButtonRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PauseOverlayButtons {
+  resume: HudButtonRect;
+  exitToGarage: HudButtonRect;
+}
+
+export interface OnlineLeaveOverlayButtons {
+  resume: HudButtonRect;
+  leaveToGarage: HudButtonRect;
+}
+
 export interface OnlineHudOptions {
   isOnline: boolean;
   pingMs: number | null;
@@ -121,8 +138,54 @@ export class RaceHudRenderer {
   public getMuteButtonRect(
     canvasWidth: number,
     canvasHeight: number,
-  ): { x: number; y: number; w: number; h: number } {
+  ): HudButtonRect {
     return { x: canvasWidth - 128, y: canvasHeight - 30, w: 114, h: 22 };
+  }
+
+  /**
+   * Возвращает hit-rect кликабельных кнопок оверлея паузы (одиночная гонка).
+   */
+  public getPauseOverlayButtons(
+    canvasWidth: number,
+    canvasHeight: number,
+  ): PauseOverlayButtons {
+    const bw = 424;
+    const bh = 186;
+    const bx = Math.round((canvasWidth - bw) * 0.5);
+    const by = Math.round((canvasHeight - bh) * 0.5);
+    const btnW = 178;
+    const btnH = 44;
+    const gap = 18;
+    const startX = bx + Math.round((bw - (btnW * 2 + gap)) * 0.5);
+    const rowY = by + 98;
+
+    return {
+      resume: { x: startX, y: rowY, w: btnW, h: btnH },
+      exitToGarage: { x: startX + btnW + gap, y: rowY, w: btnW, h: btnH },
+    };
+  }
+
+  /**
+   * Возвращает hit-rect кликабельных кнопок оверлея выхода из онлайн-гонки.
+   */
+  public getOnlineLeaveOverlayButtons(
+    canvasWidth: number,
+    canvasHeight: number,
+  ): OnlineLeaveOverlayButtons {
+    const bw = 436;
+    const bh = 182;
+    const bx = Math.round((canvasWidth - bw) * 0.5);
+    const by = Math.round((canvasHeight - bh) * 0.5);
+    const btnW = 184;
+    const btnH = 44;
+    const gap = 18;
+    const startX = bx + Math.round((bw - (btnW * 2 + gap)) * 0.5);
+    const rowY = by + 94;
+
+    return {
+      resume: { x: startX, y: rowY, w: btnW, h: btnH },
+      leaveToGarage: { x: startX + btnW + gap, y: rowY, w: btnW, h: btnH },
+    };
   }
 
   /**
@@ -138,6 +201,8 @@ export class RaceHudRenderer {
     isSoundMuted = false,
     trackToast: TrackToastState | null = null,
     online?: OnlineHudOptions,
+    isTouchActive = false,
+    pointerPos: Vec2 | null = null,
   ): void {
     const playerCar = race.cars.find((c) => c.isPlayer) ?? race.cars[0];
     if (!playerCar) {
@@ -182,18 +247,27 @@ export class RaceHudRenderer {
       this.renderCountdown(ctx, 'GO!', true, canvasWidth, canvasHeight);
     }
 
-    // 7. Тост текущего MP3-трека, компактная подсказка клавиш внизу слева и кнопка звука справа
+    // 7. Тост текущего MP3-трека; на десктопе — нижняя подсказка клавиш и кнопка звука
     if (trackToast && trackToast.ttl > 0) {
-      this.renderTrackToast(ctx, trackToast, canvasHeight);
+      this.renderTrackToast(
+        ctx,
+        trackToast,
+        canvasWidth,
+        canvasHeight,
+        isTouchActive,
+        race.announcer !== null,
+      );
     }
-    this.renderControlsHint(ctx, canvasHeight);
-    this.renderMuteButton(ctx, canvasWidth, canvasHeight, isSoundMuted);
+    if (!isTouchActive) {
+      this.renderControlsHint(ctx, canvasHeight);
+      this.renderMuteButton(ctx, canvasWidth, canvasHeight, isSoundMuted);
+    }
 
     // 8. Оверлей паузы (в сингле) или подтверждения выхода (в онлайне)
     if (isOnline && online.leavePromptOpen) {
-      this.renderOnlineLeaveOverlay(ctx, canvasWidth, canvasHeight);
+      this.renderOnlineLeaveOverlay(ctx, canvasWidth, canvasHeight, pointerPos);
     } else if (race.isPaused) {
-      this.renderPauseOverlay(ctx, canvasWidth, canvasHeight);
+      this.renderPauseOverlay(ctx, canvasWidth, canvasHeight, pointerPos);
     }
 
     ctx.restore();
@@ -799,7 +873,10 @@ export class RaceHudRenderer {
   private renderTrackToast(
     ctx: CanvasRenderingContext2D,
     trackToast: TrackToastState,
+    canvasWidth: number,
     canvasHeight: number,
+    isTouchActive: boolean,
+    hasAnnouncer: boolean,
   ): void {
     const fadeAlpha = Math.max(0, Math.min(1, trackToast.ttl / 0.5));
     const label = `♪ TRACK: ${trackToast.title}`;
@@ -808,10 +885,11 @@ export class RaceHudRenderer {
     ctx.globalAlpha = fadeAlpha;
     ctx.font = 'bold 12px "Courier New", monospace';
     const textWidth = ctx.measureText(label).width;
-    const boxX = 14;
-    const boxY = canvasHeight - 58;
     const boxW = Math.ceil(textWidth) + 20;
     const boxH = 22;
+    // В сенсорном режиме выводим тост сверху по центру в безопасной зоне, чтобы его не закрывал джойстик
+    const boxX = isTouchActive ? Math.round((canvasWidth - boxW) * 0.5) : 14;
+    const boxY = isTouchActive ? (hasAnnouncer ? 114 : 64) : canvasHeight - 58;
 
     ctx.fillStyle = 'rgba(10, 12, 20, 0.84)';
     ctx.fillRect(boxX, boxY, boxW, boxH);
@@ -864,21 +942,90 @@ export class RaceHudRenderer {
     );
   }
 
+  private isPointInRect(pt: Vec2 | null, rect: HudButtonRect): boolean {
+    return (
+      pt !== null &&
+      pt.x >= rect.x &&
+      pt.x <= rect.x + rect.w &&
+      pt.y >= rect.y &&
+      pt.y <= rect.y + rect.h
+    );
+  }
+
+  private drawOverlayButton(
+    ctx: CanvasRenderingContext2D,
+    rect: HudButtonRect,
+    label: string,
+    variant: 'primary' | 'danger',
+    hovered: boolean,
+  ): void {
+    if (variant === 'primary') {
+      ctx.fillStyle = hovered ? '#15803d' : '#166534';
+      ctx.strokeStyle = hovered ? '#fef08a' : '#4ade80';
+    } else {
+      ctx.fillStyle = hovered ? '#b91c1c' : '#7f1d1d';
+      ctx.strokeStyle = hovered ? '#fef08a' : '#fb7185';
+    }
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.lineWidth = hovered ? 2.6 : 2;
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 14px "Courier New", monospace';
+    ctx.fillStyle = '#fff8dc';
+    ctx.fillText(label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + 1);
+  }
+
   private renderPauseOverlay(
     ctx: CanvasRenderingContext2D,
     canvasWidth: number,
     canvasHeight: number,
+    pointerPos: Vec2 | null,
   ): void {
-    ctx.fillStyle = 'rgba(10, 10, 14, 0.65)';
+    ctx.fillStyle = 'rgba(8, 8, 14, 0.72)';
     ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+    const bw = 424;
+    const bh = 186;
+    const bx = Math.round((canvasWidth - bw) * 0.5);
+    const by = Math.round((canvasHeight - bh) * 0.5);
+
+    ctx.fillStyle = 'rgba(16, 14, 24, 0.94)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#ffae19';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(bx, by, bw, bh);
+
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffae19';
-    ctx.font = 'bold 38px "Courier New", monospace';
-    ctx.fillText('PAUSED', canvasWidth * 0.5, canvasHeight * 0.46);
-    ctx.fillStyle = '#e5e7eb';
-    ctx.font = 'bold 15px "Courier New", monospace';
-    ctx.fillText('PRESS ESC OR P TO RESUME', canvasWidth * 0.5, canvasHeight * 0.55);
+    ctx.fillStyle = '#ffd13b';
+    ctx.font = 'bold 34px "Courier New", monospace';
+    ctx.fillText('PAUSED', canvasWidth * 0.5, by + 40);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 12px "Courier New", monospace';
+    ctx.fillText('TAP BUTTON OR PRESS ESC / P TO RESUME', canvasWidth * 0.5, by + 72);
+
+    const buttons = this.getPauseOverlayButtons(canvasWidth, canvasHeight);
+    this.drawOverlayButton(
+      ctx,
+      buttons.resume,
+      'RESUME',
+      'primary',
+      this.isPointInRect(pointerPos, buttons.resume),
+    );
+    this.drawOverlayButton(
+      ctx,
+      buttons.exitToGarage,
+      'EXIT TO GARAGE',
+      'danger',
+      this.isPointInRect(pointerPos, buttons.exitToGarage),
+    );
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillText('[ESC / P] RESUME', canvasWidth * 0.5, by + bh - 18);
   }
 
   private renderOnlineBadge(ctx: CanvasRenderingContext2D, pingMs: number | null): void {
@@ -939,30 +1086,50 @@ export class RaceHudRenderer {
     ctx: CanvasRenderingContext2D,
     canvasWidth: number,
     canvasHeight: number,
+    pointerPos: Vec2 | null,
   ): void {
-    const bw = 390;
-    const bh = 128;
+    ctx.fillStyle = 'rgba(8, 8, 14, 0.45)';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+    const bw = 436;
+    const bh = 182;
     const bx = Math.round((canvasWidth - bw) * 0.5);
     const by = Math.round((canvasHeight - bh) * 0.5);
 
-    ctx.fillStyle = 'rgba(10, 12, 20, 0.88)';
+    ctx.fillStyle = 'rgba(10, 12, 22, 0.94)';
     ctx.fillRect(bx, by, bw, bh);
     ctx.strokeStyle = '#ffae19';
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.5;
     ctx.strokeRect(bx, by, bw, bh);
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffd13b';
-    ctx.font = 'bold 20px "Courier New", monospace';
-    ctx.fillText('LEAVE ONLINE RACE?', canvasWidth * 0.5, by + 34);
+    ctx.font = 'bold 22px "Courier New", monospace';
+    ctx.fillText('LEAVE ONLINE RACE?', canvasWidth * 0.5, by + 36);
 
     ctx.fillStyle = '#cbd5e1';
     ctx.font = 'bold 12px "Courier New", monospace';
-    ctx.fillText('RACE CONTINUES ON SERVER', canvasWidth * 0.5, by + 62);
+    ctx.fillText('RACE CONTINUES ON SERVER', canvasWidth * 0.5, by + 66);
 
-    ctx.fillStyle = '#4ade80';
-    ctx.font = 'bold 13px "Courier New", monospace';
-    ctx.fillText('[ESC] RESUME   |   [ENTER] LEAVE TO GARAGE', canvasWidth * 0.5, by + 98);
+    const buttons = this.getOnlineLeaveOverlayButtons(canvasWidth, canvasHeight);
+    this.drawOverlayButton(
+      ctx,
+      buttons.resume,
+      'RESUME',
+      'primary',
+      this.isPointInRect(pointerPos, buttons.resume),
+    );
+    this.drawOverlayButton(
+      ctx,
+      buttons.leaveToGarage,
+      'LEAVE TO GARAGE',
+      'danger',
+      this.isPointInRect(pointerPos, buttons.leaveToGarage),
+    );
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillText('[ESC] RESUME   |   [ENTER] LEAVE TO GARAGE', canvasWidth * 0.5, by + bh - 18);
   }
 }

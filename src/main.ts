@@ -86,7 +86,12 @@ import {
   respawnPickupsForLap,
   updatePickups,
 } from './entities/PickupSystem.ts';
-import { RaceHudRenderer, type TrackToastState } from './ui/RaceHudRenderer.ts';
+import {
+  RaceHudRenderer,
+  type HudButtonRect,
+  type TrackToastState,
+} from './ui/RaceHudRenderer.ts';
+import { TouchControlsOverlay } from './ui/TouchControlsOverlay.ts';
 import { invalidateAmmoIconCache } from './ui/AmmoIconRenderer.ts';
 import { invalidateHeroPortraitCache } from './ui/HeroPortraitRenderer.ts';
 import { TitleScreen } from './ui/TitleScreen.ts';
@@ -471,7 +476,7 @@ function bootstrap(): void {
 
   const audio = new AudioEngine(initialProfile.soundMuted);
 
-  // Ленивая разблокировка AudioContext по первому жесту пользователя (игнорируем автоповтор клавиш)
+  // Ленивая разблокировка AudioContext по первому жесту пользователя (включая тач на iOS/Android)
   const handleUserGesture = (event: Event): void => {
     if (event instanceof KeyboardEvent && event.repeat) {
       return;
@@ -480,6 +485,8 @@ function bootstrap(): void {
   };
   window.addEventListener('keydown', handleUserGesture, { passive: true });
   window.addEventListener('mousedown', handleUserGesture, { passive: true });
+  window.addEventListener('pointerdown', handleUserGesture, { passive: true });
+  window.addEventListener('touchstart', handleUserGesture, { passive: true });
 
   const apiClient = new ApiClient();
   const wsClient = new WsClient();
@@ -503,10 +510,13 @@ function bootstrap(): void {
   let onlineLeavePromptOpen = false;
   let lastRaceWasOnline = false;
 
-  // При сворачивании вкладки мгновенно глушим звук; паузу ставим только в одиночном режиме
+  // При сворачивании вкладки мгновенно глушим звук и сбрасываем тач; паузу ставим только в сингле
   document.addEventListener('visibilitychange', () => {
     const hidden = document.hidden;
     audio.setDocumentHidden(hidden);
+    if (hidden) {
+      touchControls.resetAllControls();
+    }
     if (
       hidden &&
       state.screen === 'Race' &&
@@ -516,6 +526,7 @@ function bootstrap(): void {
     ) {
       state.race.isPaused = true;
       audio.setPaused(true);
+      touchControls.hide();
     }
   });
 
@@ -532,6 +543,48 @@ function bootstrap(): void {
     }
     return muted;
   };
+
+  // Виртуальный сенсорный Sega-геймпад (активируется на touch-устройствах или по ?touch=1)
+  const touchControls = new TouchControlsOverlay(input, {
+    onUserGesture: () => {
+      audio.unlock();
+    },
+    onToggleMute: () => {
+      toggleSoundMute();
+    },
+    onNextTrack: () => {
+      audio.unlock();
+      audio.nextTrack();
+    },
+    onPause: () => {
+      if (state.screen !== 'Race' || !state.race || state.race.results !== null) {
+        return;
+      }
+      audio.unlock();
+      audio.playUiClick();
+      if (onlineRaceController !== null) {
+        onlineLeavePromptOpen = !onlineLeavePromptOpen;
+        if (onlineLeavePromptOpen) {
+          touchControls.hide();
+          input.clearAll();
+        }
+      } else {
+        state.race.isPaused = !state.race.isPaused;
+        audio.setPaused(state.race.isPaused);
+        if (state.race.isPaused) {
+          touchControls.hide();
+          input.clearAll();
+        }
+      }
+    },
+  });
+
+  const isPointInHudRect = (pt: Vec2 | null, rect: HudButtonRect): boolean =>
+    pt !== null &&
+    pt.x >= rect.x &&
+    pt.x <= rect.x + rect.w &&
+    pt.y >= rect.y &&
+    pt.y <= rect.y + rect.h;
 
   let trackRenderer: TrackRenderer | null = null;
   let hudRenderer: RaceHudRenderer | null = null;
@@ -1061,6 +1114,8 @@ function bootstrap(): void {
       audio.playCountdown(false);
     },
     onExit: () => {
+      touchControls.hide();
+      input.clearVirtualControls();
       onlineRaceController?.dispose();
       onlineRaceController = null;
       onlineLeavePromptOpen = false;
@@ -1077,43 +1132,86 @@ function bootstrap(): void {
     update: (gameState, dt) => {
       const race = gameState.race;
       if (!race || !hudRenderer) {
+        touchControls.hide();
         return;
       }
 
-      // Клик по кнопке Mute в правом нижнем углу HUD
+      const isTouchActive = touchControls.isTouchEnabled();
       const pointer = input.getPointerPosition();
-      const muteRect = hudRenderer.getMuteButtonRect(CANVAS_WIDTH, CANVAS_HEIGHT);
-      const isOverMute =
-        pointer !== null &&
-        pointer.x >= muteRect.x &&
-        pointer.x <= muteRect.x + muteRect.w &&
-        pointer.y >= muteRect.y &&
-        pointer.y <= muteRect.y + muteRect.h;
-      input.setPointerCursor(isOverMute);
-
       const click = input.getPointerClick();
-      if (
-        click !== null &&
-        click.x >= muteRect.x &&
-        click.x <= muteRect.x + muteRect.w &&
-        click.y >= muteRect.y &&
-        click.y <= muteRect.y + muteRect.h
-      ) {
-        toggleSoundMute();
-      }
+
+      const leaveOnlineToGarage = (): void => {
+        touchControls.hide();
+        wsClient.send({ type: 'leave_room' });
+        onlineLobbyScreen.clearRoomState();
+        lastRaceWasOnline = false;
+        garageScreen.setOnlineLobbyContext(null);
+        audio.playUiClick();
+        stateMachine.transitionTo('Garage');
+      };
+
+      const exitSingleToGarage = (): void => {
+        touchControls.hide();
+        audio.playUiClick();
+        audio.stopEngine();
+        audio.setPaused(false);
+        garageScreen.setOnlineLobbyContext(null);
+        stateMachine.transitionTo('Garage');
+      };
 
       // Ветка онлайн-заезда: серверная физика не ставится на паузу
       if (onlineRaceController !== null) {
         if (input.wasAnyJustPressed(['Escape', 'KeyP'])) {
           onlineLeavePromptOpen = !onlineLeavePromptOpen;
+          if (onlineLeavePromptOpen) {
+            touchControls.hide();
+          }
         }
-        if (onlineLeavePromptOpen && input.wasJustPressed('Enter')) {
-          wsClient.send({ type: 'leave_room' });
-          onlineLobbyScreen.clearRoomState();
-          lastRaceWasOnline = false;
-          garageScreen.setOnlineLobbyContext(null);
-          stateMachine.transitionTo('Garage');
-          return;
+
+        if (onlineLeavePromptOpen) {
+          const leaveButtons = hudRenderer.getOnlineLeaveOverlayButtons(
+            CANVAS_WIDTH,
+            CANVAS_HEIGHT,
+          );
+          const overResume = isPointInHudRect(pointer, leaveButtons.resume);
+          const overLeave = isPointInHudRect(pointer, leaveButtons.leaveToGarage);
+          input.setPointerCursor(overResume || overLeave);
+
+          if (isPointInHudRect(click, leaveButtons.resume)) {
+            audio.playUiClick();
+            onlineLeavePromptOpen = false;
+          } else if (
+            isPointInHudRect(click, leaveButtons.leaveToGarage) ||
+            input.wasJustPressed('Enter')
+          ) {
+            leaveOnlineToGarage();
+            return;
+          }
+        } else if (!isTouchActive) {
+          const muteRect = hudRenderer.getMuteButtonRect(CANVAS_WIDTH, CANVAS_HEIGHT);
+          input.setPointerCursor(isPointInHudRect(pointer, muteRect));
+          if (isPointInHudRect(click, muteRect)) {
+            toggleSoundMute();
+          }
+        } else {
+          input.setPointerCursor(false);
+        }
+
+        const localCar = onlineRaceController.getLocalCar();
+        const allowOnlineTouch =
+          !nicknameModal.isOpen() &&
+          !onlineLeavePromptOpen &&
+          race.results === null &&
+          !localCar.finished;
+        touchControls.setRaceOverlayAllowed(allowOnlineTouch);
+        if (isTouchActive) {
+          touchControls.syncRaceState({
+            ammo: localCar.ammo,
+            nitroActive: localCar.nitroTimer > 0,
+            isAirborne: localCar.isAirborne,
+            isMuted: audio.isMuted(),
+            isPaused: onlineLeavePromptOpen,
+          });
         }
 
         if (input.wasJustPressed('KeyN')) {
@@ -1138,6 +1236,52 @@ function bootstrap(): void {
       if (input.wasAnyJustPressed(['Escape', 'KeyP'])) {
         race.isPaused = !race.isPaused;
         audio.setPaused(race.isPaused);
+        if (race.isPaused) {
+          touchControls.hide();
+        }
+      }
+
+      if (race.isPaused) {
+        touchControls.setRaceOverlayAllowed(false);
+        const pauseButtons = hudRenderer.getPauseOverlayButtons(CANVAS_WIDTH, CANVAS_HEIGHT);
+        const overResume = isPointInHudRect(pointer, pauseButtons.resume);
+        const overExit = isPointInHudRect(pointer, pauseButtons.exitToGarage);
+        input.setPointerCursor(overResume || overExit);
+
+        if (isPointInHudRect(click, pauseButtons.resume)) {
+          audio.playUiClick();
+          race.isPaused = false;
+          audio.setPaused(false);
+        } else if (isPointInHudRect(click, pauseButtons.exitToGarage)) {
+          exitSingleToGarage();
+          return;
+        }
+      } else if (!isTouchActive) {
+        const muteRect = hudRenderer.getMuteButtonRect(CANVAS_WIDTH, CANVAS_HEIGHT);
+        input.setPointerCursor(isPointInHudRect(pointer, muteRect));
+        if (isPointInHudRect(click, muteRect)) {
+          toggleSoundMute();
+        }
+      } else {
+        input.setPointerCursor(false);
+      }
+
+      const allowSingleTouch =
+        !nicknameModal.isOpen() &&
+        !race.isPaused &&
+        race.results === null &&
+        race.finishDelayTimer === null;
+      touchControls.setRaceOverlayAllowed(allowSingleTouch);
+
+      const singlePlayerCar = race.cars.find((c) => c.isPlayer) ?? race.cars[0];
+      if (singlePlayerCar && isTouchActive) {
+        touchControls.syncRaceState({
+          ammo: singlePlayerCar.ammo,
+          nitroActive: singlePlayerCar.nitroTimer > 0,
+          isAirborne: singlePlayerCar.isAirborne,
+          isMuted: audio.isMuted(),
+          isPaused: race.isPaused,
+        });
       }
 
       if (race.isPaused || race.results !== null) {
@@ -1565,6 +1709,8 @@ function bootstrap(): void {
                 leavePromptOpen: onlineLeavePromptOpen,
               }
             : undefined,
+          touchControls.isTouchEnabled(),
+          input.getPointerPosition(),
         );
       } finally {
         // Всегда восстанавливаем точные физические координаты, чтобы симуляция не искажалась
