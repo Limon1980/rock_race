@@ -240,7 +240,7 @@ body {
 }
 
 /* ============================================================================
-   Мобильный виртуальный Sega-геймпад (круглый джойстик + 4 кнопки A/B/C/D 2×2)
+   Мобильный виртуальный Sega-геймпад (4 кнопки A/B/C/D слева + 4 стрелки D-Pad справа)
    ============================================================================ */
 
 .rrr-touch-controls {
@@ -329,7 +329,7 @@ body {
   color: #fecaca;
 }
 
-/* Главная дека с джойстиком слева и блоком 2×2 справа */
+/* Главная дека с блоком 2×2 A/B/C/D слева и крестовиной D-Pad справа */
 .rrr-touch-deck {
   width: 100%;
   display: flex;
@@ -338,173 +338,14 @@ body {
   pointer-events: none;
 }
 
-/* --- Левый круглый Sega-джойстик --- */
-.rrr-stick-zone {
-  pointer-events: auto;
-  touch-action: none;
-  padding: 20px;
-  margin: -20px 0 -10px -10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.82;
-  transition: opacity 0.12s ease;
-}
-
-.rrr-stick-zone.is-active {
-  opacity: 1;
-}
-
-.rrr-stick-base {
-  position: relative;
-  width: clamp(132px, 31vmin, 168px);
-  height: clamp(132px, 31vmin, 168px);
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 38% 32%, #343040 0%, #1d1a26 52%, #100e16 100%);
-  border: 3px solid #63576e;
-  box-shadow:
-    inset 0 0 0 3px #12101a,
-    inset 0 10px 18px rgba(255, 255, 255, 0.08),
-    inset 0 -10px 18px rgba(0, 0, 0, 0.72),
-    0 6px 20px rgba(0, 0, 0, 0.65);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: visible;
-}
-
-/* 8 радиальных Sega-насечек и тонкое внутреннее кольцо */
-.rrr-stick-base::before {
-  content: '';
-  position: absolute;
-  inset: 7px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 209, 59, 0.22);
-  background: repeating-conic-gradient(
-    from -3deg,
-    rgba(255, 209, 59, 0.24) 0deg 6deg,
-    transparent 6deg 45deg
-  );
-  -webkit-mask: radial-gradient(circle, transparent 58%, #000 59%, #000 100%);
-  mask: radial-gradient(circle, transparent 58%, #000 59%, #000 100%);
-  pointer-events: none;
-}
-
-.rrr-stick-ring {
-  position: absolute;
-  inset: 22%;
-  border-radius: 50%;
-  border: 1.5px dashed rgba(148, 163, 184, 0.24);
-  pointer-events: none;
-}
-
-/* Разметка секторов джойстика */
-.rrr-stick-dir {
-  position: absolute;
-  font-family: 'Courier New', Courier, monospace;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.4px;
-  color: rgba(203, 213, 225, 0.56);
-  text-shadow: 0 1px 2px #050508;
-  pointer-events: none;
-  transition: color 0.08s ease, text-shadow 0.08s ease;
-}
-
-.rrr-stick-dir-gas {
-  top: 9px;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.rrr-stick-dir-brk {
-  bottom: 9px;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.rrr-stick-dir-left {
-  left: 11px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 13px;
-}
-
-.rrr-stick-dir-right {
-  right: 11px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 13px;
-}
-
-.rrr-stick-base.is-gas .rrr-stick-dir-gas {
-  color: #86efac;
-  text-shadow: 0 0 8px rgba(74, 222, 128, 0.85);
-}
-
-.rrr-stick-base.is-brake .rrr-stick-dir-brk {
-  color: #fca5a5;
-  text-shadow: 0 0 8px rgba(248, 113, 113, 0.9);
-}
-
-.rrr-stick-base.is-left .rrr-stick-dir-left {
-  color: #ffd13b;
-  text-shadow: 0 0 8px rgba(255, 209, 59, 0.85);
-}
-
-.rrr-stick-base.is-right .rrr-stick-dir-right {
-  color: #ffd13b;
-  text-shadow: 0 0 8px rgba(255, 209, 59, 0.85);
-}
-
-.rrr-stick-base.is-gas {
-  border-color: rgba(255, 209, 59, 0.72);
-}
-
-.rrr-stick-base.is-brake {
-  border-color: rgba(248, 113, 113, 0.88);
-}
-
-/* Подвижная круглая ручка (~44% базы, GPU translate3d) */
-.rrr-stick-knob {
-  position: relative;
-  width: 44%;
-  height: 44%;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 34% 28%, #7c758a 0%, #3d384a 45%, #1d1a26 100%);
-  border: 2.5px solid #ff9f2e;
-  box-shadow:
-    inset 0 2px 5px rgba(255, 255, 255, 0.25),
-    inset 0 -3px 6px rgba(0, 0, 0, 0.7),
-    0 4px 12px rgba(0, 0, 0, 0.75);
-  pointer-events: none;
-  will-change: transform;
-  transform: translate3d(0, 0, 0);
-}
-
-.rrr-stick-knob::after {
-  content: '';
-  position: absolute;
-  inset: 22%;
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 219, 102, 0.48);
-  background: radial-gradient(circle at 40% 35%, rgba(255, 209, 59, 0.25), transparent 70%);
-}
-
-.rrr-stick-zone.is-returning .rrr-stick-knob {
-  transition: transform 0.11s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* --- Правый блок 4 кнопок A / B / C / D в 2 ряда (Sega 2×2 Arcade Layout) --- */
+/* --- Левый блок 4 кнопок A / B / C / D в 2 ряда (зеркальная Sega-дуга под левую руку) --- */
 .rrr-action-pad {
   pointer-events: auto;
   touch-action: none;
   display: flex;
   align-items: flex-end;
   gap: clamp(10px, 2.4vmin, 16px);
-  padding: 14px 4px 2px 8px;
+  padding: 14px 8px 2px 4px;
   opacity: 0.84;
   transition: opacity 0.12s ease;
 }
@@ -519,9 +360,13 @@ body {
   gap: clamp(10px, 2.4vmin, 16px);
 }
 
-/* Эргономичная Sega-дуга: правый столбец (B, D) слегка приподнят под большой палец */
-.rrr-action-col-right {
+/* Зеркальная Sega-дуга: левый столбец (A, C) слегка приподнят под левый большой палец */
+.rrr-action-col-left {
   transform: translateY(-12px);
+}
+
+.rrr-action-col-right {
+  transform: none;
 }
 
 .rrr-action-btn {
@@ -634,7 +479,179 @@ body {
   color: #94a3b8;
 }
 
-/* Малые альбомные экраны: аккуратно поджимаем служебную панель, чтобы не налезала на джойстик */
+/* --- Правая крестовина D-Pad (4 кнопки-стрелки 3×3 с центральной ступицей) --- */
+.rrr-dpad-zone {
+  pointer-events: auto;
+  touch-action: none;
+  padding: 18px;
+  margin: -18px -10px -10px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.84;
+  transition: opacity 0.12s ease;
+}
+
+.rrr-dpad-zone.is-active {
+  opacity: 1;
+}
+
+.rrr-dpad-pad {
+  position: relative;
+  width: clamp(150px, 35vmin, 192px);
+  height: clamp(150px, 35vmin, 192px);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 3px;
+  pointer-events: none;
+}
+
+.rrr-dpad-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  background: linear-gradient(180deg, #353143 0%, #1d1a26 58%, #12101a 100%);
+  border: 2.5px solid #6b5f78;
+  box-shadow:
+    inset 0 2px 4px rgba(255, 255, 255, 0.18),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.74),
+    0 4px 10px rgba(0, 0, 0, 0.65);
+  color: #e2e8f0;
+  font-family: 'Courier New', Courier, monospace;
+  pointer-events: none;
+  transition:
+    transform 0.05s ease,
+    border-color 0.08s ease,
+    box-shadow 0.08s ease,
+    color 0.08s ease;
+}
+
+.rrr-dpad-btn-up {
+  grid-row: 1;
+  grid-column: 2;
+  border-radius: 12px 12px 4px 4px;
+}
+
+.rrr-dpad-btn-left {
+  grid-row: 2;
+  grid-column: 1;
+  border-radius: 12px 4px 4px 12px;
+}
+
+.rrr-dpad-btn-right {
+  grid-row: 2;
+  grid-column: 3;
+  border-radius: 4px 12px 12px 4px;
+}
+
+.rrr-dpad-btn-down {
+  grid-row: 3;
+  grid-column: 2;
+  border-radius: 4px 4px 12px 12px;
+}
+
+.rrr-dpad-center {
+  grid-row: 2;
+  grid-column: 2;
+  position: relative;
+  border-radius: 8px;
+  background: radial-gradient(circle at 38% 34%, #2d293a 0%, #171420 70%, #0e0c14 100%);
+  border: 2px solid #4c4357;
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.8),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+/* Центральная металлическая заклёпка, визуально объединяющая 4 стрелки в цельную крестовину */
+.rrr-dpad-center::after {
+  content: '';
+  position: absolute;
+  inset: 24%;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 209, 59, 0.28);
+  background: radial-gradient(circle at 35% 32%, #4a435a 0%, #1c1926 72%);
+}
+
+.rrr-dpad-arrow {
+  font-size: clamp(18px, 4.2vmin, 24px);
+  font-weight: 900;
+  line-height: 1;
+  text-shadow: 0 2px 0 #09080d;
+  pointer-events: none;
+}
+
+.rrr-dpad-label {
+  font-size: clamp(8px, 1.8vmin, 10px);
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  line-height: 1;
+  color: #cbd5e1;
+  text-shadow: 0 1px 0 #09080d;
+  pointer-events: none;
+}
+
+.rrr-dpad-btn.is-pressed {
+  transform: scale(0.93);
+}
+
+/* Подсветка нажатия ▲ GAS */
+.rrr-dpad-btn-up.is-pressed {
+  border-color: #4ade80;
+  background: linear-gradient(180deg, #1f5e3b 0%, #143c26 65%, #0d2618 100%);
+  color: #ffd13b;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.55),
+    0 0 16px rgba(74, 222, 128, 0.78);
+}
+
+.rrr-dpad-btn-up.is-pressed .rrr-dpad-label {
+  color: #bbf7d0;
+}
+
+/* Мягкий индикатор активного AUTO GAS на стрелке ▲ */
+.rrr-dpad-btn-up.is-auto {
+  border-color: rgba(255, 209, 59, 0.82);
+  background: linear-gradient(180deg, #2b4431 0%, #1a2a20 65%, #121a16 100%);
+  color: #bef264;
+  box-shadow:
+    inset 0 1px 4px rgba(74, 222, 128, 0.28),
+    0 0 12px rgba(255, 209, 59, 0.42);
+}
+
+.rrr-dpad-btn-up.is-auto .rrr-dpad-label {
+  color: #fde047;
+}
+
+/* Подсветка нажатия ▼ BRK */
+.rrr-dpad-btn-down.is-pressed {
+  border-color: #f87171;
+  background: linear-gradient(180deg, #7f1d1d 0%, #4c1111 65%, #2b0909 100%);
+  color: #fecaca;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.55),
+    0 0 16px rgba(239, 68, 68, 0.82);
+}
+
+.rrr-dpad-btn-down.is-pressed .rrr-dpad-label {
+  color: #fca5a5;
+}
+
+/* Подсветка нажатия ◄ / ► */
+.rrr-dpad-btn-left.is-pressed,
+.rrr-dpad-btn-right.is-pressed {
+  border-color: #ffd13b;
+  background: linear-gradient(180deg, #78480e 0%, #4b2b08 65%, #291605 100%);
+  color: #fff3a1;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.55),
+    0 0 16px rgba(255, 159, 46, 0.78);
+}
+
+/* Малые альбомные экраны: аккуратно поджимаем служебную панель и D-Pad, чтобы блоки не пересекались */
 @media (orientation: landscape) and (max-height: 430px) {
   .rrr-touch-utility-bar {
     gap: 5px;
@@ -647,8 +664,18 @@ body {
     font-size: 10px;
   }
 
-  .rrr-action-col-right {
+  .rrr-action-col-left {
     transform: translateY(-10px);
+  }
+
+  .rrr-dpad-zone {
+    padding: 14px;
+    margin: -14px -8px -8px 0;
+  }
+
+  .rrr-dpad-pad {
+    width: clamp(136px, 34vmin, 166px);
+    height: clamp(136px, 34vmin, 166px);
   }
 }
 
@@ -693,8 +720,8 @@ body {
       max(16px, env(safe-area-inset-bottom, 0px))
       max(14px, env(safe-area-inset-left, 0px));
     background:
-      radial-gradient(circle at 22% 62%, rgba(255, 130, 30, 0.08), transparent 44%),
-      radial-gradient(circle at 78% 62%, rgba(56, 189, 248, 0.08), transparent 44%),
+      radial-gradient(circle at 22% 62%, rgba(56, 189, 248, 0.08), transparent 44%),
+      radial-gradient(circle at 78% 62%, rgba(255, 130, 30, 0.08), transparent 44%),
       linear-gradient(180deg, #1b1724 0%, #100d17 100%);
     border-top: 2px solid #4c3b36;
   }
@@ -724,13 +751,26 @@ body {
     padding: 8px 4px 4px;
   }
 
-  #app.rrr-touch-race .rrr-stick-zone,
+  #app.rrr-touch-race .rrr-dpad-zone,
   #app.rrr-touch-race .rrr-action-pad {
     opacity: 1;
   }
 
-  #app.rrr-touch-race .rrr-stick-zone {
-    margin: -16px 0 -16px -14px;
-    padding: 18px;
+  #app.rrr-touch-race .rrr-dpad-zone {
+    margin: -14px -12px -14px 0;
+    padding: 16px;
+  }
+}
+
+/* Узкие портретные экраны (<= 355px): сохраняем комфортные тач-цели (>= 44px) без переполнения */
+@media (orientation: portrait) and (max-width: 355px) {
+  #app.rrr-touch-race .rrr-action-btn {
+    width: 52px;
+    height: 52px;
+  }
+
+  #app.rrr-touch-race .rrr-dpad-pad {
+    width: 138px;
+    height: 138px;
   }
 }

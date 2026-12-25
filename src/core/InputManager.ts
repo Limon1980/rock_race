@@ -1,5 +1,6 @@
 import type {
   ControlState,
+  DpadDirectionState,
   Vec2,
   VirtualActionKey,
   VirtualDriveInput,
@@ -31,64 +32,83 @@ const DRIVING_KEY_CODES = new Set<string>([
 ]);
 
 /**
- * Эргономичные пороги круглого виртуального гоночного джойстика.
+ * Эргономичные пороги 4-стрелочного сенсорного D-Pad:
+ * - малая мёртвая зона на центральной ступице креста;
+ * - широкий комфортный сектор чистого поворота влево/вправо (±32° от горизонтали),
+ *   чтобы при рулении с AUTO GAS: ON не задевать тормоз ▼;
+ * - комфортный сектор чистого газа/тормоза (±30° от вертикали).
  */
-export const JOYSTICK_DEADZONE = 0.16;
-export const JOYSTICK_STEER_DEADZONE_X = 0.24;
-export const JOYSTICK_BRAKE_ZONE_Y = 0.42;
+export const DPAD_CENTER_DEADZONE = 0.18;
+export const DPAD_HORIZONTAL_HALF_DEG = 32;
+export const DPAD_VERTICAL_HALF_DEG = 30;
 
 /**
- * Чистая функция маппинга нормализованного вектора круглого джойстика (nx, ny) ∈ [-1, 1]²
- * в дискретное состояние вождения с умным сектором газа (верхняя дуга + боковые сектора)
- * и приоритетным нижним сектором тормоза / заднего хода.
+ * Чистая функция разбора нормализованных координат (nx, ny) относительно центра крестовины D-Pad
+ * в состояние 4 стрелок (включая диагонали ↖, ↗, ↙, ↘).
+ * Координаты могут выходить за [-1, 1] при сдвиге пальца за край креста — угол при этом сохраняется.
  */
-export function mapJoystickVectorToDriveState(
-  nx: number,
-  ny: number,
+export function resolveDpadPointToDirections(nx: number, ny: number): DpadDirectionState {
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+    return { up: false, down: false, left: false, right: false };
+  }
+
+  const radius = Math.hypot(nx, ny);
+  if (!Number.isFinite(radius) || radius < DPAD_CENTER_DEADZONE) {
+    return { up: false, down: false, left: false, right: false };
+  }
+
+  // Угол в градусах: 0° = право, -90° = верх, ±180° = лево, +90° = низ
+  const deg = Math.atan2(ny, nx) * (180 / Math.PI);
+  const absDeg = Math.abs(deg);
+  const horizHalf = DPAD_HORIZONTAL_HALF_DEG;
+  const vertMin = 90 - DPAD_VERTICAL_HALF_DEG;
+  const vertMax = 90 + DPAD_VERTICAL_HALF_DEG;
+  const leftEdge = 180 - DPAD_HORIZONTAL_HALF_DEG;
+
+  // Чисто вправо (►)
+  if (absDeg <= horizHalf) {
+    return { up: false, down: false, left: false, right: true };
+  }
+  // Диагональ вниз-вправо (↘)
+  if (deg > horizHalf && deg < vertMin) {
+    return { up: false, down: true, left: false, right: true };
+  }
+  // Чисто вниз (▼)
+  if (deg >= vertMin && deg <= vertMax) {
+    return { up: false, down: true, left: false, right: false };
+  }
+  // Диагональ вниз-влево (↙)
+  if (deg > vertMax && deg < leftEdge) {
+    return { up: false, down: true, left: true, right: false };
+  }
+  // Чисто влево (◄)
+  if (absDeg >= leftEdge) {
+    return { up: false, down: false, left: true, right: false };
+  }
+  // Диагональ вверх-влево (↖)
+  if (deg > -leftEdge && deg < -vertMax) {
+    return { up: true, down: false, left: true, right: false };
+  }
+  // Чисто вверх (▲)
+  if (deg >= -vertMax && deg <= -vertMin) {
+    return { up: true, down: false, left: false, right: false };
+  }
+  // Диагональ вверх-вправо (↗)
+  return { up: true, down: false, left: false, right: true };
+}
+
+/**
+ * Чистая функция маппинга 4 направлений D-Pad и флага AUTO GAS в дискретное состояние вождения.
+ * Тормоз (▼) всегда имеет приоритет над газом (▲) и AUTO GAS, при этом руление ◄ / ► сохраняется.
+ */
+export function mapDpadDirectionsToDriveState(
+  dirs: DpadDirectionState,
   autoGas: boolean,
 ): VirtualDriveInput {
-  const safeAutoGas = Boolean(autoGas);
-  if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
-    return {
-      accelerate: safeAutoGas,
-      brake: false,
-      turnLeft: false,
-      turnRight: false,
-    };
-  }
+  const turnLeft = Boolean(dirs.left);
+  const turnRight = Boolean(dirs.right);
 
-  let vx = nx;
-  let vy = ny;
-  let r = Math.hypot(vx, vy);
-  if (!Number.isFinite(r)) {
-    return {
-      accelerate: safeAutoGas,
-      brake: false,
-      turnLeft: false,
-      turnRight: false,
-    };
-  }
-
-  if (r > 1) {
-    vx /= r;
-    vy /= r;
-    r = 1;
-  }
-
-  if (r < JOYSTICK_DEADZONE) {
-    return {
-      accelerate: safeAutoGas,
-      brake: false,
-      turnLeft: false,
-      turnRight: false,
-    };
-  }
-
-  const turnLeft = vx <= -JOYSTICK_STEER_DEADZONE_X;
-  const turnRight = vx >= JOYSTICK_STEER_DEADZONE_X;
-
-  // Нижний сектор тормоза/заднего хода имеет приоритет над газом и AUTO GAS (руление сохраняется)
-  if (vy >= JOYSTICK_BRAKE_ZONE_Y) {
+  if (dirs.down) {
     return {
       accelerate: false,
       brake: true,
@@ -97,9 +117,8 @@ export function mapJoystickVectorToDriveState(
     };
   }
 
-  // Верхняя дуга и боковые сектора всегда удерживают полный газ, чтобы скорость не падала в заносе
   return {
-    accelerate: true,
+    accelerate: Boolean(dirs.up || autoGas),
     brake: false,
     turnLeft,
     turnRight,

@@ -38,6 +38,13 @@ export interface VirtualDriveInput {
   turnRight: boolean;
 }
 
+export interface DpadDirectionState {
+  up: boolean;
+  down: boolean;
+  left: boolean;
+  right: boolean;
+}
+
 export type VirtualActionKey = 'fireMissile' | 'dropMine' | 'useNitro' | 'jump';
 
 export interface TouchControlsSettings {
