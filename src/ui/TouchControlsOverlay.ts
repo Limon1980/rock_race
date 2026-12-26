@@ -1,23 +1,16 @@
 import type {
-  DpadDirectionState,
   TouchControlsSettings,
   TouchHudSyncState,
   VirtualActionKey,
+  VirtualDriveInput,
 } from '../types/index.ts';
 import {
   InputManager,
-  mapDpadDirectionsToDriveState,
-  resolveDpadPointToDirections,
+  mapJoystickVectorToDriveState,
 } from '../core/InputManager.ts';
 
 const TOUCH_SETTINGS_STORAGE_KEY = 'rrr_touch_settings_v1';
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const NEUTRAL_DPAD_DIRS: Readonly<DpadDirectionState> = {
-  up: false,
-  down: false,
-  left: false,
-  right: false,
-};
 
 type TouchModePreference = 'auto' | 'force_on' | 'force_off';
 
@@ -39,23 +32,10 @@ interface ActionButtonSlot {
   lastActive: boolean | null;
 }
 
-interface DpadGeometry {
+interface StickGeometry {
   centerX: number;
   centerY: number;
-  halfSize: number;
-}
-
-interface DpadPointerPoint {
-  clientX: number;
-  clientY: number;
-}
-
-interface DpadVisualCache {
-  up: boolean;
-  down: boolean;
-  left: boolean;
-  right: boolean;
-  autoUp: boolean;
+  maxRadius: number;
 }
 
 /**
@@ -251,10 +231,9 @@ function buildActionSvgIcon(kind: 'missile' | 'mine' | 'jump' | 'nitro'): SVGSVG
 /**
  * Легковесный DOM/CSS-оверлей виртуального Sega-геймпада для мобильных устройств и планшетов:
  * - слева: 4 круглые кнопки A (Ракета), B (Мина), C (Прыжок), D (Нитро) в 2 ряда с зеркальной Sega-дугой;
- * - справа: крестовина D-Pad из 4 кнопок-стрелок (▲ GAS, ▼ BRK, ◄, ►) с мультитач-трекингом,
- *   плавным перекатом пальца и диагоналями;
+ * - справа: круглый джойстик с 8-позиционной разметкой, расширенной зоной касания, ручкой на translate3d и setPointerCapture;
  * - служебная мини-панель: AUTO GAS, NEXT TRACK, AUDIO, PAUSE, FULLSCREEN;
- * - грязный кэш HUD-счётчиков и визуальных классов стрелок (ноль лишних DOM-мутаций на кадр)
+ * - грязный кэш HUD-счётчиков и визуальных классов джойстика (ноль лишних DOM-мутаций на кадр)
  *   и защита от залипания ввода.
  */
 export class TouchControlsOverlay {
@@ -265,12 +244,9 @@ export class TouchControlsOverlay {
 
   private readonly root: HTMLDivElement;
   private readonly actionPad: HTMLDivElement;
-  private readonly dpadZone: HTMLDivElement;
-  private readonly dpadPad: HTMLDivElement;
-  private readonly dpadUpBtn: HTMLDivElement;
-  private readonly dpadDownBtn: HTMLDivElement;
-  private readonly dpadLeftBtn: HTMLDivElement;
-  private readonly dpadRightBtn: HTMLDivElement;
+  private readonly stickZone: HTMLDivElement;
+  private readonly stickBase: HTMLDivElement;
+  private readonly stickKnob: HTMLDivElement;
   private readonly autoGasBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly actionSlots: Record<'a' | 'b' | 'c' | 'd', ActionButtonSlot>;
@@ -280,21 +256,16 @@ export class TouchControlsOverlay {
   private raceOverlayAllowed = false;
   private overlayVisible = false;
 
-  // Мультитач-состояние 4-стрелочного D-Pad (единая зона захвата для переката и диагоналей)
-  private readonly dpadPointers = new Map<number, DpadPointerPoint>();
-  private dpadGeom: DpadGeometry = { centerX: 0, centerY: 0, halfSize: 80 };
-  private lastDpadDirs: DpadDirectionState = {
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-  };
-  private lastDpadVisual: DpadVisualCache = {
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-    autoUp: false,
+  // Состояние правого круглого джойстика
+  private stickPointerId: number | null = null;
+  private stickGeom: StickGeometry = { centerX: 0, centerY: 0, maxRadius: 42 };
+  private lastStickNormX = 0;
+  private lastStickNormY = 0;
+  private lastDriveFlags: VirtualDriveInput = {
+    accelerate: false,
+    brake: false,
+    turnLeft: false,
+    turnRight: false,
   };
 
   // Грязный кэш кнопки звука
@@ -351,7 +322,7 @@ export class TouchControlsOverlay {
       utilityBar.appendChild(fullscreenBtn);
     }
 
-    // 2. Главная дека управления: слева 4 кнопки A/B/C/D (2×2), справа 4 стрелки D-Pad
+    // 2. Главная дека управления: слева 4 кнопки A/B/C/D (2×2), справа круглый джойстик
     const deck = document.createElement('div');
     deck.className = 'rrr-touch-deck';
 
@@ -375,33 +346,47 @@ export class TouchControlsOverlay {
     rightCol.append(slotB.element, slotD.element);
     this.actionPad.append(leftCol, rightCol);
 
-    // Правая крестовина D-Pad (сетка 3×3 с 4 кнопками-стрелками и центральной ступицей)
-    this.dpadZone = document.createElement('div');
-    this.dpadZone.className = 'rrr-dpad-zone';
-    this.dpadZone.setAttribute('role', 'application');
-    this.dpadZone.setAttribute('aria-label', 'Steering and throttle directional pad');
+    // Правый круглый Sega-джойстик
+    this.stickZone = document.createElement('div');
+    this.stickZone.className = 'rrr-stick-zone is-returning';
+    this.stickZone.setAttribute('role', 'application');
+    this.stickZone.setAttribute('aria-label', 'Steering and throttle joystick');
 
-    this.dpadPad = document.createElement('div');
-    this.dpadPad.className = 'rrr-dpad-pad';
+    this.stickBase = document.createElement('div');
+    this.stickBase.className = 'rrr-stick-base';
 
-    this.dpadUpBtn = this.createDpadButton('up', '▲', 'GAS');
-    this.dpadLeftBtn = this.createDpadButton('left', '◄');
-    const dpadCenter = document.createElement('div');
-    dpadCenter.className = 'rrr-dpad-center';
-    dpadCenter.setAttribute('aria-hidden', 'true');
-    this.dpadRightBtn = this.createDpadButton('right', '►');
-    this.dpadDownBtn = this.createDpadButton('down', '▼', 'BRK');
+    const ring = document.createElement('div');
+    ring.className = 'rrr-stick-ring';
+    ring.setAttribute('aria-hidden', 'true');
 
-    this.dpadPad.append(
-      this.dpadUpBtn,
-      this.dpadLeftBtn,
-      dpadCenter,
-      this.dpadRightBtn,
-      this.dpadDownBtn,
-    );
-    this.dpadZone.appendChild(this.dpadPad);
+    const dirGas = document.createElement('span');
+    dirGas.className = 'rrr-stick-dir rrr-stick-dir-gas';
+    dirGas.textContent = '▲ GAS';
+    dirGas.setAttribute('aria-hidden', 'true');
 
-    deck.append(this.actionPad, this.dpadZone);
+    const dirBrk = document.createElement('span');
+    dirBrk.className = 'rrr-stick-dir rrr-stick-dir-brk';
+    dirBrk.textContent = '▼ BRK';
+    dirBrk.setAttribute('aria-hidden', 'true');
+
+    const dirLeft = document.createElement('span');
+    dirLeft.className = 'rrr-stick-dir rrr-stick-dir-left';
+    dirLeft.textContent = '◄';
+    dirLeft.setAttribute('aria-hidden', 'true');
+
+    const dirRight = document.createElement('span');
+    dirRight.className = 'rrr-stick-dir rrr-stick-dir-right';
+    dirRight.textContent = '►';
+    dirRight.setAttribute('aria-hidden', 'true');
+
+    this.stickKnob = document.createElement('div');
+    this.stickKnob.className = 'rrr-stick-knob';
+    this.stickKnob.setAttribute('aria-hidden', 'true');
+
+    this.stickBase.append(ring, dirGas, dirBrk, dirLeft, dirRight, this.stickKnob);
+    this.stickZone.appendChild(this.stickBase);
+
+    deck.append(this.actionPad, this.stickZone);
     this.root.append(utilityBar, deck);
     this.hostApp.appendChild(this.root);
 
@@ -460,22 +445,23 @@ export class TouchControlsOverlay {
       this.muteBtn.setAttribute('aria-label', sync.isMuted ? 'Unmute audio' : 'Mute audio');
     }
 
-    // Если включён AUTO GAS и D-Pad отпущен в активной гонке — поддерживаем газ и индикатор .is-auto
-    if (this.overlayVisible && this.dpadPointers.size === 0 && !sync.isPaused) {
-      const idleDrive = mapDpadDirectionsToDriveState(NEUTRAL_DPAD_DIRS, this.settings.autoGas);
-      this.input.setVirtualDriveState(idleDrive);
-      this.updateDpadVisualClasses(NEUTRAL_DPAD_DIRS, this.settings.autoGas);
+    // Если включён AUTO GAS и стик отпущен в активной гонке — поддерживаем газ и подсветку .is-gas
+    if (this.overlayVisible && this.stickPointerId === null && !sync.isPaused) {
+      const idleDrive = mapJoystickVectorToDriveState(0, 0, this.settings.autoGas);
+      this.applyDriveState(idleDrive);
     }
   }
 
   /**
-   * Гарантированно сбрасывает зажатые пальцы, стрелки D-Pad и виртуальный ввод в InputManager.
+   * Гарантированно сбрасывает зажатые пальцы, ручку джойстика и виртуальный ввод в InputManager.
    */
   public resetAllControls(): void {
-    this.dpadPointers.clear();
-    this.lastDpadDirs = { up: false, down: false, left: false, right: false };
-    this.dpadZone.classList.remove('is-active');
-    this.updateDpadVisualClasses(NEUTRAL_DPAD_DIRS, false);
+    this.stickPointerId = null;
+    this.lastStickNormX = 0;
+    this.lastStickNormY = 0;
+    this.stickZone.classList.remove('is-active');
+    this.stickZone.classList.add('is-returning');
+    this.stickKnob.style.transform = 'translate3d(0px, 0px, 0)';
 
     for (const slot of Object.values(this.actionSlots)) {
       slot.activePointerId = null;
@@ -483,6 +469,12 @@ export class TouchControlsOverlay {
     }
     this.actionPad.classList.remove('is-active');
 
+    this.updateStickVisualClasses({
+      accelerate: false,
+      brake: false,
+      turnLeft: false,
+      turnRight: false,
+    });
     this.input.clearVirtualControls();
   }
 
@@ -602,40 +594,16 @@ export class TouchControlsOverlay {
     return slot;
   }
 
-  private createDpadButton(
-    dir: 'up' | 'down' | 'left' | 'right',
-    arrow: string,
-    label?: string,
-  ): HTMLDivElement {
-    const btn = document.createElement('div');
-    btn.className = `rrr-dpad-btn rrr-dpad-btn-${dir}`;
-    btn.setAttribute('aria-hidden', 'true');
-
-    const arrowEl = document.createElement('span');
-    arrowEl.className = 'rrr-dpad-arrow';
-    arrowEl.textContent = arrow;
-    btn.appendChild(arrowEl);
-
-    if (label) {
-      const labelEl = document.createElement('span');
-      labelEl.className = 'rrr-dpad-label';
-      labelEl.textContent = label;
-      btn.appendChild(labelEl);
-    }
-
-    return btn;
-  }
-
   private bindEvents(): void {
     // Предотвращаем контекстное меню на всём сенсорном оверлее
     this.root.addEventListener('contextmenu', (event: Event) => event.preventDefault());
 
-    // Правая крестовина D-Pad (мультитач Map<pointerId, point> + setPointerCapture для переката и диагоналей)
-    this.dpadZone.addEventListener('pointerdown', this.handleDpadPointerDown);
-    this.dpadZone.addEventListener('pointermove', this.handleDpadPointerMove);
-    this.dpadZone.addEventListener('pointerup', this.handleDpadPointerEnd);
-    this.dpadZone.addEventListener('pointercancel', this.handleDpadPointerEnd);
-    this.dpadZone.addEventListener('lostpointercapture', this.handleDpadPointerEnd);
+    // Правый круглый джойстик (честный мультитач по pointerId + setPointerCapture)
+    this.stickZone.addEventListener('pointerdown', this.handleStickPointerDown);
+    this.stickZone.addEventListener('pointermove', this.handleStickPointerMove);
+    this.stickZone.addEventListener('pointerup', this.handleStickPointerEnd);
+    this.stickZone.addEventListener('pointercancel', this.handleStickPointerEnd);
+    this.stickZone.addEventListener('lostpointercapture', this.handleStickPointerEnd);
 
     // Автоопределение тача / физической клавиатуры на гибридных устройствах
     this.input.setActivityCallbacks({
@@ -669,7 +637,7 @@ export class TouchControlsOverlay {
 
   private readonly handleViewportResize = (): void => {
     if (this.overlayVisible) {
-      this.refreshDpadGeometry();
+      this.refreshStickGeometry();
     }
   };
 
@@ -683,136 +651,113 @@ export class TouchControlsOverlay {
     }
   };
 
-  private readonly handleDpadPointerDown = (event: PointerEvent): void => {
+  private readonly handleStickPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
-    if (!this.overlayVisible) {
+    if (!this.overlayVisible || this.stickPointerId !== null) {
       return;
     }
     this.callbacks.onUserGesture?.();
-
-    const wasEmpty = this.dpadPointers.size === 0;
-    this.dpadPointers.set(event.pointerId, {
-      clientX: event.clientX,
-      clientY: event.clientY,
-    });
+    this.stickPointerId = event.pointerId;
     try {
-      this.dpadZone.setPointerCapture(event.pointerId);
+      this.stickZone.setPointerCapture(event.pointerId);
     } catch {
       // Безопасный fallback для синтетических событий или старых браузеров
     }
-
-    if (wasEmpty) {
-      this.dpadZone.classList.add('is-active');
-      this.refreshDpadGeometry();
-    }
-    this.recomputeDpadState(true);
+    this.stickZone.classList.add('is-active');
+    this.stickZone.classList.remove('is-returning');
+    this.refreshStickGeometry();
+    this.updateStickFromClientPoint(event.clientX, event.clientY);
   };
 
-  private readonly handleDpadPointerMove = (event: PointerEvent): void => {
-    if (!this.dpadPointers.has(event.pointerId)) {
+  private readonly handleStickPointerMove = (event: PointerEvent): void => {
+    if (event.pointerId !== this.stickPointerId) {
       return;
     }
     event.preventDefault();
-    this.dpadPointers.set(event.pointerId, {
-      clientX: event.clientX,
-      clientY: event.clientY,
-    });
-    this.recomputeDpadState(true);
+    this.updateStickFromClientPoint(event.clientX, event.clientY);
   };
 
-  private readonly handleDpadPointerEnd = (event: PointerEvent): void => {
-    if (!this.dpadPointers.delete(event.pointerId)) {
+  private readonly handleStickPointerEnd = (event: PointerEvent): void => {
+    if (event.pointerId !== this.stickPointerId) {
       return;
     }
-    if (this.dpadPointers.size === 0) {
-      this.dpadZone.classList.remove('is-active');
-    }
+    this.stickPointerId = null;
+    this.lastStickNormX = 0;
+    this.lastStickNormY = 0;
+    this.stickZone.classList.remove('is-active');
+    this.stickZone.classList.add('is-returning');
+    this.stickKnob.style.transform = 'translate3d(0px, 0px, 0)';
 
     if (this.overlayVisible) {
-      this.recomputeDpadState(false);
+      const idleDrive = mapJoystickVectorToDriveState(0, 0, this.settings.autoGas);
+      this.applyDriveState(idleDrive);
     } else {
       this.resetAllControls();
     }
   };
 
-  private refreshDpadGeometry(): void {
-    const rect = this.dpadPad.getBoundingClientRect();
-    const halfSize = Math.max(32, Math.min(rect.width, rect.height) * 0.5);
-    this.dpadGeom = {
+  private refreshStickGeometry(): void {
+    const rect = this.stickBase.getBoundingClientRect();
+    const radius = Math.max(24, Math.min(rect.width, rect.height) * 0.5);
+    this.stickGeom = {
       centerX: rect.left + rect.width * 0.5,
       centerY: rect.top + rect.height * 0.5,
-      halfSize,
+      maxRadius: radius * 0.56,
     };
   }
 
-  /**
-   * Агрегирует направления по всем активным указателям в зоне D-Pad,
-   * применяет состояние вождения к InputManager и обновляет визуальную подсветку стрелок.
-   */
-  private recomputeDpadState(allowHaptic: boolean): void {
-    const dirs: DpadDirectionState = {
-      up: false,
-      down: false,
-      left: false,
-      right: false,
-    };
-
-    const { centerX, centerY, halfSize } = this.dpadGeom;
-    if (halfSize > 0) {
-      for (const point of this.dpadPointers.values()) {
-        if (!Number.isFinite(point.clientX) || !Number.isFinite(point.clientY)) {
-          continue;
-        }
-        const nx = (point.clientX - centerX) / halfSize;
-        const ny = (point.clientY - centerY) / halfSize;
-        const sample = resolveDpadPointToDirections(nx, ny);
-        if (sample.up) dirs.up = true;
-        if (sample.down) dirs.down = true;
-        if (sample.left) dirs.left = true;
-        if (sample.right) dirs.right = true;
-      }
+  private updateStickFromClientPoint(clientX: number, clientY: number): void {
+    const { centerX, centerY, maxRadius } = this.stickGeom;
+    if (maxRadius <= 0 || !Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+      return;
     }
 
-    // Короткий виброотклик при появлении нового нажатого направления (переход false -> true)
-    if (
-      allowHaptic &&
-      ((dirs.up && !this.lastDpadDirs.up) ||
-        (dirs.down && !this.lastDpadDirs.down) ||
-        (dirs.left && !this.lastDpadDirs.left) ||
-        (dirs.right && !this.lastDpadDirs.right))
-    ) {
-      this.vibrate(8);
+    let dx = clientX - centerX;
+    let dy = clientY - centerY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxRadius && dist > 0) {
+      const scale = maxRadius / dist;
+      dx *= scale;
+      dy *= scale;
     }
-    this.lastDpadDirs = dirs;
 
-    const drive = mapDpadDirectionsToDriveState(dirs, this.settings.autoGas);
+    const nx = dx / maxRadius;
+    const ny = dy / maxRadius;
+    this.lastStickNormX = nx;
+    this.lastStickNormY = ny;
+
+    // Обновляем позицию ручки исключительно через GPU-композитный transform translate3d
+    this.stickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+
+    const drive = mapJoystickVectorToDriveState(nx, ny, this.settings.autoGas);
+    this.applyDriveState(drive);
+  }
+
+  private applyDriveState(drive: VirtualDriveInput): void {
     this.input.setVirtualDriveState(drive);
-    this.updateDpadVisualClasses(dirs, this.settings.autoGas);
+    this.updateStickVisualClasses(drive);
   }
 
-  private updateDpadVisualClasses(dirs: DpadDirectionState, autoGas: boolean): void {
-    const autoUp = autoGas && !dirs.down && !dirs.up;
-
-    if (this.lastDpadVisual.up !== dirs.up) {
-      this.lastDpadVisual.up = dirs.up;
-      this.dpadUpBtn.classList.toggle('is-pressed', dirs.up);
+  private updateStickVisualClasses(drive: VirtualDriveInput): void {
+    if (this.lastDriveFlags.accelerate !== drive.accelerate) {
+      this.lastDriveFlags.accelerate = drive.accelerate;
+      this.stickBase.classList.toggle('is-gas', drive.accelerate);
     }
-    if (this.lastDpadVisual.down !== dirs.down) {
-      this.lastDpadVisual.down = dirs.down;
-      this.dpadDownBtn.classList.toggle('is-pressed', dirs.down);
+    if (this.lastDriveFlags.brake !== drive.brake) {
+      this.lastDriveFlags.brake = drive.brake;
+      this.stickBase.classList.toggle('is-brake', drive.brake);
     }
-    if (this.lastDpadVisual.left !== dirs.left) {
-      this.lastDpadVisual.left = dirs.left;
-      this.dpadLeftBtn.classList.toggle('is-pressed', dirs.left);
+    if (this.lastDriveFlags.turnLeft !== drive.turnLeft) {
+      this.lastDriveFlags.turnLeft = drive.turnLeft;
+      this.stickBase.classList.toggle('is-left', drive.turnLeft);
     }
-    if (this.lastDpadVisual.right !== dirs.right) {
-      this.lastDpadVisual.right = dirs.right;
-      this.dpadRightBtn.classList.toggle('is-pressed', dirs.right);
-    }
-    if (this.lastDpadVisual.autoUp !== autoUp) {
-      this.lastDpadVisual.autoUp = autoUp;
-      this.dpadUpBtn.classList.toggle('is-auto', autoUp);
+    if (this.lastDriveFlags.turnRight !== drive.turnRight) {
+      this.lastDriveFlags.turnRight = drive.turnRight;
+      this.stickBase.classList.toggle('is-right', drive.turnRight);
     }
   }
 
@@ -846,7 +791,12 @@ export class TouchControlsOverlay {
     this.autoGasBtn.setAttribute('aria-pressed', String(this.settings.autoGas));
 
     if (this.overlayVisible) {
-      this.recomputeDpadState(false);
+      const drive = mapJoystickVectorToDriveState(
+        this.stickPointerId !== null ? this.lastStickNormX : 0,
+        this.stickPointerId !== null ? this.lastStickNormY : 0,
+        this.settings.autoGas,
+      );
+      this.applyDriveState(drive);
     }
   }
 
@@ -873,8 +823,8 @@ export class TouchControlsOverlay {
     this.hostApp.classList.toggle('rrr-touch-race', shouldBeVisible);
 
     if (shouldBeVisible) {
-      this.refreshDpadGeometry();
-      this.recomputeDpadState(false);
+      this.refreshStickGeometry();
+      this.applyDriveState(mapJoystickVectorToDriveState(0, 0, this.settings.autoGas));
     } else {
       this.resetAllControls();
     }
